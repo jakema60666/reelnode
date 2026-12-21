@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 /**
- * 校验 libtv-media:// 自定义协议请求的本地文件路径是否严格位于授权项目目录内（防止路径穿越）
+ * 校验 reelnode-media:// 自定义协议请求的本地文件路径是否严格位于授权项目目录内（防止路径穿越）
  */
 export function resolveSafeMediaPath(allowedRoot: string, requestedRelPath: string): string | null {
   if (!allowedRoot || !requestedRelPath) return null;

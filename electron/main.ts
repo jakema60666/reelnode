@@ -6,13 +6,13 @@ import { spawn } from 'node:child_process';
 import { resolveSafeMediaPath } from './security';
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'libtv-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+  { scheme: 'reelnode-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
 ]);
 
 let mainWindow: BrowserWindow | null = null;
 let currentProjectRoot = path.join(app.getPath('userData'), 'projects');
 const isMac = process.platform === 'darwin';
-const secretFile = () => path.join(app.getPath('userData'), 'libtv-secrets.bin');
+const secretFile = () => path.join(app.getPath('userData'), 'reelnode-secrets.bin');
 
 function maskKey(k: string): string {
   const t = (k || '').trim();
@@ -35,7 +35,7 @@ async function atomicWriteFile(filePath: string, data: string): Promise<void> {
 }
 
 function registerMediaProtocol(): void {
-  protocol.handle('libtv-media', async (request) => {
+  protocol.handle('reelnode-media', async (request) => {
     const url = new URL(request.url);
     const rel = `${url.hostname}${url.pathname}`;
     const safePath = resolveSafeMediaPath(currentProjectRoot, rel);
@@ -77,7 +77,7 @@ function createWindow(): void {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: libtv-media:; media-src 'self' blob: libtv-media:; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com;"
+          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: reelnode-media:; media-src 'self' blob: reelnode-media:; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com;"
         ],
       },
     });
@@ -177,11 +177,11 @@ ipcMain.handle('project:saveAtomic', async (_evt, filePath: string, content: str
   return { ok: true, filePath };
 });
 
-ipcMain.handle('project:saveDialog', async (_evt, content: string, defaultName = 'libtv-project.json') => {
+ipcMain.handle('project:saveDialog', async (_evt, content: string, defaultName = 'reelnode-project.json') => {
   const result = await dialog.showSaveDialog({
-    title: '保存 LibTV 项目',
+    title: '保存 ReelNode 项目',
     defaultPath: path.basename(defaultName),
-    filters: [{ name: 'LibTV 项目文件', extensions: ['json'] }],
+    filters: [{ name: 'ReelNode 项目文件', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePath) return { saved: false };
   await atomicWriteFile(result.filePath, content);
@@ -191,9 +191,9 @@ ipcMain.handle('project:saveDialog', async (_evt, content: string, defaultName =
 
 ipcMain.handle('project:openDialog', async () => {
   const result = await dialog.showOpenDialog({
-    title: '打开 LibTV 项目',
+    title: '打开 ReelNode 项目',
     properties: ['openFile'],
-    filters: [{ name: 'LibTV 项目文件', extensions: ['json'] }],
+    filters: [{ name: 'ReelNode 项目文件', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePaths[0]) return null;
   const content = await fs.readFile(result.filePaths[0], 'utf-8');

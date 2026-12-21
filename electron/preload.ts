@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
-contextBridge.exposeInMainWorld('libtvDesktop', {
+contextBridge.exposeInMainWorld('reelnodeDesktop', {
   platform: process.platform,
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   saveSecrets: (cfg: Record<string, string>) => ipcRenderer.invoke('secrets:save', cfg),

@@ -6,7 +6,7 @@ set -euo pipefail
 
 SLOTS="${1:-2}"
 BASE_PORT="${2:-9222}"
-PROFILE_ROOT="${3:-$HOME/.libtv-chrome-profiles}"
+PROFILE_ROOT="${3:-$HOME/.reelnode-chrome-profiles}"
 
 if ! [[ "$SLOTS" =~ ^[1-9]$ ]]; then
   echo "Usage: $0 [slots: 1-9] [base_port: default 9222] [profile_root]"

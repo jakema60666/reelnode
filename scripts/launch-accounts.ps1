@@ -1,7 +1,7 @@
 param(
   [ValidateRange(1, 9)][int]$Slots = 2,
   [int]$BasePort = 9222,
-  [string]$ProfileRoot = "$env:USERPROFILE\.libtv-chrome-profiles"
+  [string]$ProfileRoot = "$env:USERPROFILE\.reelnode-chrome-profiles"
 )
 
 $ErrorActionPreference = "Stop"
