@@ -1,5 +1,5 @@
 {
-  "name": "libtv-studio-desktop",
+  "name": "reelnode-desktop",
   "version": "2.3.0",
   "type": "module",
   "private": true,
@@ -18,7 +18,7 @@
     "dist:win": "npm run build && electron-builder --win nsis",
     "server": "node server/index.mjs",
     "mcp": "node server/mcp.mjs",
-    "cli": "node bin/libtv-cli.mjs",
+    "cli": "node bin/reelnode-cli.mjs",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb"
   },
   "dependencies": {

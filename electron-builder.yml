@@ -1,6 +1,6 @@
-appId: com.libtvstudio.desktop
-productName: LibTV Studio
-copyright: Copyright © 2026 LibTV Studio
+appId: com.reelnodestudio.desktop
+productName: ReelNode
+copyright: Copyright © 2026 ReelNode
 directories:
   output: release
 files:
