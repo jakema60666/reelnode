@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "reelnode-companion",
+  "version": "1.0.0",
+  "description": "Zero-API-key Web Bridge companion for ReelNode (Gemini Web & Google Flow).",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "downloads",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://gemini.google.com/*",
+    "https://labs.google/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ReelNode Companion"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*",
+        "https://labs.google/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

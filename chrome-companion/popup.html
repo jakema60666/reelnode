@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ReelNode Companion</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="panel">
+    <header class="header">
+      <h1>ReelNode 网页桥接</h1>
+      <span id="statusBadge" class="badge">未连接</span>
+    </header>
+
+    <section class="config">
+      <label class="field">
+        <span>本地服务地址（仅 loopback）</span>
+        <input id="studioUrl" type="url" placeholder="http://127.0.0.1:8787" autocomplete="off" />
+      </label>
+      <div class="row">
+        <label class="field flex-1">
+          <span>项目 ID</span>
+          <input id="projectId" type="text" placeholder="default" autocomplete="off" />
+        </label>
+        <label class="field flex-1">
+          <span>访问令牌（可选）</span>
+          <input id="accessToken" type="password" placeholder="仅存本机 storage" autocomplete="off" />
+        </label>
+      </div>
+      <div class="actions">
+        <button id="saveBtn" type="button" class="btn secondary">保存设置</button>
+        <button id="refreshBtn" type="button" class="btn primary">刷新任务</button>
+      </div>
+    </section>
+
+    <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
+
+    <section class="jobs-wrap">
+      <div class="section-head">
+        <h2>待交接任务</h2>
+        <span id="jobCount" class="muted">0</span>
+      </div>
+      <ul id="jobsList" class="jobs-list"></ul>
+    </section>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
