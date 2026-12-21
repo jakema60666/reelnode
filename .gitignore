@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build & Packaging Outputs
+dist/
+release/
+out/
+*.zip
+*.dmg
+*.exe
+*.AppImage
+*.deb
+
+# Local Runtime Data & Bridge Files
+data/
+**/bridge/inbox/
+**/bridge/outbox/
+bridge-accounts.json
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs & OS Artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
