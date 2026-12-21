@@ -70,9 +70,9 @@ export const STARTER_TEMPLATES = [
 
 export function exportSanitizedTemplatePack(templates = STARTER_TEMPLATES, meta = {}) {
   const rawPack = {
-    schema: 'libtv-studio-template-pack/v1',
+    schema: 'reelnode-template-pack/v1',
     exportedAt: new Date().toISOString(),
-    meta: { author: meta.author || 'LibTV Studio', ...meta },
+    meta: { author: meta.author || 'ReelNode', ...meta },
     templates: Array.isArray(templates) ? templates : [],
   };
   return sanitizeTemplateExport(rawPack);

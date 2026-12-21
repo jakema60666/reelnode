@@ -18,7 +18,7 @@ rl.on('line', async (line) => {
   }
   const { id, method, params } = req;
   if (method === 'initialize') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'libtv-studio-mcp', version: '2.0.0' }, capabilities: { tools: {} } } }) + '\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'reelnode-mcp', version: '2.0.0' }, capabilities: { tools: {} } } }) + '\n');
     return;
   }
   if (method === 'tools/list') {

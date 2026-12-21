@@ -11,7 +11,7 @@ export function parseEnvConfig(env = process.env) {
   const host = String(env.HOST || '127.0.0.1').trim();
   const port = Math.max(1, Math.min(65535, Number(env.PORT) || 8787));
   const dataDir = path.resolve(String(env.DATA_DIR || './data'));
-  const accessToken = String(env.LIBTV_ACCESS_TOKEN || '').trim();
+  const accessToken = String(env.REELNODE_ACCESS_TOKEN || '').trim();
   const geminiApiKey = String(env.GEMINI_API_KEY || '').trim();
   const geminiBaseUrl = String(env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
   const openaiApiKey = String(env.OPENAI_API_KEY || '').trim();
@@ -25,14 +25,14 @@ export function parseEnvConfig(env = process.env) {
 }
 
 /**
- * fail-closed 绑定安全校验：绑定非回环地址（如 0.0.0.0）时必须提供 LIBTV_ACCESS_TOKEN
+ * fail-closed 绑定安全校验：绑定非回环地址（如 0.0.0.0）时必须提供 REELNODE_ACCESS_TOKEN
  */
 export function checkBindSecurity(config) {
   const isLoopback = LOOPBACK_HOSTS.has(config.host);
   if (!isLoopback && !config.accessToken) {
     return {
       ok: false,
-      error: `安全拦截：绑定地址为 ${config.host}（非本机回环），必须设置 LIBTV_ACCESS_TOKEN 环境变量后方可启动`,
+      error: `安全拦截：绑定地址为 ${config.host}（非本机回环），必须设置 REELNODE_ACCESS_TOKEN 环境变量后方可启动`,
     };
   }
   return { ok: true, isLoopback };
@@ -46,7 +46,7 @@ export function isAuthorizedRequest(headers = {}, config) {
     return LOOPBACK_HOSTS.has(config.host);
   }
   const authHeader = String(headers.authorization || headers.Authorization || '');
-  const xToken = String(headers['x-libtv-token'] || headers['X-Libtv-Token'] || '');
+  const xToken = String(headers['x-reelnode-token'] || headers['X-Reelnode-Token'] || '');
   const candidate = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : xToken.trim();
   if (!candidate) return false;
   const a = Buffer.from(candidate, 'utf-8');

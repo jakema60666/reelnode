@@ -37,7 +37,7 @@ import {
 import { buildGraphFromStory } from './storyImporter.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
 
-const MAX_BODY_BYTES = Number(process.env.LIBTV_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
+const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
 const config = parseEnvConfig(process.env);
 const sec = checkBindSecurity(config);
 if (!sec.ok) {
@@ -45,7 +45,7 @@ if (!sec.ok) {
   process.exit(1);
 }
 
-const allowedAiHosts = String(process.env.LIBTV_ALLOWED_AI_HOSTS || '')
+const allowedAiHosts = String(process.env.REELNODE_ALLOWED_AI_HOSTS || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -60,8 +60,8 @@ const activeResponses = new Set();
 function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': process.env.LIBTV_CORS_ORIGIN || '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Libtv-Token, If-Match, X-Client-Id',
+    'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
     ...extraHeaders,
   });
@@ -110,7 +110,7 @@ function isAuthorized(req, url) {
     return config.host === '127.0.0.1' || config.host === 'localhost' || config.host === '::1';
   }
   const auth = String(req.headers.authorization || '');
-  const xTok = String(req.headers['x-libtv-token'] || '');
+  const xTok = String(req.headers['x-reelnode-token'] || '');
   const candidate = auth.startsWith('Bearer ') ? auth.slice(7).trim() : xTok.trim();
   return verifyTokenSha256(candidate, config.accessToken);
 }
@@ -123,8 +123,8 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': process.env.LIBTV_CORS_ORIGIN || '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Libtv-Token, If-Match, X-Client-Id',
+      'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
     });
     return res.end();
@@ -133,7 +133,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, {
       ok: true,
-      service: 'libtv-studio-server',
+      service: 'reelnode-server',
       version: '2.3.0',
       hasGeminiKey: config.hasGeminiKey,
       hasOpenaiKey: config.hasOpenaiKey,
@@ -157,7 +157,7 @@ const server = http.createServer(async (req, res) => {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
-      'Access-Control-Allow-Origin': process.env.LIBTV_CORS_ORIGIN || '*',
+      'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
     });
     res.write(': connected\n\n');
     const unsub = eventBus.subscribe((ev) => {
@@ -495,7 +495,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 function gracefulShutdown(sig) {
-  console.error(`[libtv-server] Received ${sig}, draining connections...`);
+  console.error(`[reelnode-server] Received ${sig}, draining connections...`);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }
@@ -503,5 +503,5 @@ process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 server.listen(config.port, config.host, () => {
-  console.log(`LibTV Studio Linux Server v2.3 listening on http://${config.host}:${config.port} (dataDir=${config.dataDir})`);
+  console.log(`ReelNode Linux Server v2.3 listening on http://${config.host}:${config.port} (dataDir=${config.dataDir})`);
 });

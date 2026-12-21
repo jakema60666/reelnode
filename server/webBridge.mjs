@@ -210,7 +210,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
 
   // Strictly zero secrets persisted in outbox JSON
   const job = {
-    schema: 'libtv-web-bridge-job/v1',
+    schema: 'reelnode-web-bridge-job/v1',
     jobId: jobCheck.value,
     projectId: dirs.projectId,
     nodeId: nodeCheck.value,
