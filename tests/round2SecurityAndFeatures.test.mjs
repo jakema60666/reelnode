@@ -55,7 +55,7 @@ test('assertSafeSegment rejects double-encoding, null bytes, dot-dot, trailing d
 });
 
 test('resolveSafeMediaRealpath blocks symlink escapes', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-sym-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-sym-'));
   const mediaDir = path.join(root, 'projects', 'p1', 'media');
   const outsideFile = path.join(root, 'secret.txt');
   fs.mkdirSync(mediaDir, { recursive: true });
@@ -88,7 +88,7 @@ test('optimistic lock returns 409 on stale revision and lockfile serializes writ
   assert.equal(ok.status, 200);
   assert.equal(ok.revision, 2);
 
-  const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-lock-'));
+  const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-lock-'));
   try {
     const out = await withProjectLock(lockDir, 'p1', async () => 42);
     assert.equal(out, 42);
@@ -145,13 +145,13 @@ test('outpaint geometry, mask validator, orbit matrix, and template sanitizer', 
   assert.equal(mat.count, 3);
   const clean = sanitizeTemplateExport({
     apiKey: 'AIzaSecret123456789012345',
-    LIBTV_ACCESS_TOKEN: 'tok',
+    REELNODE_ACCESS_TOKEN: 'tok',
     prompt: 'hello AIzaSecret123456789012345',
     localPath: '/Users/alice/video.mp4',
     img: 'data:image/png;base64,AAAA',
   });
   assert.equal(clean.apiKey, undefined);
-  assert.equal(clean.LIBTV_ACCESS_TOKEN, undefined);
+  assert.equal(clean.REELNODE_ACCESS_TOKEN, undefined);
   assert.equal(clean.localPath, '');
   assert.equal(clean.img, '');
   assert.ok(!clean.prompt.includes('AIza'));

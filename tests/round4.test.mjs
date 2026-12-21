@@ -119,7 +119,7 @@ test('videoRegistry post-processing adapters: EXTERNAL_BYOK_ENDPOINT, MISSING_EN
 });
 
 test('live server: POST /api/edit/mask auth, validation, Demo Mode, SSRF & /api/video/adapters', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-r4-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r4-'));
   const token = 'round4-secret-token';
   const port = 18000 + Math.floor(Math.random() * 1000);
   const child = spawn(process.execPath, [fileURLToPath(new URL('../server/index.mjs', import.meta.url))], {
@@ -128,7 +128,7 @@ test('live server: POST /api/edit/mask auth, validation, Demo Mode, SSRF & /api/
       HOST: '127.0.0.1',
       PORT: String(port),
       DATA_DIR: tmpDir,
-      LIBTV_ACCESS_TOKEN: token,
+      REELNODE_ACCESS_TOKEN: token,
       GEMINI_API_KEY: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 
-const SERVER_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/libtv-studio-desktop/server/index.mjs');
-const MCP_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/libtv-studio-desktop/server/mcp.mjs');
-const CLI_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/libtv-studio-desktop/bin/libtv-cli.mjs');
+const SERVER_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/server/index.mjs');
+const MCP_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/server/mcp.mjs');
+const CLI_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/bin/reelnode-cli.mjs');
 
 async function startEphemeralServer(dataDir, token) {
   const proc = spawn(process.execPath, [SERVER_ENTRY], {
@@ -17,8 +17,8 @@ async function startEphemeralServer(dataDir, token) {
       HOST: '127.0.0.1',
       PORT: '0',
       DATA_DIR: dataDir,
-      LIBTV_ACCESS_TOKEN: token,
-      LIBTV_MAX_BODY_BYTES: '1024',
+      REELNODE_ACCESS_TOKEN: token,
+      REELNODE_MAX_BODY_BYTES: '1024',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -40,7 +40,7 @@ async function startEphemeralServer(dataDir, token) {
 }
 
 test('Live HTTP integration: health, auth 401, ?token= rejection, OPTIONS 204, 413 cap, SSRF, symlink, 409 lock, SSE push', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-int-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-int-'));
   const token = 'test-secret-token-xyz';
   const mediaDir = path.join(tmpDir, 'projects', 'p1', 'media');
   fs.mkdirSync(mediaDir, { recursive: true });
@@ -136,7 +136,7 @@ test('Live HTTP integration: health, auth 401, ?token= rejection, OPTIONS 204, 4
 });
 
 test('CLI run-pipeline --dry-run exits 0 with 0 paid calls', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-cli-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-cli-'));
   try {
     const res = spawnSync(process.execPath, [CLI_ENTRY, 'run-pipeline', 'demo', '--dry-run', '--budget', '10'], {
       env: { ...process.env, DATA_DIR: tmpDir },
@@ -153,7 +153,7 @@ test('CLI run-pipeline --dry-run exits 0 with 0 paid calls', () => {
 });
 
 test('stdio MCP server emits 100% pure JSON-RPC on stdout', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-stdio-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-stdio-'));
   try {
     const input = [
       JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
