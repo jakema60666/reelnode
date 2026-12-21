@@ -1,0 +1,17 @@
+services:
+  libtv-studio:
+    build: .
+    container_name: libtv-studio-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8787
+      - DATA_DIR=/data
+      - LIBTV_ACCESS_TOKEN=${LIBTV_ACCESS_TOKEN:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_BASE_URL=${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}
+    volumes:
+      - ./data:/data
+    # 如遇宿主机挂载目录 ./data 权限问题，可设置 user: "${PUID:-1000}:${PGID:-1000}"
