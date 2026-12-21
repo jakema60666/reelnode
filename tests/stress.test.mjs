@@ -10,11 +10,11 @@ import { validateMaskPayload } from '../src/lib/round2Features.js';
 import { assertSafeSegment, assertSafeOutboundUrl } from '../server/securityR2.mjs';
 import { buildAudioFilterComplex } from '../server/audioGraph.mjs';
 
-const SERVER_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/libtv-studio-desktop/server/index.mjs');
-const CLI_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/libtv-studio-desktop/bin/libtv-cli.mjs');
+const SERVER_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/server/index.mjs');
+const CLI_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/bin/reelnode-cli.mjs');
 
 test('Real FFmpeg + ffprobe E2E MP4 export with sidechaincompress ducking, afade, concat, and CJK SRT burn-in', () => {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-sandbox-e2e-'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-sandbox-e2e-'));
   try {
     const c1 = path.join(work, 'clip1.mp4');
     const c2 = path.join(work, 'clip2.mp4');
@@ -99,10 +99,10 @@ test('200-node DAG stress: topo sort, align, clipboard clone, latency check', ()
 });
 
 test('20 concurrent writers race against live server: zero corruption, expected 409s', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-race-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-race-'));
   const token = 'race-secret-tok';
   const proc = spawn(process.execPath, [SERVER_ENTRY], {
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DATA_DIR: tmpDir, LIBTV_ACCESS_TOKEN: token },
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', DATA_DIR: tmpDir, REELNODE_ACCESS_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
@@ -164,7 +164,7 @@ test('Adversarial fuzz: safe segments, SSRF URLs, SRT parser, mask validator, au
 });
 
 test('Full headless Muse CLI E2E flow against temp DATA_DIR', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-cli-e2e-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-cli-e2e-'));
   const run = (args) => {
     const r = spawnSync(process.execPath, [CLI_ENTRY, ...args], { env: { ...process.env, DATA_DIR: tmpDir }, encoding: 'utf-8' });
     assert.equal(r.status, 0, `CLI failed (${args.join(' ')}): ${r.stderr}`);

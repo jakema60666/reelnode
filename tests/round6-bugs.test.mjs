@@ -20,7 +20,7 @@ import { validateCdpEndpoint } from '../server/adapters/webCdpAdapter.mjs';
 import { projectPoint3D } from '../src/lib/directorStage3d.js';
 
 test('Round 6 webBridge: strict authUserIndex, hash-safe URL, cooldown warning & UTC day rollover', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-r6-wb-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r6-wb-'));
   try {
     // Reject coerced invalid authUserIndex values
     assert.equal(validateAccountSlot({ id: 'a', authUserIndex: null }).ok, false);
@@ -64,7 +64,7 @@ test('Round 6 webBridge: strict authUserIndex, hash-safe URL, cooldown warning &
 });
 
 test('Round 6 webBridge scan: skip 0-byte file, idempotent re-scan & strictNodeMatch', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-r6-scan-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r6-scan-'));
   try {
     const store = createJsonProjectStore(tmpDir);
     store.save('p_scan', { id: 'p_scan', revision: 0, nodes: [{ id: 'n_keep', type: 'image', title: 'keep', data: { takes: [] } }], edges: [] });
@@ -103,12 +103,12 @@ test('Round 6 webCdpAdapter & directorStage3d edge cases', () => {
 });
 
 test('Round 6 live server: 8 concurrent bridge dispatches lose zero dispatchesToday increments', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-r6-race-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r6-race-'));
   const token = 'r6-race-token';
   const port = 19800 + Math.floor(Math.random() * 150);
   const serverPath = fileURLToPath(new URL('../server/index.mjs', import.meta.url));
   const child = spawn(process.execPath, [serverPath], {
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: tmpDir, LIBTV_ACCESS_TOKEN: token },
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: tmpDir, REELNODE_ACCESS_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

@@ -40,7 +40,7 @@ test('Round 7 selectNextAvailableAccount: least-dispatched, cooldown skip, UTC r
 });
 
 test('Round 7 dispatchBridgeBatch: distributes jobs evenly across ready accounts', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-r7-batch-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r7-batch-'));
   try {
     const out = dispatchBridgeBatch(tmpDir, 'proj_b', [
       { nodeId: 'n1', providerId: 'nano-banana-3-web', prompt: 'shot 1' },
@@ -87,12 +87,12 @@ test('Round 7 storyImporter: parses Chinese/English shots, @tags, dialogues, SRT
 });
 
 test('Round 7 live server: POST /api/bridge/dispatch-batch (429 cooldown) & POST /api/projects/import-story', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-r7-srv-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r7-srv-'));
   const token = 'r7-test-token';
   const port = 19600 + Math.floor(Math.random() * 150);
   const serverPath = fileURLToPath(new URL('../server/index.mjs', import.meta.url));
   const child = spawn(process.execPath, [serverPath], {
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: tmpDir, LIBTV_ACCESS_TOKEN: token },
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: tmpDir, REELNODE_ACCESS_TOKEN: token },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 

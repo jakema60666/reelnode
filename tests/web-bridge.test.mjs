@@ -46,7 +46,7 @@ test('WEB_BRIDGE_REGISTRY: first-class zero-API-key presets & Omni constraints',
 });
 
 test('webBridge: dispatch outbox, path-traversal guard, scan auto-ingest & symlink escape block', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-wb-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-wb-'));
   try {
     const store = createJsonProjectStore(tmpDir);
     store.save('proj_wb', {
@@ -127,7 +127,7 @@ test('webCdpAdapter: loopback-only SSRF guard & MANUAL_HANDOFF_REQUIRED fallback
 });
 
 test('live server: WEB_BRIDGE default mode, /api/bridge/dispatch, /api/bridge/jobs, /api/bridge/scan & SSE', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-wb-srv-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-wb-srv-'));
   const token = 'wb-test-token';
   const port = 19000 + Math.floor(Math.random() * 800);
   const serverPath = fileURLToPath(new URL('../server/index.mjs', import.meta.url));
@@ -137,7 +137,7 @@ test('live server: WEB_BRIDGE default mode, /api/bridge/dispatch, /api/bridge/jo
       HOST: '127.0.0.1',
       PORT: String(port),
       DATA_DIR: tmpDir,
-      LIBTV_ACCESS_TOKEN: token,
+      REELNODE_ACCESS_TOKEN: token,
       GEMINI_API_KEY: '',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -198,7 +198,7 @@ test('live server: WEB_BRIDGE default mode, /api/bridge/dispatch, /api/bridge/jo
 });
 
 test('multi-Google-account slots: reject secrets, validate authUserIndex/cdpPort, /u/N routing & dispatch count', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'libtv-acc-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-acc-'));
   try {
     // Reject forbidden secret/cookie/password fields
     assert.equal(validateAccountSlot({ id: 'x', label: 'bad', authUserIndex: 0, cookie: 'SID=abc' }).ok, false);
