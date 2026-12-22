@@ -51,6 +51,7 @@ node server/doctor.mjs   # 或：npm run doctor
 | `POST` | `/api/h3/profile` | 推荐 MiniMax H3 显存/平台算力档位及非阻断地域许可提示（R23） |
 | `POST` | `/api/h3/compile` | 编译 `t2va`/`i2va`/`fl2va`/`ref2va` 任务规格（`4–15 s`、`24 fps`）（R23） |
 | `POST` | `/api/h3/health` | 安全探活 H3 worker `/health` 或 ComfyUI `/system_stats`（R23） |
+| `POST` | `/api/production/release` | 显式释放卡住的 `in_flight` 镜头锁并记录可选原因（R28） |
 
 ## 3. 全部 38 个 MCP 工具（stdio 与 HTTP `/mcp`）
 - **画布与核心（7）**：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
@@ -69,3 +70,4 @@ node server/doctor.mjs   # 或：npm run doctor
 - 提交文件路径必须为 `projects/<projectId>/` 内的相对路径。
 - 遇到 `awaiting_review` 门禁时务必等待用户确认后再推进下游合成导出。
 - 注意 MiniMax H3 社区许可排除 EU、UK、韩国与美国地区（`POST /api/h3/profile` 会返回非阻断提示）。
+- Round 29–30 新增非阻断预警 `DIALOGUE_TOO_FAST_SWALLOW_RISK`（`> 4` 汉字/秒）、`<Audio 1>` 引导与 `LOCAL_768P_UPSCALE_RECOMMENDED`（已在 `episode_spec_upsert` 返回 `warnings`），并支持 `voiceMode`（`native | vc_convert | tts_lipsync`）、`refAudioPath` 角色级 `STALE` diff 及三轨 FFmpeg `amix`（`dialogueStemPath`、`ambienceStemPath`、`bgmPath` 与音量）。

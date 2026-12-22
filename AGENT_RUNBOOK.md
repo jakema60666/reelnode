@@ -51,6 +51,7 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 | `POST` | `/api/h3/profile` | Recommend MiniMax H3 VRAM/platform compute profile + regional license notice (R23) |
 | `POST` | `/api/h3/compile` | Compile `t2va`/`i2va`/`fl2va`/`ref2va` H3 job spec (`4–15 s`, `24 fps`) (R23) |
 | `POST` | `/api/h3/health` | Safely probe H3 worker `/health` or ComfyUI `/system_stats` (R23) |
+| `POST` | `/api/production/release` | Explicitly release a stuck `in_flight` shot lock with optional `reason` (R28) |
 
 ## 3. All 38 MCP Tools (stdio & HTTP `/mcp`)
 - **Canvas & Core (7)**: `canvas_get_graph`, `canvas_add_nodes`, `canvas_connect_edges`, `script_upsert_shots`, `workflow_run_batch`, `take_select`, `export_render_mp4`
@@ -69,3 +70,4 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 - Always submit relative paths inside `projects/<projectId>/`.
 - Respect `awaiting_review` gates and wait for user approval before moving to dependent export steps.
 - Note the MiniMax H3 Community License excludes EU, UK, South Korea, and USA territories (`POST /api/h3/profile` returns a non-blocking regional reminder).
+- Rounds 29–30 add non-blocking `DIALOGUE_TOO_FAST_SWALLOW_RISK` (`> 4` CJK chars/sec), `<Audio 1>`, and `LOCAL_768P_UPSCALE_RECOMMENDED` warnings (returned by `episode_spec_upsert` and H3/spec validators), plus `voiceMode` (`native | vc_convert | tts_lipsync`), `refAudioPath`, and optional 3-stem FFmpeg `amix` (`dialogueStemPath`, `ambienceStemPath`, `bgmPath` + volumes) on `render_episode_mp4` and `render_plan_preview`.

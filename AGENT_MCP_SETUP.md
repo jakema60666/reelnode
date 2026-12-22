@@ -70,4 +70,4 @@ printf '%s\n%s\n' \
 
 Expected output: `MCP tool count: 38`.
 
-See [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) (or [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)) for the full list of 38 tools (including R22 `episode_spec_upsert`, `episode_spec_diff` and R23 `h3_recommend_profile`, `h3_compile_job`) and task lifecycle rules.
+See [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) (or [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)) for the full list of 38 tools (including R22 `episode_spec_upsert` with `warnings` pass-through and `episode_spec_diff`, R23 `h3_recommend_profile` / `h3_compile_job`, and R30 optional 3-stem `dialogueStemPath` / `ambienceStemPath` / `bgmPath` props on `render_episode_mp4` & `render_plan_preview`).
