@@ -13,7 +13,7 @@
 node server/doctor.mjs   # 或：npm run doctor
 ```
 
-体检会自动校验 Node.js（>= 18）、`DATA_DIR` 可写性、`ffmpeg`/`ffprobe` 可用性、服务端口占用情况、`chrome-companion/manifest.json` 合法性以及全部 **34 个 MCP 工具 Schema**。
+体检会自动校验 Node.js（>= 18）、`DATA_DIR` 可写性、`ffmpeg`/`ffprobe` 可用性、服务端口占用情况、`chrome-companion/manifest.json` 合法性以及全部 **38 个 MCP 工具 Schema**。
 
 ## 1. 标准执行闭环
 1. **拉取待办任务**：调用 `GET /api/agent/tasks?status=pending` 或 MCP 工具 `list_pending_tasks`。
@@ -46,8 +46,13 @@ node server/doctor.mjs   # 或：npm run doctor
 | `POST` | `/api/exports/editing-package` | 导出分场剪辑包与 SRT/VTT 字幕 |
 | `POST` | `/api/exports/render-plan` | 预览经校验的 FFmpeg 成片拼接计划 |
 | `POST` | `/api/exports/render-mp4` | 纯 `execFile` 一键拼接并校验 MP4 成片 |
+| `GET/POST` | `/api/episode-spec` | 读取或更新规范 `episode-spec.json` 并返回字段级 `STALE` diff（R22） |
+| `POST` | `/api/episode-spec/parse-script` | 纯 JS 解析中英文/Fountain 剧本为 `episode-spec` 草稿（R22） |
+| `POST` | `/api/h3/profile` | 推荐 MiniMax H3 显存/平台算力档位及非阻断地域许可提示（R23） |
+| `POST` | `/api/h3/compile` | 编译 `t2va`/`i2va`/`fl2va`/`ref2va` 任务规格（`4–15 s`、`24 fps`）（R23） |
+| `POST` | `/api/h3/health` | 安全探活 H3 worker `/health` 或 ComfyUI `/system_stats`（R23） |
 
-## 3. 全部 34 个 MCP 工具（stdio 与 HTTP `/mcp`）
+## 3. 全部 38 个 MCP 工具（stdio 与 HTTP `/mcp`）
 - **画布与核心（7）**：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
 - **Agent 运行时（5）**：`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`
 - **一致性引擎 R13（4）**：`consistency_upsert_passport`、`consistency_compile_shot`、`consistency_evaluate_qa`、`consistency_presets`
@@ -56,8 +61,11 @@ node server/doctor.mjs   # 或：npm run doctor
 - **导演编排 R16（4）**：`orchestrator_set_brief`、`orchestrator_estimate_eta`、`orchestrator_select_candidate`、`orchestrator_validate_dag`
 - **时间轴规划 R17（4）**：`timeline_slice_windows`、`timeline_three_pass_prompt`、`timeline_build_json`、`timeline_check_toolchain`
 - **成片渲染 R19（2）**：`render_episode_mp4`、`render_plan_preview`
+- **规范剧集 IR R22（2）**：`episode_spec_upsert`、`episode_spec_diff`
+- **MiniMax H3 适配器 R23（2）**：`h3_recommend_profile`、`h3_compile_job`
 
 ## 4. 安全约束
 - 禁止在任务参数、提示词或项目 JSON 中写入密码、原始 Cookie 或 API Token。
 - 提交文件路径必须为 `projects/<projectId>/` 内的相对路径。
 - 遇到 `awaiting_review` 门禁时务必等待用户确认后再推进下游合成导出。
+- 注意 MiniMax H3 社区许可排除 EU、UK、韩国与美国地区（`POST /api/h3/profile` 会返回非阻断提示）。
