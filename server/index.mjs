@@ -91,6 +91,14 @@ import {
   validateResumeCache,
   createOrchestratorMcpHandlers,
 } from './directorOrchestrator.mjs';
+import {
+  loadTimelineState,
+  sliceShotIntoWindows,
+  compileThreePassPrompt,
+  buildTimelineJson,
+  checkMediaToolchain,
+  createTimelineMcpHandlers,
+} from './timelinePlanner.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
@@ -116,6 +124,7 @@ const mcpHandlers = {
   ...createProductionMcpHandlers(config.dataDir),
   ...createAssetPoolMcpHandlers(config.dataDir),
   ...createOrchestratorMcpHandlers(config.dataDir),
+  ...createTimelineMcpHandlers(config.dataDir),
 };
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
@@ -690,6 +699,52 @@ const server = http.createServer(async (req, res) => {
         ? validateResumeCache(body.cacheEntries, body.existingFiles || {})
         : null;
       return sendJson(res, 200, { ...dag, cache });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+
+  // Timeline Planner: Duration Slicer, 3-Pass Prompt, BPM Alignment & Toolchain Check (Round 17)
+  if (url.pathname === '/api/timeline/toolchain' && req.method === 'GET') {
+    const out = checkMediaToolchain();
+    return sendJson(res, out.status || 200, out);
+  }
+
+  if (url.pathname === '/api/timeline/state' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const out = loadTimelineState(config.dataDir, projectId);
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
+  if (url.pathname === '/api/timeline/slice-windows' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = sliceShotIntoWindows(body.shotSpec || body, body.modelLimits || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/timeline/three-pass-prompt' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = compileThreePassPrompt(body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/timeline/build' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        buildTimelineJson(config.dataDir, projectId, body.timeline || body)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
