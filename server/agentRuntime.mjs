@@ -128,6 +128,59 @@ export function createAgentTask(dataDir, input = {}) {
   return { ok: true, status: 201, task };
 }
 
+export function seedAgentTasksFromProject(dataDir, store, projectId, { requireReviewDefault = false, onlyTypes = ['image', 'video', 'audio'] } = {}) {
+  const projCheck = assertSafeSegment(String(projectId || 'default'));
+  if (!projCheck.ok) return { ok: false, status: 400, error: projCheck.error };
+  const proj = store.get(projCheck.value);
+  const nodes = Array.isArray(proj?.nodes) ? proj.nodes : [];
+  if (nodes.length === 0) return { ok: true, status: 200, projectId: projCheck.value, createdCount: 0, skippedCount: 0, tasks: [] };
+
+  const typeSet = new Set(onlyTypes);
+  const state = loadTasksState(dataDir);
+  const existingActive = new Set(
+    state.tasks
+      .filter((t) => t.projectId === projCheck.value && t.status !== 'done')
+      .map((t) => t.nodeId)
+  );
+  const created = [];
+  let skippedCount = 0;
+  const now = new Date().toISOString();
+
+  for (const n of nodes) {
+    if (!n || !n.id || !typeSet.has(n.type)) continue;
+    if (existingActive.has(n.id)) {
+      skippedCount++;
+      continue;
+    }
+    const task = {
+      taskId: `task_${projCheck.value}_${n.id}_${crypto.randomBytes(3).toString('hex')}`,
+      projectId: projCheck.value,
+      nodeId: String(n.id),
+      nodeTitle: String(n.title || n.id).slice(0, 80),
+      kind: String(n.type),
+      prompt: String(n.data?.prompt || n.data?.text || '').trim(),
+      requireReview: Boolean(n.data?.requireReview ?? requireReviewDefault),
+      status: 'pending',
+      claimedBy: null,
+      leaseExpiresAt: null,
+      percent: 0,
+      stage: 'queued',
+      message: '待领取',
+      lastFeedback: String(n.data?.lastReviewFeedback || ''),
+      reviewSummary: '',
+      reviewHistory: [],
+      submittedAsset: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.tasks.push(task);
+    created.push(task);
+    existingActive.add(n.id);
+  }
+  if (created.length > 0) saveTasksState(dataDir, state);
+  return { ok: true, status: 201, projectId: projCheck.value, createdCount: created.length, skippedCount, tasks: created };
+}
+
 export function listAgentTasks(dataDir, { status = '', projectId = '' } = {}) {
   let { tasks } = loadTasksState(dataDir);
   if (status) tasks = tasks.filter((t) => t.status === status);
@@ -160,13 +213,15 @@ export function claimAgentTask(dataDir, taskId, { agentId, leaseSec = 300 } = {}
     return { ok: false, status: 409, error: `TASK_NOT_CLAIMABLE:${task.status}` };
   }
 
-  const clampedLease = Math.max(10, Math.min(3600, Math.floor(Number(leaseSec) || 300)));
+  const reclaimedFrom = ((task.status === 'claimed' || task.status === 'in_progress') && task.claimedBy) ? task.claimedBy : null;
+  const clampedLease = Math.max(1, Math.min(3600, Math.floor(Number(leaseSec) || 300)));
   task.status = 'claimed';
   task.claimedBy = cleanAgentId.slice(0, 64);
   task.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
   task.percent = 0;
   task.stage = 'claimed';
-  task.message = `${task.claimedBy} 已接管任务`;
+  task.reclaimedFrom = reclaimedFrom;
+  task.message = reclaimedFrom ? `${task.claimedBy} 从过期租约(${reclaimedFrom})接管任务` : (task.lastFeedback ? `${task.claimedBy} 已领取返工任务：${task.lastFeedback}` : `${task.claimedBy} 已接管任务`);
   task.updatedAt = new Date(nowMs).toISOString();
 
   saveTasksState(dataDir, state);
@@ -176,6 +231,8 @@ export function claimAgentTask(dataDir, taskId, { agentId, leaseSec = 300 } = {}
     nodeId: task.nodeId,
     agentId: task.claimedBy,
     leaseExpiresAt: task.leaseExpiresAt,
+    reclaimedFrom,
+    reworkFeedback: task.lastFeedback || '',
     message: task.message,
   });
   return { ok: true, status: 200, task, event };
@@ -194,8 +251,11 @@ export function reportAgentProgress(dataDir, taskId, { agentId, percent, stage =
   const task = state.tasks.find((t) => t.taskId === idCheck.value);
   if (!task) return { ok: false, status: 404, error: 'TASK_NOT_FOUND' };
 
+  if (task.status === 'done' || task.status === 'awaiting_review') {
+    return { ok: false, status: 409, error: `TASK_ALREADY_FINALIZED:${task.status}` };
+  }
   const cleanAgentId = String(agentId || '').trim();
-  if (task.claimedBy && cleanAgentId && task.claimedBy !== cleanAgentId) {
+  if (task.claimedBy && task.claimedBy !== cleanAgentId) {
     return { ok: false, status: 409, error: `CLAIMED_BY_OTHER_AGENT:${task.claimedBy}` };
   }
 
@@ -281,6 +341,9 @@ export function submitAgentAsset(dataDir, store, taskId, { agentId, filePath, me
   const task = state.tasks.find((t) => t.taskId === idCheck.value);
   if (!task) return { ok: false, status: 404, error: 'TASK_NOT_FOUND' };
 
+  if (task.status === 'done') {
+    return { ok: false, status: 409, error: 'TASK_ALREADY_DONE' };
+  }
   const cleanAgentId = String(agentId || task.claimedBy || 'agent').trim();
   if (task.claimedBy && agentId && task.claimedBy !== String(agentId).trim()) {
     return { ok: false, status: 409, error: `CLAIMED_BY_OTHER_AGENT:${task.claimedBy}` };
