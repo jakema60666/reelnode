@@ -13,7 +13,7 @@ Let **Meta Muse**, `agy`, **Codex**, or **Claude** drive the entire AI video pip
 - **Security & Electron Hardening**: `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, strict CSP, `safeStorage` key encryption, path-traversal-safe `reelnode-media://` protocol with HTTP `Range`, and fail-closed `HOST=0.0.0.0` binding requiring `REELNODE_ACCESS_TOKEN`.
 - **Cross-Platform Packaging**: Supports macOS (`arm64`/`x64`, `dmg`/`zip`), Windows (`nsis`, `x64`), and Linux (`AppImage`/`deb`, `x64`/`arm64`) with bundled `ffmpeg-static` / `ffprobe-static`.
 
-## Production Pipeline Modules (Rounds 13–23)
+## Production Pipeline Modules (Rounds 13–31)
 - **Round 13 — Character & Scene Consistency Engine** (`server/consistencyEngine.mjs`): Locked character/scene passports, deterministic identity blocks, SCAM prompt compilation, `@ImageN` reference pack ordering, turnaround/anchor-grid presets, and Continuity QA checklist gates.
 - **Round 14 — Production Guards** (`server/productionGuards.mjs`): Preflight submission checks, Drafts → Keep isolation with project aspect-ratio locking, dependent `STALE` cascading on passport edits, in-flight task reconciliation, and media header integrity checks.
 - **Round 15 — Shared Asset Pool & Scene Editing Package** (`server/assetPool.mjs`): Revision-locked shared asset registry (`409 ASSET_IN_USE` delete guard), SRT/VTT formatters, and scene-ordered editing package exports (`POST /api/exports/editing-package`).
@@ -22,11 +22,12 @@ Let **Meta Muse**, `agy`, **Codex**, or **Claude** drive the entire AI video pip
 - **Round 19 — One-Click FFmpeg MP4 Episode Stitcher** (`server/episodeRenderer.mjs`): Shell-free `execFile` argv builder (`9:16`, `16:9`, `1:1`, `3:4`), fps/`yuv420p` normalization, optional BGM mixing (`-shortest` or explicit `-t`), `soft` (`mov_text`) or `burn` subtitle modes, strict project-root/symlink/0-byte guards, atomic output promotion, `ftyp` header & `sha256` verification (`POST /api/exports/render-plan`, `POST /api/exports/render-mp4`).
 - **Round 22 — Canonical `episode-spec.json` & Semantic `STALE` Diff** (`server/episodeSpec.mjs`): Pure-JS Chinese/Fountain parser, canonical v1.0 validator, atomic persistence, and field-level semantic diffing that ignores whitespace/punctuation-only edits while scoping dialogue/visual/stage/voice changes to affected downstream targets (`GET/POST /api/episode-spec`, `POST /api/episode-spec/parse-script`).
 - **Round 23 — MiniMax H3 Local & Cloud Compute Adapter** (`server/minimaxH3Adapter.mjs`): VRAM/platform profile selector (`8gb`, `12-16gb`, `24gb`, `48gb+`, `datacenter`, `apple_silicon`), `FL2VA`/`Ref2VA` job compiler (`4–15 s`, `24 fps`, `[background_audio]`), safe endpoint health probe (`POST /api/h3/profile`, `POST /api/h3/compile`, `POST /api/h3/health`), and non-blocking regional license notice (MiniMax H3 Community License excludes EU, UK, South Korea, and USA territories).
+- **Rounds 28–31 — Lock Release, Pacing Guards & Cloud Voice Consistency**: Explicit `in_flight` shot lock release (`POST /api/production/release`, `releaseInFlightShot`); non-blocking `DIALOGUE_TOO_FAST_SWALLOW_RISK` (`> 4` CJK chars/sec), `<Audio 1>` voice-lock slot guidance, and `LOCAL_768P_UPSCALE_RECOMMENDED` warnings (preserved across `episode_spec_upsert`); speaker-scoped `voiceMode` (`native | vc_convert | tts_lipsync`) & `refAudioPath` `STALE` diffing; and optional 3-stem FFmpeg `amix` (`dialogueStemPath`, `ambienceStemPath`, `bgmPath` + volumes) exposed in MCP and the Studio Export controls.
 
 ## Quick Start (Desktop & Tests)
 ```bash
 npm install
-npm test            # 128/128 passing unit, integration, security, FFmpeg & companion tests
+npm test            # 151/151 passing unit, integration, security, FFmpeg & companion tests
 npm run typecheck   # Type-check Web and Electron TypeScript configs
 npm run build       # Build dist/ and dist-electron/
 npm run electron:dev

@@ -10,7 +10,7 @@ Run these before starting edits or dispatching jobs:
 
 ```bash
 npm run doctor      # node server/doctor.mjs (Node >= 18, DATA_DIR, ffmpeg/ffprobe, port, MV3 manifest, 38 MCP tools)
-node --test tests/*.test.mjs chrome-companion/validate.test.mjs   # Expected: 128/128 passing
+node --test tests/*.test.mjs chrome-companion/validate.test.mjs   # Expected: 151/151 passing
 ```
 
 Start services:
@@ -27,7 +27,8 @@ Start services:
 7. **Timeline & Scene Editing Package (R15 / R17)**: Build deterministic `timeline.json` (`timeline_build_json`), register shared assets (`asset_register` / `asset_mark_used`), and export scene-ordered editing packages + SRT/VTT (`export_editing_package`).
 8. **One-Click MP4 Stitch (R19)**: Preview safe argv (`render_plan_preview` / `POST /api/exports/render-plan`), then render verified MP4 with `ftyp` header & `sha256` (`render_episode_mp4` / `POST /api/exports/render-mp4`).
 9. **Canonical IR & Semantic `STALE` Diff (R22)**: Parse scripts (`POST /api/episode-spec/parse-script`), upsert/diff `episode-spec.json` (`episode_spec_upsert`, `episode_spec_diff`, `GET/POST /api/episode-spec`) so punctuation-only edits stay clean while semantic changes invalidate only affected targets.
-10. **MiniMax H3 Compute Adapter (R23)**: Select VRAM/platform profile (`h3_recommend_profile` / `POST /api/h3/profile`), compile `t2va`/`i2va`/`fl2va`/`ref2va` jobs (`h3_compile_job` / `POST /api/h3/compile`), and probe health safely (`POST /api/h3/health`). Note Community License regional exclusions (EU, UK, South Korea, USA).
+10. **MiniMax H3 Compute Adapter (R23/R29)**: Select VRAM/platform profile (`h3_recommend_profile` / `POST /api/h3/profile`), compile `t2va`/`i2va`/`fl2va`/`ref2va` jobs (`h3_compile_job` / `POST /api/h3/compile`), and probe health safely (`POST /api/h3/health`). Note Community License regional exclusions (EU, UK, South Korea, USA) plus non-blocking `DIALOGUE_TOO_FAST_SWALLOW_RISK` (`> 4` CJK chars/sec), `<Audio 1>`, and `LOCAL_768P_UPSCALE_RECOMMENDED` warnings.
+11. **Lock Release & Cloud Voice Consistency (R28/R30)**: Explicitly release stuck `in_flight` locks via `POST /api/production/release`. Configure `voiceMode` (`native | vc_convert | tts_lipsync`) and `refAudioPath` on characters/`voiceMap` for speaker-scoped `STALE` diffing, and pass optional `dialogueStemPath`/`ambienceStemPath`/`bgmPath` (+ volumes) to `render_episode_mp4` / `render_plan_preview`.
 
 ## 4. Non-Negotiable Review & Safety Gates
 - **Never auto-rerun `STALE` shots**: Passport edits cascade `STALE` status; surface them for human confirmation.
