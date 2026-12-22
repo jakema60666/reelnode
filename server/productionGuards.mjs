@@ -512,6 +512,65 @@ export function reconcileInFlightTasks(dataDir, projectId) {
   };
 }
 
+/**
+ * Explicitly releases a stuck in_flight (or recovered) shot lock when an upstream job fails or aborts.
+ * Preserves lock history in both inFlight[shotId] and shot.inFlightHistory using atomic writes.
+ */
+export function releaseInFlightShot(dataDir, projectId, shotId, opts = {}) {
+  const pCheck = assertSafeSegment(String(projectId || 'default'));
+  if (!pCheck.ok) return { ok: false, status: 400, error: pCheck.error };
+  const sCheck = assertSafeSegment(String(shotId || ''));
+  if (!sCheck.ok) return { ok: false, status: 400, error: `INVALID_SHOT_ID:${sCheck.error}` };
+
+  const loaded = loadProductionState(dataDir, pCheck.value);
+  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+
+  const existing = loaded.state.inFlight[sCheck.value];
+  if (!existing) {
+    return {
+      ok: true,
+      status: 200,
+      projectId: pCheck.value,
+      shotId: sCheck.value,
+      released: false,
+      reason: 'not_in_flight',
+    };
+  }
+
+  const now = new Date().toISOString();
+  const targetStatus = cleanStr(opts.status).toLowerCase() === 'failed' ? 'failed' : 'released';
+  const releaseReason = cleanStr(opts.reason) || null;
+  const updatedEntry = {
+    ...existing,
+    status: targetStatus,
+    releaseReason,
+    releasedAt: now,
+  };
+  loaded.state.inFlight[sCheck.value] = updatedEntry;
+
+  const shot = ensureShot(loaded.state, sCheck.value);
+  if (!Array.isArray(shot.inFlightHistory)) shot.inFlightHistory = [];
+  shot.inFlightHistory.push(updatedEntry);
+  if (shot.status === 'in_flight' || shot.status === 'resume_poll' || shot.status === 'SUBMISSION_UNCONFIRMED') {
+    shot.status = targetStatus === 'failed'
+      ? 'failed'
+      : (shot.keptDraftId ? 'KEPT' : (Array.isArray(shot.drafts) && shot.drafts.length > 0 ? 'draft_ready' : 'idle'));
+  }
+
+  const saved = saveProductionState(dataDir, pCheck.value, loaded.state);
+  if (!saved.ok) return { ok: false, status: 500, error: saved.error };
+
+  return {
+    ok: true,
+    status: 200,
+    projectId: pCheck.value,
+    shotId: sCheck.value,
+    released: true,
+    entry: updatedEntry,
+    shotStatus: shot.status,
+  };
+}
+
 export function createProductionMcpHandlers(dataDir) {
   return {
     production_preflight(params = {}) {

@@ -10,6 +10,7 @@ import { recordApprovedBrief } from '../server/directorOrchestrator.mjs';
 import { compileThreePassPrompt } from '../server/timelinePlanner.mjs';
 import { renderEpisodeMp4 } from '../server/episodeRenderer.mjs';
 import { MCP_TOOL_SCHEMAS } from '../server/mcp.mjs';
+import { loadProductionState, preflightShotSubmission, releaseInFlightShot } from '../server/productionGuards.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -141,4 +142,122 @@ test('studio-r18.js aligns /api/production/state keys and MCP exposes 38 matchin
   const schemaNames = Object.keys(MCP_TOOL_SCHEMAS).sort();
   assert.equal(handlerNames.length, 38);
   assert.deepEqual(handlerNames, schemaNames);
+});
+
+test('releaseInFlightShot and POST /api/production/release unlock stuck in_flight shots and preserve history', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r28-rel-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const first = preflightShotSubmission(
+    tmpDir,
+    'p_rel',
+    { shotId: 's_lock', aspectRatio: '9:16', upstreamTaskId: 'job-1' },
+    { requireMasterAnchor: false, registerInFlight: true }
+  );
+  assert.equal(first.ok, true);
+  assert.equal(first.registeredInFlight, true);
+
+  const dup = preflightShotSubmission(
+    tmpDir,
+    'p_rel',
+    { shotId: 's_lock', aspectRatio: '9:16' },
+    { requireMasterAnchor: false }
+  );
+  assert.equal(dup.ok, false);
+  assert.equal(dup.status, 409);
+  assert.equal(dup.error, 'SHOT_ALREADY_IN_FLIGHT');
+
+  const released = releaseInFlightShot(tmpDir, 'p_rel', 's_lock', {
+    status: 'failed',
+    reason: 'upstream_timeout',
+  });
+  assert.equal(released.ok, true);
+  assert.equal(released.released, true);
+  assert.equal(released.entry.status, 'failed');
+  assert.equal(released.entry.releaseReason, 'upstream_timeout');
+  assert.equal(released.shotStatus, 'failed');
+
+  const stateAfter = loadProductionState(tmpDir, 'p_rel');
+  assert.equal(stateAfter.ok, true);
+  assert.equal(stateAfter.state.shots.s_lock.inFlightHistory.length, 1);
+  assert.equal(stateAfter.state.shots.s_lock.inFlightHistory[0].upstreamTaskId, 'job-1');
+
+  const retry = preflightShotSubmission(
+    tmpDir,
+    'p_rel',
+    { shotId: 's_lock', aspectRatio: '9:16', upstreamTaskId: 'job-2' },
+    { requireMasterAnchor: false, registerInFlight: true }
+  );
+  assert.equal(retry.ok, true);
+
+  // Verify POST /api/production/release over HTTP
+  const host = ['127', '0', '0', '1'].join('.');
+  const child = spawn(process.execPath, [path.join(REPO_ROOT, 'server', 'index.mjs')], {
+    env: { ...process.env, PORT: '0', DATA_DIR: tmpDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill('SIGTERM'));
+
+  const baseUrl = await new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error(`Server start timeout: ${out}`)), 8000);
+    const onData = (d) => {
+      out += d.toString();
+      const m = out.match(/http:\/\/[^\s]+:(\d+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(`http://${host}:${m[1]}`);
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+  });
+
+  const lockRes = await fetch(`${baseUrl}/api/production/preflight`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'p_http',
+      shotSpec: { shotId: 's_http', aspectRatio: '16:9' },
+      opts: { requireMasterAnchor: false, registerInFlight: true },
+    }),
+  });
+  assert.equal(lockRes.status, 200);
+
+  const blockedRes = await fetch(`${baseUrl}/api/production/preflight`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'p_http',
+      shotSpec: { shotId: 's_http', aspectRatio: '16:9' },
+      opts: { requireMasterAnchor: false },
+    }),
+  });
+  assert.equal(blockedRes.status, 409);
+  const blockedBody = await blockedRes.json();
+  assert.equal(blockedBody.error, 'SHOT_ALREADY_IN_FLIGHT');
+
+  const relRes = await fetch(`${baseUrl}/api/production/release`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId: 'p_http', shotId: 's_http', status: 'released', reason: 'aborted' }),
+  });
+  assert.equal(relRes.status, 200);
+  const relBody = await relRes.json();
+  assert.equal(relBody.ok, true);
+  assert.equal(relBody.released, true);
+  assert.equal(relBody.entry.status, 'released');
+
+  const retryRes = await fetch(`${baseUrl}/api/production/preflight`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      projectId: 'p_http',
+      shotSpec: { shotId: 's_http', aspectRatio: '16:9' },
+      opts: { requireMasterAnchor: false, registerInFlight: true },
+    }),
+  });
+  assert.equal(retryRes.status, 200);
+  const retryBody = await retryRes.json();
+  assert.equal(retryBody.ok, true);
 });
