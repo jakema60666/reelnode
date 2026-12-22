@@ -19,6 +19,7 @@
     "server": "node server/index.mjs",
     "mcp": "node server/mcp.mjs",
     "cli": "node bin/reelnode-cli.mjs",
+    "doctor": "node server/doctor.mjs",
     "dist:linux": "npm run build && electron-builder --linux AppImage deb"
   },
   "dependencies": {
