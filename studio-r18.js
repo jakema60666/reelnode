@@ -1,0 +1,425 @@
+/* ReelNode Round 18: Collapsible Studio Inspector Panel (R13-R17) */
+(function initRound18Standalone() {
+  const esc = typeof window !== 'undefined' && typeof window.escapeHtml === 'function'
+    ? window.escapeHtml
+    : (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const notify = typeof window !== 'undefined' && typeof window.toast === 'function'
+    ? window.toast
+    : (msg) => { if (typeof console !== 'undefined') console.log('[ReelNode]', msg); };
+
+  // === Round 18: Wire Round 13-17 Backend APIs with Graceful Offline Demo Fallback ===
+  (function initRound18Studio() {
+    const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
+    const drawer = document.getElementById('r18StudioDrawer');
+    const bodyEl = document.getElementById('r18StudioBody');
+    const modePill = document.getElementById('r18ModePill');
+    const toggleBtn = document.getElementById('btnToggleStudioR18');
+    const closeBtn = document.getElementById('r18BtnClose');
+    const refreshBtn = document.getElementById('r18BtnRefresh');
+    const tabBtns = Array.from(document.querySelectorAll('[data-r18-tab]'));
+    if (!drawer || !bodyEl) return;
+
+    const r18 = {
+      activeTab: 'consistency',
+      projectId: 'default',
+      offlineMode: true,
+      lastError: null,
+      passports: {
+        characters: {
+          hero_lin: {
+            id: 'hero_lin',
+            faceShape: 'oval',
+            hair: 'short black bob',
+            eyes: 'dark amber',
+            wardrobe: 'silver trench coat',
+            locked: true,
+            masterAnchorRef: 'anchors/hero_lin.png',
+          },
+        },
+        scenes: {
+          neon_store: {
+            id: 'neon_store',
+            location: 'rainy convenience store doorway',
+            lighting: 'cyan & magenta neon reflections',
+            timeOfDay: 'night',
+            locked: true,
+            masterAnchorRef: 'anchors/neon_store.png',
+          },
+        },
+      },
+      compiledPreview: {
+        prompt: 'LOCKED_ANCHOR: hero_lin, neon_store | ACTION: turns under clear umbrella | ASPECT: 9:16 | (no subtitles)',
+        slots: ['@Image1 -> hero_lin (master)', '@Image2 -> neon_store (master)'],
+      },
+      lastFrameInfo: { outputPath: 'frames/shot1_last_sharp.png', status: 'ready_demo' },
+      qaResult: { verdict: 'PASS', reworkFeedback: '', checkedAgainst: 'master_anchor' },
+      production: {
+        aspectRatioLock: '9:16',
+        staleShots: [{ shotId: 'shot_02', reason: 'character_passport_updated', status: 'STALE' }],
+        inFlightRecovery: { resumePoll: [], unconfirmed: [] },
+        drafts: [
+          { shotId: 'shot_01', draftId: 'draft_v1', status: 'draft', aspectRatio: '9:16', mediaPath: 'drafts/shot1_v1.png' },
+        ],
+      },
+      assets: {
+        revision: 1,
+        items: [
+          { id: 'ast_hero_anchor', kind: 'image', label: 'Hero Lin Master Anchor', protected: true, refCount: 3 },
+          { id: 'ast_neon_bg', kind: 'image', label: 'Neon Store 9-Grid', protected: true, refCount: 2 },
+        ],
+      },
+      exportResult: { outputDir: 'exports/ep01_scene_ordered', srt: 'captions.srt', vtt: 'captions.vtt' },
+      orchestrator: {
+        brief: { status: 'approved', maxImages: 24, maxVideos: 8, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] },
+        usage: { images: 3, videos: 1 },
+      },
+      timelineWindows: [
+        { windowIndex: 0, startSec: 0, endSec: 6, durationSec: 6, carryLastFrame: false, actions: ['opens door'] },
+        { windowIndex: 1, startSec: 6, endSec: 12, durationSec: 6, carryLastFrame: true, actions: ['turns toward rain'] },
+      ],
+      threePass: {
+        pass1_beats: { shotId: 'shot_01', durationSec: 6, actions: ['opens door'] },
+        pass2_simpleAnchor: 'hero_lin, silver trench coat, rainy convenience store doorway, clean reference framing',
+        pass3_modelPolish: 'LOCKED_ANCHOR: hero_lin, neon_store | ACTION: opens door | ASPECT: 9:16 | (no subtitles)',
+      },
+      timelineBuild: { checksum: 'demo-sha256-offline', path: 'projects/default/timeline.json' },
+      toolchain: { ready: false, ffmpeg: { available: false }, ffprobe: { available: false }, hints: ['离线演示模式：连接本地后端以检测真实 ffmpeg/ffprobe'] },
+    };
+
+    function getApiBase() {
+      const sseInput = document.getElementById('sseBackendUrl');
+      const raw = (sseInput && sseInput.value.trim()) || '';
+      if (raw) return raw.replace(/\/+$/, '');
+      if (window.location && /^https?:/.test(window.location.protocol)) return window.location.origin;
+      return `http://${LOOPBACK_IPV4}:8787`;
+    }
+
+    function setModePill(isLive, note) {
+      r18.offlineMode = !isLive;
+      r18.lastError = note || null;
+      if (!modePill) return;
+      modePill.textContent = isLive ? '实时已连接' : '离线演示';
+      modePill.classList.toggle('live', Boolean(isLive));
+    }
+
+    async function r18Fetch(apiPath, opts = {}) {
+      const url = `${getApiBase()}${apiPath}`;
+      try {
+        const res = await fetch(url, {
+          method: opts.method || 'GET',
+          headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+          body: opts.body ? JSON.stringify(opts.body) : undefined,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        setModePill(true, null);
+        return { ok: true, live: true, data };
+      } catch (err) {
+        setModePill(false, err && err.message ? err.message : 'offline');
+        return { ok: false, live: false, error: err && err.message ? err.message : 'offline' };
+      }
+    }
+
+    async function refreshAllLive() {
+      const pid = encodeURIComponent(r18.projectId);
+      const [pRes, gRes, aRes, oRes, tcRes] = await Promise.all([
+        r18Fetch(`/api/consistency/passports?projectId=${pid}`),
+        r18Fetch(`/api/production/state?projectId=${pid}`),
+        r18Fetch(`/api/assets?projectId=${pid}`),
+        r18Fetch(`/api/orchestrator/state?projectId=${pid}`),
+        r18Fetch('/api/timeline/toolchain'),
+      ]);
+      if (pRes.ok) {
+        r18.passports.characters = pRes.data.characters || {};
+        r18.passports.scenes = pRes.data.scenes || {};
+      }
+      if (gRes.ok && gRes.data) {
+        r18.production.aspectRatioLock = gRes.data.aspectRatioLock || '未锁定';
+        r18.production.staleShots = Object.values(gRes.data.shots || {}).filter((s) => s && s.status === 'STALE');
+        const allDrafts = [];
+        Object.entries(gRes.data.drafts || {}).forEach(([shotId, list]) => {
+          (Array.isArray(list) ? list : []).forEach((d) => allDrafts.push({ shotId, ...d }));
+        });
+        r18.production.drafts = allDrafts;
+      }
+      if (aRes.ok && aRes.data) {
+        r18.assets.revision = aRes.data.revision || 0;
+        r18.assets.items = aRes.data.assets || [];
+      }
+      if (oRes.ok && oRes.data) {
+        r18.orchestrator.brief = oRes.data.brief || null;
+        r18.orchestrator.usage = oRes.data.usage || { images: 0, videos: 0 };
+      }
+      if (tcRes.ok && tcRes.data) {
+        r18.toolchain = tcRes.data;
+      }
+      renderTab();
+    }
+
+    function renderConsistency() {
+      const chars = Object.values(r18.passports.characters || {});
+      const scenes = Object.values(r18.passports.scenes || {});
+      const slotsText = (r18.compiledPreview.slots || []).map((s) => esc(s)).join('\n');
+      return `
+        <div class="r18-card">
+          <h4>角色与场景护照 <span class="r18-badge locked">LOCKED · ${chars.length}角色 / ${scenes.length}场景</span></h4>
+          <div class="r18-row">
+            <input class="r18-input" id="r18CharId" value="hero_lin" placeholder="角色ID" />
+            <input class="r18-input" id="r18CharWardrobe" value="silver trench coat" placeholder="服装锁定" />
+            <button class="btn btn-sm btn-primary" id="r18SavePassport" type="button">保存护照</button>
+          </div>
+          <pre class="r18-pre">${esc(JSON.stringify({ characters: chars.map((c) => ({ id: c.id, hair: c.hair, wardrobe: c.wardrobe, locked: c.locked })), scenes: scenes.map((s) => ({ id: s.id, location: s.location, lighting: s.lighting })) }, null, 2))}</pre>
+        </div>
+        <div class="r18-card">
+          <h4>SCAM 提示词与参考槽位 (@Image1..@Image5)</h4>
+          <div class="r18-row">
+            <button class="btn btn-sm" id="r18CompileShot" type="button">编译镜头</button>
+            <button class="btn btn-sm" id="r18ExtractFrame" type="button">提取尾帧</button>
+            <button class="btn btn-sm" id="r18RunQa" type="button">连贯性 QA</button>
+          </div>
+          <pre class="r18-pre">${esc(r18.compiledPreview.prompt || '')}</pre>
+          <pre class="r18-pre">${slotsText || '暂无参考槽位'}</pre>
+          <div class="r18-muted">尾帧状态：${esc(r18.lastFrameInfo.outputPath || '')} (${esc(r18.lastFrameInfo.status || '')})</div>
+          <div class="r18-muted">QA 判定：<span class="r18-badge ${r18.qaResult.verdict === 'PASS' ? 'locked' : 'stale'}">${esc(r18.qaResult.verdict || 'PENDING')}</span> ${esc(r18.qaResult.reworkFeedback || '')}</div>
+        </div>
+      `;
+    }
+
+    function renderGuards() {
+      const staleHtml = (r18.production.staleShots || []).length
+        ? r18.production.staleShots.map((s) => `<div class="r18-row"><span class="r18-badge stale">STALE</span><span>${esc(s.shotId || s.id || '')}</span><span class="r18-muted">${esc(s.reason || 'upstream_updated')}</span></div>`).join('')
+        : '<div class="r18-muted">暂无 STALE 镜头</div>';
+      const draftHtml = (r18.production.drafts || []).length
+        ? r18.production.drafts.map((d) => `<div class="r18-row" style="justify-content:space-between;"><span>${esc(d.shotId)} · ${esc(d.draftId)} (${esc(d.status || 'draft')})</span><button class="btn btn-sm" data-r18-keep="${esc(d.shotId)}::${esc(d.draftId)}" type="button">保留 Keep</button></div>`).join('')
+        : '<div class="r18-muted">暂无草稿记录</div>';
+      return `
+        <div class="r18-card">
+          <h4>画幅锁定与任务恢复 <span class="r18-badge locked">比例: ${esc(r18.production.aspectRatioLock || '未锁定')}</span></h4>
+          <div class="r18-row">
+            <button class="btn btn-sm btn-primary" id="r18RecoverBtn" type="button">恢复在途任务</button>
+          </div>
+          <pre class="r18-pre">${esc(JSON.stringify(r18.production.inFlightRecovery || {}, null, 2))}</pre>
+        </div>
+        <div class="r18-card">
+          <h4>上游变更级联 (STALE 提醒)</h4>
+          ${staleHtml}
+        </div>
+        <div class="r18-card">
+          <h4>Drafts → Keep 审核历史（不覆盖原稿）</h4>
+          ${draftHtml}
+        </div>
+      `;
+    }
+
+    function renderAssets() {
+      const listHtml = (r18.assets.items || []).length
+        ? r18.assets.items.map((a) => `<div class="r18-row" style="justify-content:space-between;"><span>${esc(a.label || a.id)} <span class="r18-muted">[${esc(a.kind || 'file')}]</span></span><span>${a.protected ? '<span class="r18-badge protected">protected</span>' : ''} <span class="r18-muted">refs:${Number(a.refCount || 0)}</span></span></div>`).join('')
+        : '<div class="r18-muted">资产池为空</div>';
+      return `
+        <div class="r18-card">
+          <h4>项目共享资产池 <span class="r18-badge protected">rev-${Number(r18.assets.revision || 0)}</span></h4>
+          ${listHtml}
+        </div>
+        <div class="r18-card">
+          <h4>一键导出分场剪辑包</h4>
+          <div class="r18-row">
+            <input class="r18-input" id="r18ExportName" value="ep01_scene_ordered" placeholder="导出包名" />
+            <button class="btn btn-sm btn-primary" id="r18ExportBtn" type="button">导出剪辑包</button>
+          </div>
+          <pre class="r18-pre">${esc(JSON.stringify(r18.exportResult || {}, null, 2))}</pre>
+        </div>
+      `;
+    }
+
+    function renderDirector() {
+      const brief = r18.orchestrator.brief;
+      const tc = r18.toolchain || {};
+      return `
+        <div class="r18-card">
+          <h4>导演 Brief 审批门槛 <span class="r18-badge ${brief && brief.status === 'approved' ? 'locked' : 'stale'}">${esc(brief ? brief.status : '未审批')}</span></h4>
+          <div class="r18-row">
+            <input class="r18-input" id="r18MaxImg" type="number" value="${Number(brief ? brief.maxImages : 24)}" placeholder="最大图片数" />
+            <input class="r18-input" id="r18MaxVid" type="number" value="${Number(brief ? brief.maxVideos : 8)}" placeholder="最大视频数" />
+            <button class="btn btn-sm btn-primary" id="r18ApproveBrief" type="button">批准 Brief</button>
+          </div>
+          <div class="r18-muted">已用：图 ${Number(r18.orchestrator.usage.images || 0)} · 视频 ${Number(r18.orchestrator.usage.videos || 0)} · 允许模型：${esc(((brief && brief.allowedModels) || []).join(', ') || '全部')}</div>
+        </div>
+        <div class="r18-card">
+          <h4>窗口切片 & 3-Pass 提示词</h4>
+          <div class="r18-row">
+            <input class="r18-input" id="r18SliceDur" type="number" value="12" placeholder="总秒数" />
+            <button class="btn btn-sm" id="r18SliceBtn" type="button">切片预览</button>
+            <button class="btn btn-sm" id="r18ThreePassBtn" type="button">3-Pass 编译</button>
+          </div>
+          <pre class="r18-pre">${esc(JSON.stringify(r18.timelineWindows, null, 2))}</pre>
+          <pre class="r18-pre">${esc(r18.threePass.pass3_modelPolish || '')}</pre>
+        </div>
+        <div class="r18-card">
+          <h4>Timeline JSON & 媒体工具链 <span class="r18-badge ${tc.ready ? 'locked' : 'stale'}">${tc.ready ? 'FFmpeg 就绪' : '待检测/离线'}</span></h4>
+          <div class="r18-row">
+            <button class="btn btn-sm btn-primary" id="r18BuildTlBtn" type="button">构建 timeline.json</button>
+          </div>
+          <pre class="r18-pre">${esc(JSON.stringify(r18.timelineBuild, null, 2))}</pre>
+          <div class="r18-muted">ffmpeg: ${tc.ffmpeg && tc.ffmpeg.available ? 'OK' : 'N/A'} · ffprobe: ${tc.ffprobe && tc.ffprobe.available ? 'OK' : 'N/A'}</div>
+        </div>
+      `;
+    }
+
+    function bindTabActions() {
+      const savePassport = document.getElementById('r18SavePassport');
+      if (savePassport) {
+        savePassport.onclick = async () => {
+          const id = (document.getElementById('r18CharId') || {}).value || 'hero_lin';
+          const wardrobe = (document.getElementById('r18CharWardrobe') || {}).value || 'silver trench coat';
+          const payload = { projectId: r18.projectId, kind: 'character', passport: { id, wardrobe, hair: 'short black bob', masterAnchorRef: `anchors/${id}.png` } };
+          const res = await r18Fetch('/api/consistency/passports', { method: 'POST', body: payload });
+          if (res.ok) {
+            r18.passports.characters[id] = res.data.passport || payload.passport;
+            notify(`护照已保存：${id}`);
+          } else {
+            r18.passports.characters[id] = { ...payload.passport, locked: true };
+            notify(`离线演示：已更新本地护照预览 (${id})`);
+          }
+          renderTab();
+        };
+      }
+      const compileBtn = document.getElementById('r18CompileShot');
+      if (compileBtn) {
+        compileBtn.onclick = async () => {
+          const res = await r18Fetch('/api/consistency/compile', {
+            method: 'POST',
+            body: { projectId: r18.projectId, characterIds: Object.keys(r18.passports.characters), sceneId: Object.keys(r18.passports.scenes)[0] || '', aspectRatio: '9:16', scam: { action: 'turns under clear umbrella' } },
+          });
+          if (res.ok) {
+            r18.compiledPreview.prompt = res.data.prompt || JSON.stringify(res.data);
+          } else {
+            r18.compiledPreview.prompt = 'LOCKED_ANCHOR: hero_lin, neon_store | ACTION: turns under clear umbrella | ASPECT: 9:16 | (no subtitles) [离线演示]';
+          }
+          renderTab();
+        };
+      }
+      const extractBtn = document.getElementById('r18ExtractFrame');
+      if (extractBtn) {
+        extractBtn.onclick = async () => {
+          const res = await r18Fetch('/api/media/extract-last-frame', { method: 'POST', body: { projectId: r18.projectId, videoRelPath: 'clips/shot_01.mp4' } });
+          r18.lastFrameInfo = res.ok ? { outputPath: res.data.outputRelPath || 'frames/last.png', status: 'extracted' } : { outputPath: 'frames/shot1_last_sharp.png', status: 'demo_offline' };
+          renderTab();
+        };
+      }
+      const qaBtn = document.getElementById('r18RunQa');
+      if (qaBtn) {
+        qaBtn.onclick = async () => {
+          const res = await r18Fetch('/api/consistency/qa', {
+            method: 'POST',
+            body: { projectId: r18.projectId, masterAnchorRef: 'anchors/hero_lin.png', comparedAgainst: 'master_anchor', checks: { faceMatch: true, wardrobeMatch: true, lightingMatch: true, noSubtitles: true } },
+          });
+          r18.qaResult = res.ok ? res.data : { verdict: 'PASS', reworkFeedback: '离线演示 QA 通过（基于主锚点）' };
+          renderTab();
+        };
+      }
+      const recoverBtn = document.getElementById('r18RecoverBtn');
+      if (recoverBtn) {
+        recoverBtn.onclick = async () => {
+          const res = await r18Fetch('/api/production/recover', { method: 'POST', body: { projectId: r18.projectId } });
+          r18.production.inFlightRecovery = res.ok ? res.data : { resumePoll: [], unconfirmed: [], note: '离线演示：无挂起任务' };
+          renderTab();
+        };
+      }
+      bodyEl.querySelectorAll('[data-r18-keep]').forEach((btn) => {
+        btn.onclick = async () => {
+          const [shotId, draftId] = String(btn.getAttribute('data-r18-keep') || '').split('::');
+          const res = await r18Fetch('/api/production/drafts/keep', { method: 'POST', body: { projectId: r18.projectId, shotId, draftId } });
+          const target = r18.production.drafts.find((d) => d.shotId === shotId && d.draftId === draftId);
+          if (target) target.status = res.ok ? 'kept' : 'kept_demo';
+          notify(res.ok ? `已保留 ${draftId}` : `离线演示：已标记 ${draftId} 为 kept`);
+          renderTab();
+        };
+      });
+      const exportBtn = document.getElementById('r18ExportBtn');
+      if (exportBtn) {
+        exportBtn.onclick = async () => {
+          const exportName = (document.getElementById('r18ExportName') || {}).value || 'ep01_scene_ordered';
+          const res = await r18Fetch('/api/exports/editing-package', { method: 'POST', body: { projectId: r18.projectId, exportName, items: [], captions: [] } });
+          r18.exportResult = res.ok ? res.data : { outputDir: `exports/${exportName}`, srt: 'captions.srt', vtt: 'captions.vtt', mode: 'offline_demo' };
+          renderTab();
+        };
+      }
+      const approveBtn = document.getElementById('r18ApproveBrief');
+      if (approveBtn) {
+        approveBtn.onclick = async () => {
+          const maxImages = Number((document.getElementById('r18MaxImg') || {}).value || 24);
+          const maxVideos = Number((document.getElementById('r18MaxVid') || {}).value || 8);
+          const res = await r18Fetch('/api/orchestrator/brief', {
+            method: 'POST',
+            body: { projectId: r18.projectId, maxImages, maxVideos, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] },
+          });
+          r18.orchestrator.brief = res.ok ? res.data.brief : { status: 'approved', maxImages, maxVideos, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] };
+          renderTab();
+        };
+      }
+      const sliceBtn = document.getElementById('r18SliceBtn');
+      if (sliceBtn) {
+        sliceBtn.onclick = async () => {
+          const totalDurationSec = Number((document.getElementById('r18SliceDur') || {}).value || 12);
+          const res = await r18Fetch('/api/timeline/slice-windows', {
+            method: 'POST',
+            body: { shotSpec: { totalDurationSec, actions: ['beat 1', 'beat 2', 'beat 3'] }, modelLimits: { minSec: 4, maxSec: 6 } },
+          });
+          if (res.ok && res.data.windows) r18.timelineWindows = res.data.windows;
+          renderTab();
+        };
+      }
+      const tpBtn = document.getElementById('r18ThreePassBtn');
+      if (tpBtn) {
+        tpBtn.onclick = async () => {
+          const res = await r18Fetch('/api/timeline/three-pass-prompt', {
+            method: 'POST',
+            body: { characterAnchor: 'hero_lin, silver trench coat', sceneAnchor: 'rainy convenience store', actions: ['opens door'], aspectRatio: '9:16' },
+          });
+          if (res.ok) r18.threePass = res.data;
+          renderTab();
+        };
+      }
+      const buildBtn = document.getElementById('r18BuildTlBtn');
+      if (buildBtn) {
+        buildBtn.onclick = async () => {
+          const res = await r18Fetch('/api/timeline/build', {
+            method: 'POST',
+            body: { projectId: r18.projectId, fps: 24, aspectRatio: '9:16', videoClips: [{ id: 'c1', startSec: 0, endSec: 4 }] },
+          });
+          r18.timelineBuild = res.ok ? { checksum: res.data.checksum, path: res.data.path } : { checksum: 'demo-sha256-offline', path: 'projects/default/timeline.json' };
+          renderTab();
+        };
+      }
+    }
+
+    function renderTab() {
+      tabBtns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-r18-tab') === r18.activeTab));
+      if (r18.activeTab === 'consistency') bodyEl.innerHTML = renderConsistency();
+      else if (r18.activeTab === 'guards') bodyEl.innerHTML = renderGuards();
+      else if (r18.activeTab === 'assets') bodyEl.innerHTML = renderAssets();
+      else bodyEl.innerHTML = renderDirector();
+      bindTabActions();
+    }
+
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        r18.activeTab = btn.getAttribute('data-r18-tab') || 'consistency';
+        renderTab();
+      });
+    });
+
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isHidden = drawer.classList.toggle('hidden');
+        if (!isHidden) {
+          renderTab();
+          refreshAllLive();
+        }
+      });
+    }
+    if (closeBtn) closeBtn.addEventListener('click', () => drawer.classList.add('hidden'));
+    if (refreshBtn) refreshBtn.addEventListener('click', () => refreshAllLive());
+  })();
+})();

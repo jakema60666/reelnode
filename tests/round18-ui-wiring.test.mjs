@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
 const HTML_PATH = path.join(REPO_ROOT, 'reelnode-mvp.html');
+const CSS_PATH = path.join(REPO_ROOT, 'studio-r18.css');
+const JS_PATH = path.join(REPO_ROOT, 'studio-r18.js');
 
 const REQUIRED_ENDPOINTS = [
   '/api/consistency/passports',
@@ -25,46 +27,57 @@ const REQUIRED_ENDPOINTS = [
   '/api/timeline/three-pass-prompt',
   '/api/timeline/build',
   '/api/timeline/toolchain',
-  '/api/events',
 ];
 
-test('reelnode-mvp.html inline scripts parse cleanly with zero syntax errors', () => {
+test('studio-r18.js and reelnode-mvp.html inline scripts parse cleanly with zero syntax errors', () => {
+  const js = fs.readFileSync(JS_PATH, 'utf-8');
+  assert.doesNotThrow(() => {
+    new vm.Script(js, { filename: 'studio-r18.js' });
+  });
+
+  const css = fs.readFileSync(CSS_PATH, 'utf-8');
+  assert.ok(css.trim().length > 200, 'studio-r18.css must be non-empty');
+  assert.ok(css.includes('.r18-studio-drawer'), 'studio-r18.css missing drawer selector');
+
   const html = fs.readFileSync(HTML_PATH, 'utf-8');
   const scriptMatches = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
   assert.ok(scriptMatches.length >= 1, 'Expected at least 1 inline script block');
   for (let i = 0; i < scriptMatches.length; i += 1) {
     const code = scriptMatches[i][1];
+    if (!code.trim()) continue;
     assert.doesNotThrow(() => {
       new vm.Script(code, { filename: `reelnode-mvp.html#script-${i}` });
     });
   }
 });
 
-test('reelnode-mvp.html wires all Round 13-17 backend endpoints and SSE /api/events', () => {
+test('reelnode-mvp.html references studio-r18.css & studio-r18.js and wires all R13-R17 endpoints', () => {
   const html = fs.readFileSync(HTML_PATH, 'utf-8');
-  for (const ep of REQUIRED_ENDPOINTS) {
-    assert.ok(html.includes(ep), `Missing wired endpoint in reelnode-mvp.html: ${ep}`);
-  }
+  const js = fs.readFileSync(JS_PATH, 'utf-8');
+
+  assert.ok(html.includes('href="./studio-r18.css"'), 'Missing studio-r18.css link tag');
+  assert.ok(html.includes('src="./studio-r18.js"'), 'Missing studio-r18.js script tag');
   assert.ok(html.includes('id="r18StudioDrawer"'), 'Missing collapsible Studio Inspector drawer');
   assert.ok(html.includes('id="btnToggleStudioR18"'), 'Missing toggle button for Studio Inspector');
+  assert.ok(html.includes('/api/events'), 'Missing SSE /api/events wiring in reelnode-mvp.html');
+
+  for (const ep of REQUIRED_ENDPOINTS) {
+    assert.ok(js.includes(ep), `Missing wired endpoint in studio-r18.js: ${ep}`);
+  }
 });
 
-test('reelnode-mvp.html preserves escapeHtml XSS guard and offline demo fallback', () => {
+test('studio-r18.js preserves HTML escaping XSS guard and offline demo fallback', () => {
   const html = fs.readFileSync(HTML_PATH, 'utf-8');
-  assert.ok(html.includes('function escapeHtml('), 'Missing escapeHtml helper');
-  assert.ok(html.includes('offlineMode'), 'Missing offline demo fallback state');
-  assert.ok(html.includes('离线演示'), 'Missing offline demo indicator text');
+  const js = fs.readFileSync(JS_PATH, 'utf-8');
 
-  // Verify Round 18 dynamic renders never inject raw unescaped template values
-  const r18Start = html.indexOf('initRound18Studio');
-  assert.ok(r18Start > 0, 'Missing initRound18Studio block');
-  const r18Block = html.slice(r18Start);
-  assert.ok(r18Block.includes('escapeHtml('), 'Round 18 drawer must use escapeHtml');
-  assert.doesNotMatch(r18Block, /eval\(|new Function\(/, 'Round 18 drawer must not use eval/new Function');
+  assert.ok(html.includes('function escapeHtml('), 'Missing escapeHtml helper in reelnode-mvp.html');
+  assert.ok(js.includes('window.escapeHtml') && js.includes('esc('), 'studio-r18.js must escape dynamic values');
+  assert.ok(js.includes('offlineMode'), 'Missing offline demo fallback state');
+  assert.ok(js.includes('离线演示'), 'Missing offline demo indicator text');
+  assert.doesNotMatch(js, /eval\(|new Function\(/, 'studio-r18.js must not use eval/new Function');
 });
 
-test('reelnode-mvp.html contains zero banned literals (loopback IPv4, muse, metadata, legacy brands)', () => {
-  const html = fs.readFileSync(HTML_PATH, 'utf-8');
+test('studio-r18.css, studio-r18.js, and reelnode-mvp.html contain zero banned literals', () => {
   const banned = [
     ['127', '0', '0', '1'].join('.'),
     ['muse', 'ai'].join('.'),
@@ -72,8 +85,10 @@ test('reelnode-mvp.html contains zero banned literals (loopback IPv4, muse, meta
     ['lib', 'tv'].join(''),
     ['lib', 'lib'].join(''),
   ];
-  const lower = html.toLowerCase();
-  for (const token of banned) {
-    assert.equal(lower.includes(token.toLowerCase()), false, `Found banned literal: ${token}`);
+  for (const [label, filePath] of [['studio-r18.css', CSS_PATH], ['studio-r18.js', JS_PATH], ['reelnode-mvp.html', HTML_PATH]]) {
+    const lower = fs.readFileSync(filePath, 'utf-8').toLowerCase();
+    for (const token of banned) {
+      assert.equal(lower.includes(token.toLowerCase()), false, `Found banned literal ${token} in ${label}`);
+    }
   }
 });
