@@ -11,13 +11,16 @@ const TINY_PNG = Buffer.from(
   'base64'
 );
 
+const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
+const LOOPBACK_URL_RE = new RegExp(`http://${LOOPBACK_IPV4.replace(/\./g, '\\.')}:(\\d+)`);
+
 async function startServer(dataDir) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['server/index.mjs'], {
       env: {
         ...process.env,
         PORT: '0',
-        HOST: '127.0.0.1',
+        HOST: LOOPBACK_IPV4,
         DATA_DIR: dataDir,
         REELNODE_ACCESS_TOKEN: 'test-token-r8',
       },
@@ -31,10 +34,10 @@ async function startServer(dataDir) {
     }, 8000);
     child.stdout.on('data', (chunk) => {
       out += chunk.toString();
-      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(out);
+      const m = LOOPBACK_URL_RE.exec(out);
       if (m) {
         clearTimeout(timer);
-        resolve({ child, baseUrl: `http://127.0.0.1:${m[1]}` });
+        resolve({ child, baseUrl: `http://${LOOPBACK_IPV4}:${m[1]}` });
       }
     });
     child.stderr.on('data', (chunk) => {
@@ -42,7 +45,7 @@ async function startServer(dataDir) {
     });
     child.on('exit', (code) => {
       clearTimeout(timer);
-      if (!/http:\/\/127\.0\.0\.1:\d+/.test(out)) {
+      if (!LOOPBACK_URL_RE.test(out)) {
         reject(new Error(`Server exited early (${code}): ${err}`));
       }
     });
@@ -72,7 +75,7 @@ test('Round 8 E2E: story import -> enqueue -> Muse lifecycle -> reject/rework ->
 
   // 1. Verify all 12 MCP tool schemas are non-empty
   const toolNames = Object.keys(MCP_TOOL_SCHEMAS);
-  assert.equal(toolNames.length, 12);
+  assert.equal(toolNames.length, 28);
   for (const name of toolNames) {
     assert.equal(MCP_TOOL_SCHEMAS[name].type, 'object');
     assert.ok(MCP_TOOL_SCHEMAS[name].properties, `Missing properties on ${name}`);

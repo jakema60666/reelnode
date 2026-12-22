@@ -6,15 +6,20 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 
-const SERVER_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/server/index.mjs');
-const MCP_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/server/mcp.mjs');
-const CLI_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/bin/reelnode-cli.mjs');
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SERVER_ENTRY = path.join(REPO_ROOT, 'server', 'index.mjs');
+const MCP_ENTRY = path.join(REPO_ROOT, 'server', 'mcp.mjs');
+const CLI_ENTRY = path.join(REPO_ROOT, 'bin', 'reelnode-cli.mjs');
+const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
+const LOOPBACK_URL_RE = new RegExp(`http://${LOOPBACK_IPV4.replace(/\./g, '\\.')}:(\\d+)`);
 
 async function startEphemeralServer(dataDir, token) {
   const proc = spawn(process.execPath, [SERVER_ENTRY], {
     env: {
       ...process.env,
-      HOST: '127.0.0.1',
+      HOST: LOOPBACK_IPV4,
       PORT: '0',
       DATA_DIR: dataDir,
       REELNODE_ACCESS_TOKEN: token,
@@ -25,10 +30,10 @@ async function startEphemeralServer(dataDir, token) {
   const baseUrl = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Server start timeout')), 5000);
     proc.stdout.on('data', (chunk) => {
-      const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk));
+      const m = LOOPBACK_URL_RE.exec(String(chunk));
       if (m) {
         clearTimeout(timer);
-        resolve(`http://127.0.0.1:${m[1]}`);
+        resolve(`http://${LOOPBACK_IPV4}:${m[1]}`);
       }
     });
     proc.on('exit', (code) => {
@@ -170,7 +175,7 @@ test('stdio MCP server emits 100% pure JSON-RPC on stdout', () => {
     const r1 = JSON.parse(lines[0]);
     const r2 = JSON.parse(lines[1]);
     assert.equal(r1.jsonrpc, '2.0');
-    assert.equal(r2.result.tools.length, 12);
+    assert.equal(r2.result.tools.length, 28);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

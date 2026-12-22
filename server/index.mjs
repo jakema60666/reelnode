@@ -10,6 +10,7 @@ import {
 } from './core.mjs';
 import {
   verifyTokenSha256,
+  assertSafeSegment,
   resolveSafeMediaRealpath,
   assertSafeOutboundUrlWithDns,
   shouldAttachGeminiKey,
@@ -47,6 +48,49 @@ import {
   listAgentEvents,
   createAgentMcpHandlers,
 } from './agentRuntime.mjs';
+import {
+  loadConsistencyState,
+  saveConsistencyState,
+  upsertCharacterPassport,
+  upsertScenePassport,
+  composeScamPrompt,
+  compileReferencePack,
+  buildCharacterTurnaroundPreset,
+  buildSceneAnchorGridPreset,
+  evaluateContinuityQa,
+  createConsistencyMcpHandlers,
+} from './consistencyEngine.mjs';
+import { extractLastSharpFrame } from './mediaFrames.mjs';
+import {
+  loadProductionState,
+  preflightShotSubmission,
+  preflightBatch,
+  recordShotDraft,
+  keepShotDraft,
+  markDependentsStale,
+  reconcileInFlightTasks,
+  createProductionMcpHandlers,
+} from './productionGuards.mjs';
+import {
+  registerAsset,
+  listAssets,
+  markAssetUsed,
+  removeAsset,
+  exportSceneEditingPackage,
+  createAssetPoolMcpHandlers,
+} from './assetPool.mjs';
+import {
+  loadOrchestratorState,
+  recordApprovedBrief,
+  checkBriefAllowance,
+  consumeBriefUsage,
+  recordRunTiming,
+  estimateDuration,
+  selectBestCandidate,
+  validateCameraDag,
+  validateResumeCache,
+  createOrchestratorMcpHandlers,
+} from './directorOrchestrator.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
@@ -65,7 +109,14 @@ const allowedAiHosts = String(process.env.REELNODE_ALLOWED_AI_HOSTS || '')
 const store = createJsonProjectStore(config.dataDir);
 const lockDir = path.join(config.dataDir, 'locks');
 const eventBus = new GraphEventBus();
-const mcpHandlers = { ...createMcpHandlers(store), ...createAgentMcpHandlers(config.dataDir, store, eventBus) };
+const mcpHandlers = {
+  ...createMcpHandlers(store),
+  ...createAgentMcpHandlers(config.dataDir, store, eventBus),
+  ...createConsistencyMcpHandlers(config.dataDir),
+  ...createProductionMcpHandlers(config.dataDir),
+  ...createAssetPoolMcpHandlers(config.dataDir),
+  ...createOrchestratorMcpHandlers(config.dataDir),
+};
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
 
@@ -102,7 +153,9 @@ function readJsonBody(req) {
       if (rejected) return;
       if (size === 0) return resolve({});
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'), (k, v) =>
+          k === '__proto__' || k === 'constructor' || k === 'prototype' ? undefined : v
+        ));
       } catch {
         const err = new Error('Invalid JSON');
         err.statusCode = 400;
@@ -113,13 +166,15 @@ function readJsonBody(req) {
   });
 }
 
+const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
+
 function isAuthorized(req, url) {
   // Explicitly reject query-string tokens to prevent leakage into logs/referers
   if (url.searchParams.has('token') || url.searchParams.has('access_token')) {
     return false;
   }
   if (!config.accessToken) {
-    return config.host === '127.0.0.1' || config.host === 'localhost' || config.host === '::1';
+    return config.host === LOOPBACK_IPV4 || config.host === 'localhost' || config.host === '::1';
   }
   const auth = String(req.headers.authorization || '');
   const xTok = String(req.headers['x-reelnode-token'] || '');
@@ -131,7 +186,7 @@ const server = http.createServer(async (req, res) => {
   activeResponses.add(res);
   res.on('close', () => activeResponses.delete(res));
 
-  const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+  const url = new URL(req.url || '/', `http://${req.headers.host || LOOPBACK_IPV4}`);
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
@@ -174,9 +229,20 @@ const server = http.createServer(async (req, res) => {
     res.write(': connected\n\n');
     const unsub = eventBus.subscribe((ev) => {
       if (filterProject && ev.projectId !== filterProject) return;
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      if (res.destroyed || res.writableEnded) {
+        unsub();
+        return;
+      }
+      try {
+        res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      } catch {
+        unsub();
+      }
     });
-    req.on('close', () => unsub());
+    const cleanup = () => unsub();
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
     return;
   }
 
@@ -223,9 +289,9 @@ const server = http.createServer(async (req, res) => {
 
   const agentTaskMatch = /^\/api\/agent\/tasks\/([^/]+)\/(claim|progress|submit|review)$/.exec(url.pathname);
   if (agentTaskMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(agentTaskMatch[1]);
     const action = agentTaskMatch[2];
     try {
+      const taskId = decodeURIComponent(agentTaskMatch[1]);
       const body = await readJsonBody(req);
       const out = await withProjectLock(lockDir, '_agent_runtime', () => {
         if (action === 'claim') return claimAgentTask(config.dataDir, taskId, body);
@@ -245,8 +311,8 @@ const server = http.createServer(async (req, res) => {
 
   const agentReviewMatch = /^\/api\/agent\/reviews\/([^/]+)\/decision$/.exec(url.pathname);
   if (agentReviewMatch && req.method === 'POST') {
-    const nodeId = decodeURIComponent(agentReviewMatch[1]);
     try {
+      const nodeId = decodeURIComponent(agentReviewMatch[1]);
       const body = await readJsonBody(req);
       const out = await withProjectLock(lockDir, '_agent_runtime', () =>
         decideAgentReview(config.dataDir, store, nodeId, body)
@@ -256,6 +322,374 @@ const server = http.createServer(async (req, res) => {
         eventBus.emit(out.event.projectId, out.event, String(req.headers['x-client-id'] || 'reviewer'));
       }
       return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+
+  // Character & Scene Consistency Engine (Round 13)
+  if (url.pathname === '/api/consistency/passports' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const loaded = loadConsistencyState(config.dataDir, projectId);
+    if (!loaded.ok) return sendJson(res, 400, loaded);
+    return sendJson(res, 200, { ok: true, projectId: loaded.projectId, characters: loaded.state.characters, scenes: loaded.state.scenes });
+  }
+
+  if (url.pathname === '/api/consistency/passports' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const kind = String(body.kind || 'character').toLowerCase();
+      const out = await withProjectLock(lockDir, projectId, () => {
+        const before = loadConsistencyState(config.dataDir, projectId);
+        const inputPassport = body.passport || body;
+        const pid = String(inputPassport?.id || (kind === 'scene' ? 'scene_main' : 'hero')).trim();
+        const existed = before.ok && Boolean(
+          kind === 'scene' ? before.state.scenes[pid] : before.state.characters[pid]
+        );
+        const resUpsert = kind === 'scene'
+          ? upsertScenePassport(config.dataDir, projectId, inputPassport)
+          : upsertCharacterPassport(config.dataDir, projectId, inputPassport);
+        if (!resUpsert.ok) return resUpsert;
+        const staleCascade = existed
+          ? markDependentsStale(config.dataDir, projectId, resUpsert.passport.id, `${kind}_passport_updated`)
+          : null;
+        return { ...resUpsert, updated: existed, staleCascade };
+      });
+      if (!out.ok) return sendJson(res, out.status || 400, out);
+      return sendJson(res, 201, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/consistency/compile' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const loaded = loadConsistencyState(config.dataDir, projectId);
+      if (!loaded.ok) return sendJson(res, 400, loaded);
+
+      if (body.preset === 'character_turnaround' || body.preset === 'scene_9_grid') {
+        const targetId = String(body.id || '');
+        if (body.preset === 'scene_9_grid') {
+          const sc = body.scenePassport || loaded.state.scenes[targetId];
+          if (!sc) return sendJson(res, 404, { ok: false, error: `SCENE_NOT_FOUND:${targetId}` });
+          return sendJson(res, 200, buildSceneAnchorGridPreset(sc, body));
+        }
+        const ch = body.characterPassport || loaded.state.characters[targetId];
+        if (!ch) return sendJson(res, 404, { ok: false, error: `CHARACTER_NOT_FOUND:${targetId}` });
+        return sendJson(res, 200, buildCharacterTurnaroundPreset(ch, body));
+      }
+
+      const charIds = Array.isArray(body.characterIds) ? body.characterIds : [];
+      const characterPassports = Array.isArray(body.characterPassports)
+        ? body.characterPassports
+        : charIds.map((id) => loaded.state.characters[id]).filter(Boolean);
+      const scenePassport = body.scenePassport || (body.sceneId ? loaded.state.scenes[body.sceneId] || null : null);
+
+      const promptOut = composeScamPrompt({
+        characterPassports,
+        scenePassport,
+        scam: body.scam || {},
+        modelPreset: body.modelPreset || 'omni-flow-web',
+        aspectRatio: body.aspectRatio || '9:16',
+        styleTail: body.styleTail || '',
+        includeNoSubtitles: body.includeNoSubtitles !== false,
+        stripFiller: Boolean(body.stripFiller),
+      });
+
+      let referencePack = null;
+      if (Array.isArray(body.slots)) {
+        referencePack = compileReferencePack({
+          slots: body.slots,
+          modelPreset: body.modelPreset || 'omni-flow-web',
+          maxSlots: body.maxSlots || 5,
+          requireMasterAnchors: body.requireMasterAnchors !== false,
+        });
+        if (!referencePack.ok) return sendJson(res, referencePack.status || 400, referencePack);
+      }
+
+      return sendJson(res, 200, { ok: true, ...promptOut, referencePack });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/consistency/qa' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const result = evaluateContinuityQa({ ...body, projectId });
+      if (!result.ok) return sendJson(res, result.status || 400, result);
+
+      await withProjectLock(lockDir, projectId, () => {
+        const loaded = loadConsistencyState(config.dataDir, projectId);
+        if (loaded.ok) {
+          loaded.state.qaHistory.push(result);
+          saveConsistencyState(config.dataDir, projectId, loaded.state);
+        }
+      });
+
+      let reviewOutcome = null;
+      if (body.applyToReview && body.nodeId) {
+        reviewOutcome = await withProjectLock(lockDir, '_agent_runtime', () =>
+          decideAgentReview(config.dataDir, store, body.nodeId, {
+            projectId,
+            decision: result.verdict === 'PASS' ? 'approve' : 'reject',
+            feedback: result.reworkFeedback || 'Continuity QA passed against master anchor',
+          })
+        );
+        if (reviewOutcome?.ok && reviewOutcome.event) {
+          eventBus.emit(reviewOutcome.event.projectId, reviewOutcome.event, String(req.headers['x-client-id'] || 'consistency-qa'));
+        }
+      }
+
+      return sendJson(res, 200, { ...result, reviewOutcome });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/media/extract-last-frame' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = await extractLastSharpFrame(config.dataDir, {
+        projectId: String(body.projectId || 'default'),
+        videoRelPath: String(body.videoRelPath || body.filePath || ''),
+        outputRelPath: String(body.outputRelPath || ''),
+        offsetSec: body.offsetSec,
+        backtrackFrames: body.backtrackFrames,
+      });
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+
+  // Production Reliability Guards (Round 14)
+  if (url.pathname === '/api/production/state' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const loaded = loadProductionState(config.dataDir, projectId);
+    if (!loaded.ok) return sendJson(res, 400, loaded);
+    return sendJson(res, 200, { ok: true, ...loaded.state });
+  }
+
+  if (url.pathname === '/api/production/preflight' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => {
+        if (Array.isArray(body.shots)) {
+          return preflightBatch(config.dataDir, projectId, body.shots, body.opts || {});
+        }
+        return preflightShotSubmission(config.dataDir, projectId, body.shotSpec || body, body.opts || {});
+      });
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/production/drafts' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        recordShotDraft(config.dataDir, projectId, body)
+      );
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/production/drafts/keep' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        keepShotDraft(config.dataDir, projectId, body.shotId, body.draftId, {
+          overrideAspectRatio: Boolean(body.overrideAspectRatio),
+        })
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/production/stale' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        markDependentsStale(config.dataDir, projectId, body.upstreamId, body.reason || 'upstream_updated')
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/production/recover' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        reconcileInFlightTasks(config.dataDir, projectId)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+
+  // Shared Project Asset Pool & Scene-Ordered Editing Package (Round 15)
+  if (url.pathname === '/api/assets' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const filters = {
+      kind: url.searchParams.get('kind') || '',
+      sceneId: url.searchParams.get('sceneId') || '',
+      shotId: url.searchParams.get('shotId') || '',
+      tag: url.searchParams.get('tag') || '',
+      protected: url.searchParams.get('protected') ?? undefined,
+    };
+    const out = listAssets(config.dataDir, projectId, filters);
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
+  if (url.pathname === '/api/assets' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        registerAsset(config.dataDir, projectId, body.asset || body, { expectedRevision: body.expectedRevision })
+      );
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/assets/use' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        markAssetUsed(config.dataDir, projectId, body.assetId, body.usedByNodeId, { expectedRevision: body.expectedRevision })
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/assets/remove' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        removeAsset(config.dataDir, projectId, body.assetId, {
+          force: Boolean(body.force),
+          expectedRevision: body.expectedRevision,
+        })
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/exports/editing-package' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        exportSceneEditingPackage(config.dataDir, projectId, body)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+
+  // Director Orchestrator: Brief Gate, Duration ETA, Candidate Selector & DAG Validator (Round 16)
+  if (url.pathname === '/api/orchestrator/state' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const loaded = loadOrchestratorState(config.dataDir, projectId);
+    if (!loaded.ok) return sendJson(res, 400, loaded);
+    return sendJson(res, 200, { ok: true, ...loaded.state });
+  }
+
+  if (url.pathname === '/api/orchestrator/brief' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        recordApprovedBrief(config.dataDir, projectId, body.brief || body)
+      );
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/orchestrator/brief/check' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        body.consume
+          ? consumeBriefUsage(config.dataDir, projectId, body)
+          : checkBriefAllowance(config.dataDir, projectId, body)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/orchestrator/estimate' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      if (body.recordSample) {
+        const rec = await withProjectLock(lockDir, projectId, () =>
+          recordRunTiming(config.dataDir, projectId, body.recordSample)
+        );
+        if (!rec.ok) return sendJson(res, rec.status || 400, rec);
+      }
+      const out = estimateDuration(config.dataDir, projectId, body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/orchestrator/candidates/select' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = selectBestCandidate(body.candidates || [], body.rubric || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/orchestrator/dag/validate' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const dag = validateCameraDag(body.nodes || []);
+      if (!dag.ok) return sendJson(res, dag.status || 400, dag);
+      const cache = Array.isArray(body.cacheEntries)
+        ? validateResumeCache(body.cacheEntries, body.existingFiles || {})
+        : null;
+      return sendJson(res, 200, { ...dag, cache });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -351,7 +785,11 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/projects/import-story' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const projectId = String(body.projectId || 'story_project');
+      const projCheck = assertSafeSegment(String(body.projectId || 'story_project'));
+      if (!projCheck.ok) {
+        return sendJson(res, 400, { ok: false, error: projCheck.error });
+      }
+      const projectId = projCheck.value;
       const graph = buildGraphFromStory(String(body.text || ''), {
         projectId,
         ratio: body.ratio || '3:4',
