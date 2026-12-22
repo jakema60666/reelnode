@@ -255,3 +255,27 @@ test('HTTP end-to-end smoke check on GET/POST /api/episode-spec and /api/episode
   assert.equal(s2.diff.impact, 'none');
   assert.equal(s2.diff.staleTargets.length, 0);
 });
+
+test('validateEpisodeSpec warns on fast Chinese dialogue (> 4 chars/sec) without blocking valid specs', () => {
+  const fastSpec = makeBaseSpec('ep_fast');
+  fastSpec.shots[0].dialogue = '你必须马上离开这里否则一切都来不及了快走吧';
+  fastSpec.shots[0].durationSec = 4;
+  fastSpec.shots[1].dialogue = '慢慢来';
+  fastSpec.shots[1].durationSec = 4;
+
+  const res = validateEpisodeSpec(fastSpec);
+  assert.equal(res.ok, true);
+  assert.equal(res.valid, true);
+  assert.equal(res.errors.length, 0);
+  assert.equal(res.warnings.length, 1);
+  assert.equal(res.warnings[0].code, 'DIALOGUE_TOO_FAST_SWALLOW_RISK');
+  assert.equal(res.warnings[0].shotId, 'shot_001');
+  assert.ok(res.warnings[0].charsPerSec > 4.0);
+  assert.ok(res.warnings[0].suggestedMinSec >= 5);
+
+  const normalSpec = makeBaseSpec('ep_normal');
+  const normalRes = validateEpisodeSpec(normalSpec);
+  assert.equal(normalRes.ok, true);
+  assert.equal(normalRes.valid, true);
+  assert.equal(normalRes.warnings.length, 0);
+});

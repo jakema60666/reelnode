@@ -212,3 +212,35 @@ test('HTTP end-to-end smoke check on /api/h3/profile and /api/h3/compile', async
   assert.equal(cJson.job.frames, 120);
   assert.match(cJson.job.prompt, /\[background_audio\] city hum/);
 });
+
+test('compileH3JobSpec flags fast Chinese dialogue, sets <Audio 1> voice lock, and hints local 768p upscale', () => {
+  const fastLocal = compileH3JobSpec({
+    mode: 'ref2va',
+    target: 'local_comfyui',
+    prompt: 'Hero delivers urgent warning in rain',
+    dialogue: '你必须马上离开这里否则一切都来不及了快走吧',
+    durationSec: 4,
+    qualityTier: 'standard',
+    refImages: ['hero.png'],
+    refAudio: ['hero_voice.wav'],
+  });
+  assert.equal(fastLocal.ok, true);
+  assert.equal(fastLocal.job.voiceLockSlot, '<Audio 1>');
+  assert.match(fastLocal.job.audioGuidance, /<Audio 1>/);
+  assert.equal(fastLocal.job.upscaleRecommended, true);
+  assert.ok(fastLocal.warnings.some((w) => w.code === 'DIALOGUE_TOO_FAST_SWALLOW_RISK' && w.charsPerSec > 4.0));
+  assert.ok(fastLocal.warnings.some((w) => w.code === 'LOCAL_768P_UPSCALE_RECOMMENDED'));
+
+  const normalCloud = compileH3JobSpec({
+    mode: 't2va',
+    target: 'cloud_runpod',
+    prompt: 'Quiet night window shot',
+    dialogue: '你终于来了',
+    durationSec: 5,
+    qualityTier: 'high',
+  });
+  assert.equal(normalCloud.ok, true);
+  assert.equal(normalCloud.job.voiceLockSlot, null);
+  assert.equal(normalCloud.job.upscaleRecommended, false);
+  assert.equal(normalCloud.warnings.length, 0);
+});
