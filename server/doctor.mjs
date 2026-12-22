@@ -8,7 +8,7 @@ import { MCP_TOOL_SCHEMAS } from './mcp.mjs';
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, '..');
 const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
-const EXPECTED_MCP_TOOL_COUNT = 34;
+const EXPECTED_MCP_TOOL_COUNT = 38;
 
 function checkNodeVersion(versionStr = process.versions.node) {
   const major = Number(String(versionStr || '0').split('.')[0]);

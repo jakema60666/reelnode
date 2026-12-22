@@ -7,6 +7,8 @@ import { createAssetPoolMcpHandlers } from './assetPool.mjs';
 import { createOrchestratorMcpHandlers } from './directorOrchestrator.mjs';
 import { createTimelineMcpHandlers } from './timelinePlanner.mjs';
 import { createEpisodeRenderMcpHandlers } from './episodeRenderer.mjs';
+import { createEpisodeSpecMcpHandlers } from './episodeSpec.mjs';
+import { createH3McpHandlers } from './minimaxH3Adapter.mjs';
 
 export const MCP_TOOL_SCHEMAS = {
   canvas_get_graph: {
@@ -187,6 +189,53 @@ export const MCP_TOOL_SCHEMAS = {
       subtitleMode: { type: 'string', enum: ['none', 'soft', 'burn'] },
     },
   },
+  episode_spec_upsert: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string' },
+      spec: { type: 'object' },
+    },
+    required: ['spec'],
+  },
+  episode_spec_diff: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string' },
+      prevSpec: { type: 'object' },
+      nextSpec: { type: 'object' },
+      spec: { type: 'object' },
+    },
+  },
+  h3_recommend_profile: {
+    type: 'object',
+    properties: {
+      hardware: { type: 'object' },
+      vramGb: { type: 'number' },
+      platform: { type: 'string' },
+      gpu: { type: 'string' },
+      region: { type: 'string' },
+      mode: { type: 'string', enum: ['t2va', 'i2va', 'fl2va', 'ref2va'] },
+    },
+  },
+  h3_compile_job: {
+    type: 'object',
+    properties: {
+      mode: { type: 'string', enum: ['t2va', 'i2va', 'fl2va', 'ref2va'] },
+      target: { type: 'string', enum: ['local_comfyui', 'local_metal', 'cloud_runpod', 'cloud_serverless'] },
+      prompt: { type: 'string' },
+      durationSec: { type: 'number' },
+      qualityTier: { type: 'string', enum: ['fast', 'standard', 'high', 'ultra'] },
+      megapixels: { type: 'number' },
+      keyframes: { type: 'array' },
+      refImages: { type: 'array' },
+      refVideos: { type: 'array' },
+      refAudio: { type: 'array' },
+      backgroundAudio: { type: 'array' },
+      endpointUrl: { type: 'string' },
+      region: { type: 'string' },
+      hardware: { type: 'object' },
+    },
+  },
 };
 
 function startStdioMcp() {
@@ -201,6 +250,8 @@ function startStdioMcp() {
     ...createOrchestratorMcpHandlers(config.dataDir),
     ...createTimelineMcpHandlers(config.dataDir),
     ...createEpisodeRenderMcpHandlers(config.dataDir),
+    ...createEpisodeSpecMcpHandlers(config.dataDir),
+    ...createH3McpHandlers(),
   };
 
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
