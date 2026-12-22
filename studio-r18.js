@@ -69,6 +69,7 @@
         ],
       },
       exportResult: { outputDir: 'exports/ep01_scene_ordered', srt: 'captions.srt', vtt: 'captions.vtt' },
+      renderState: { outputName: 'ep01_final', aspectRatio: '9:16', subtitleMode: 'soft', result: { status: 'ready_demo', relativePath: 'exports/ep01_final.mp4' } },
       orchestrator: {
         brief: { status: 'approved', maxImages: 24, maxVideos: 8, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] },
         usage: { images: 3, videos: 1 },
@@ -228,6 +229,23 @@
           </div>
           <pre class="r18-pre">${esc(JSON.stringify(r18.exportResult || {}, null, 2))}</pre>
         </div>
+        <div class="r18-card">
+          <h4>一键 FFmpeg MP4 成片拼接 (R19)</h4>
+          <div class="r18-row">
+            <input class="r18-input" id="r18RenderName" value="${esc(r18.renderState.outputName)}" placeholder="成片文件名" />
+            <select class="r18-input" id="r18RenderRatio" style="max-width:86px;">
+              ${['9:16', '16:9', '1:1', '3:4'].map((r) => `<option value="${esc(r)}"${r18.renderState.aspectRatio === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}
+            </select>
+            <select class="r18-input" id="r18RenderSubMode" style="max-width:86px;">
+              ${['soft', 'burn'].map((m) => `<option value="${esc(m)}"${r18.renderState.subtitleMode === m ? ' selected' : ''}>${esc(m)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="r18-row" style="margin-top:6px;">
+            <button class="btn btn-sm" id="r18RenderPlanBtn" type="button">预览拼接计划</button>
+            <button class="btn btn-sm btn-primary" id="r18RenderMp4Btn" type="button">一键渲染 MP4</button>
+          </div>
+          <pre class="r18-pre">${esc(JSON.stringify(r18.renderState.result || {}, null, 2))}</pre>
+        </div>
       `;
     }
 
@@ -341,6 +359,46 @@
           const exportName = (document.getElementById('r18ExportName') || {}).value || 'ep01_scene_ordered';
           const res = await r18Fetch('/api/exports/editing-package', { method: 'POST', body: { projectId: r18.projectId, exportName, items: [], captions: [] } });
           r18.exportResult = res.ok ? res.data : { outputDir: `exports/${exportName}`, srt: 'captions.srt', vtt: 'captions.vtt', mode: 'offline_demo' };
+          renderTab();
+        };
+      }
+      const renderPlanBtn = document.getElementById('r18RenderPlanBtn');
+      if (renderPlanBtn) {
+        renderPlanBtn.onclick = async () => {
+          const outputName = (document.getElementById('r18RenderName') || {}).value || 'ep01_final';
+          const aspectRatio = (document.getElementById('r18RenderRatio') || {}).value || '9:16';
+          const subtitleMode = (document.getElementById('r18RenderSubMode') || {}).value || 'soft';
+          r18.renderState.outputName = outputName;
+          r18.renderState.aspectRatio = aspectRatio;
+          r18.renderState.subtitleMode = subtitleMode;
+          const res = await r18Fetch('/api/exports/render-plan', {
+            method: 'POST',
+            body: { projectId: r18.projectId, outputName, aspectRatio, subtitleMode },
+          });
+          r18.renderState.result = res.ok
+            ? res.data
+            : { mode: 'offline_demo', endpoint: '/api/exports/render-plan', outputName, aspectRatio, subtitleMode, note: '离线演示：连接本地后端预览真实 FFmpeg 参数' };
+          notify(res.ok ? '已生成 FFmpeg 拼接计划' : '离线演示：已预览渲染参数');
+          renderTab();
+        };
+      }
+      const renderMp4Btn = document.getElementById('r18RenderMp4Btn');
+      if (renderMp4Btn) {
+        renderMp4Btn.onclick = async () => {
+          const outputName = (document.getElementById('r18RenderName') || {}).value || 'ep01_final';
+          const aspectRatio = (document.getElementById('r18RenderRatio') || {}).value || '9:16';
+          const subtitleMode = (document.getElementById('r18RenderSubMode') || {}).value || 'soft';
+          r18.renderState.outputName = outputName;
+          r18.renderState.aspectRatio = aspectRatio;
+          r18.renderState.subtitleMode = subtitleMode;
+          const res = await r18Fetch('/api/exports/render-mp4', {
+            method: 'POST',
+            body: { projectId: r18.projectId, outputName, aspectRatio, subtitleMode },
+          });
+          r18.renderState.result = res.ok
+            ? res.data
+            : { mode: 'offline_demo', endpoint: '/api/exports/render-mp4', relativePath: `exports/${outputName}.mp4`, aspectRatio, subtitleMode, note: '离线演示：连接本地后端执行真实 FFmpeg 渲染' };
+          notify(res.ok ? `已渲染 ${outputName}.mp4` : `离线演示：模拟渲染 ${outputName}.mp4`);
           renderTab();
         };
       }
