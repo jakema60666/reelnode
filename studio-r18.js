@@ -69,7 +69,7 @@
         ],
       },
       exportResult: { outputDir: 'exports/ep01_scene_ordered', srt: 'captions.srt', vtt: 'captions.vtt' },
-      renderState: { outputName: 'ep01_final', aspectRatio: '9:16', subtitleMode: 'soft', result: { status: 'ready_demo', relativePath: 'exports/ep01_final.mp4' } },
+      renderState: { outputName: 'ep01_final', aspectRatio: '9:16', subtitleMode: 'soft', dialogueStemPath: '', dialogueVolume: 1.0, ambienceStemPath: '', ambienceVolume: 0.7, bgmPath: '', bgmVolume: 0.35, result: { status: 'ready_demo', relativePath: 'exports/ep01_final.mp4' } },
       orchestrator: {
         brief: { status: 'approved', maxImages: 24, maxVideos: 8, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] },
         usage: { images: 3, videos: 1 },
@@ -247,6 +247,18 @@
             </select>
           </div>
           <div class="r18-row" style="margin-top:6px;">
+            <input class="r18-input" id="r18DialogueStemPath" value="${esc(r18.renderState.dialogueStemPath || '')}" placeholder="对白干声路径 (可选，如 audio/dialogue.wav)" />
+            <input class="r18-input" id="r18DialogueVolume" type="number" min="0" max="2" step="0.05" value="${esc(String(r18.renderState.dialogueVolume ?? 1.0))}" style="max-width:74px;" title="Dialogue Volume (0-2)" />
+          </div>
+          <div class="r18-row" style="margin-top:6px;">
+            <input class="r18-input" id="r18AmbienceStemPath" value="${esc(r18.renderState.ambienceStemPath || '')}" placeholder="环境底噪路径 (可选，如 audio/ambience.wav)" />
+            <input class="r18-input" id="r18AmbienceVolume" type="number" min="0" max="2" step="0.05" value="${esc(String(r18.renderState.ambienceVolume ?? 0.7))}" style="max-width:74px;" title="Ambience Volume (0-2)" />
+          </div>
+          <div class="r18-row" style="margin-top:6px;">
+            <input class="r18-input" id="r18BgmPath" value="${esc(r18.renderState.bgmPath || '')}" placeholder="BGM 路径 (可选，如 audio/bgm.wav)" />
+            <input class="r18-input" id="r18BgmVolume" type="number" min="0" max="2" step="0.05" value="${esc(String(r18.renderState.bgmVolume ?? 0.35))}" style="max-width:74px;" title="BGM Volume (0-2)" />
+          </div>
+          <div class="r18-row" style="margin-top:6px;">
             <button class="btn btn-sm" id="r18RenderPlanBtn" type="button">预览拼接计划</button>
             <button class="btn btn-sm btn-primary" id="r18RenderMp4Btn" type="button">一键渲染 MP4</button>
           </div>
@@ -368,22 +380,51 @@
           renderTab();
         };
       }
+      const readRenderPayload = () => {
+        const outputName = (document.getElementById('r18RenderName') || {}).value || 'ep01_final';
+        const aspectRatio = (document.getElementById('r18RenderRatio') || {}).value || '9:16';
+        const subtitleMode = (document.getElementById('r18RenderSubMode') || {}).value || 'soft';
+        const dialogueStemPath = String((document.getElementById('r18DialogueStemPath') || {}).value || '').trim();
+        const dialogueVolume = Number((document.getElementById('r18DialogueVolume') || {}).value ?? 1.0);
+        const ambienceStemPath = String((document.getElementById('r18AmbienceStemPath') || {}).value || '').trim();
+        const ambienceVolume = Number((document.getElementById('r18AmbienceVolume') || {}).value ?? 0.7);
+        const bgmPath = String((document.getElementById('r18BgmPath') || {}).value || '').trim();
+        const bgmVolume = Number((document.getElementById('r18BgmVolume') || {}).value ?? 0.35);
+        r18.renderState.outputName = outputName;
+        r18.renderState.aspectRatio = aspectRatio;
+        r18.renderState.subtitleMode = subtitleMode;
+        r18.renderState.dialogueStemPath = dialogueStemPath;
+        r18.renderState.dialogueVolume = Number.isFinite(dialogueVolume) ? dialogueVolume : 1.0;
+        r18.renderState.ambienceStemPath = ambienceStemPath;
+        r18.renderState.ambienceVolume = Number.isFinite(ambienceVolume) ? ambienceVolume : 0.7;
+        r18.renderState.bgmPath = bgmPath;
+        r18.renderState.bgmVolume = Number.isFinite(bgmVolume) ? bgmVolume : 0.35;
+        const body = { projectId: r18.projectId, outputName, aspectRatio, subtitleMode };
+        if (dialogueStemPath) {
+          body.dialogueStemPath = dialogueStemPath;
+          body.dialogueVolume = r18.renderState.dialogueVolume;
+        }
+        if (ambienceStemPath) {
+          body.ambienceStemPath = ambienceStemPath;
+          body.ambienceVolume = r18.renderState.ambienceVolume;
+        }
+        if (bgmPath) {
+          body.bgmPath = bgmPath;
+          body.bgmVolume = r18.renderState.bgmVolume;
+        }
+        return body;
+      };
       const renderPlanBtn = document.getElementById('r18RenderPlanBtn');
       if (renderPlanBtn) {
         renderPlanBtn.onclick = async () => {
-          const outputName = (document.getElementById('r18RenderName') || {}).value || 'ep01_final';
-          const aspectRatio = (document.getElementById('r18RenderRatio') || {}).value || '9:16';
-          const subtitleMode = (document.getElementById('r18RenderSubMode') || {}).value || 'soft';
-          r18.renderState.outputName = outputName;
-          r18.renderState.aspectRatio = aspectRatio;
-          r18.renderState.subtitleMode = subtitleMode;
+          const body = readRenderPayload();
           const res = await r18Fetch('/api/exports/render-plan', {
             method: 'POST',
-            body: { projectId: r18.projectId, outputName, aspectRatio, subtitleMode },
+            body,
           });
           r18.renderState.result = res.ok
             ? res.data
-            : { mode: 'offline_demo', endpoint: '/api/exports/render-plan', outputName, aspectRatio, subtitleMode, note: '离线演示：连接本地后端预览真实 FFmpeg 参数' };
+            : { mode: 'offline_demo', endpoint: '/api/exports/render-plan', ...body, note: '离线演示：连接本地后端预览真实 FFmpeg 参数' };
           notify(res.ok ? '已生成 FFmpeg 拼接计划' : '离线演示：已预览渲染参数');
           renderTab();
         };
@@ -391,20 +432,15 @@
       const renderMp4Btn = document.getElementById('r18RenderMp4Btn');
       if (renderMp4Btn) {
         renderMp4Btn.onclick = async () => {
-          const outputName = (document.getElementById('r18RenderName') || {}).value || 'ep01_final';
-          const aspectRatio = (document.getElementById('r18RenderRatio') || {}).value || '9:16';
-          const subtitleMode = (document.getElementById('r18RenderSubMode') || {}).value || 'soft';
-          r18.renderState.outputName = outputName;
-          r18.renderState.aspectRatio = aspectRatio;
-          r18.renderState.subtitleMode = subtitleMode;
+          const body = readRenderPayload();
           const res = await r18Fetch('/api/exports/render-mp4', {
             method: 'POST',
-            body: { projectId: r18.projectId, outputName, aspectRatio, subtitleMode },
+            body,
           });
           r18.renderState.result = res.ok
             ? res.data
-            : { mode: 'offline_demo', endpoint: '/api/exports/render-mp4', relativePath: `exports/${outputName}.mp4`, aspectRatio, subtitleMode, note: '离线演示：连接本地后端执行真实 FFmpeg 渲染' };
-          notify(res.ok ? `已渲染 ${outputName}.mp4` : `离线演示：模拟渲染 ${outputName}.mp4`);
+            : { mode: 'offline_demo', endpoint: '/api/exports/render-mp4', relativePath: `exports/${body.outputName}.mp4`, ...body, note: '离线演示：连接本地后端执行真实 FFmpeg 渲染' };
+          notify(res.ok ? `已渲染 ${body.outputName}.mp4` : `离线演示：模拟渲染 ${body.outputName}.mp4`);
           renderTab();
         };
       }

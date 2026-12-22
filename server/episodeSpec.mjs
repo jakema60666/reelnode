@@ -760,6 +760,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
     updatedAt,
     spec: validated.spec,
     diff,
+    warnings: validated.warnings,
   };
 }
 
