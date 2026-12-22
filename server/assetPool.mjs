@@ -408,7 +408,7 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
 
   for (let i = 0; i < sorted.length; i += 1) {
     const item = sorted[i];
-    const relRaw = String(item.mediaPath || item.path || '').trim().replace(/^media[\\/]/, '');
+    const relRaw = String(item.mediaPath || item.filePath || item.path || '').trim().replace(/^media[\\/]/, '');
     const safeIn = resolveSafeMediaRealpath(dataDir, pCheck.value, relRaw);
     if (!safeIn.ok) {
       if (strict) return { ok: false, status: 400, error: `INVALID_MEDIA_PATH:${safeIn.error}`, item };
@@ -507,6 +507,7 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
     projectId: pCheck.value,
     exportName: expCheck.value,
     exportDir: exportRoot,
+    exportedCount: files.length,
     manifestPath,
     srtPath,
     vttPath,

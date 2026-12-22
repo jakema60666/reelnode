@@ -92,8 +92,10 @@ export function recordApprovedBrief(dataDir, projectId, brief = {}) {
     ? [...new Set(brief.allowedModels.map(cleanStr).filter(Boolean))]
     : [];
 
+  const isApproved = brief.status !== 'draft';
   const record = {
-    status: brief.status === 'draft' ? 'draft' : 'approved',
+    status: isApproved ? 'approved' : 'draft',
+    approved: isApproved,
     maxImages,
     maxVideos,
     allowedModels,
@@ -110,6 +112,7 @@ export function recordApprovedBrief(dataDir, projectId, brief = {}) {
     ok: true,
     status: 201,
     projectId: saved.projectId,
+    approved: isApproved,
     brief: saved.state.brief,
     usage: saved.state.usage,
   };
