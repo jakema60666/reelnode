@@ -190,7 +190,7 @@ export function preflightShotSubmission(dataDir, projectId, shotSpec = {}, opts 
     const passport = loadedCons.state.characters[cid];
     if (!passport) {
       missingPassports.push({ kind: 'character', id: cid });
-    } else if (requireMasterAnchor && !cleanStr(passport.masterAnchorPath)) {
+    } else if (requireMasterAnchor && !cleanStr(passport.masterAnchorPath || passport.masterAnchorRef)) {
       missingAnchors.push({ kind: 'character', id: cid });
     }
   }
@@ -198,7 +198,7 @@ export function preflightShotSubmission(dataDir, projectId, shotSpec = {}, opts 
     const scene = loadedCons.state.scenes[sceneId];
     if (!scene) {
       missingPassports.push({ kind: 'scene', id: sceneId });
-    } else if (requireMasterAnchor && !cleanStr(scene.masterAnchorPath)) {
+    } else if (requireMasterAnchor && !cleanStr(scene.masterAnchorPath || scene.masterAnchorRef)) {
       missingAnchors.push({ kind: 'scene', id: sceneId });
     }
   }

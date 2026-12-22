@@ -52,11 +52,13 @@ export async function extractLastSharpFrame(dataDir, {
   offsetSec = 0.08,
   backtrackFrames = 0,
 } = {}) {
-  const inCheck = resolveSafeMediaRealpath(dataDir, projectId, videoRelPath);
+  const normalizedVideoRel = String(videoRelPath || '').trim().replace(/^media[\\/]/, '');
+  const inCheck = resolveSafeMediaRealpath(dataDir, projectId, normalizedVideoRel);
   if (!inCheck.ok) return { ok: false, status: 400, error: inCheck.error };
 
-  const safeOutRel = String(outputRelPath || '').trim()
-    || `${path.basename(videoRelPath, path.extname(videoRelPath))}_last_frame.png`;
+  const rawOutRel = String(outputRelPath || '').trim().replace(/^media[\\/]/, '');
+  const safeOutRel = rawOutRel
+    || `${path.basename(normalizedVideoRel, path.extname(normalizedVideoRel))}_last_frame.png`;
   const outCheck = resolveSafeMediaRealpath(dataDir, projectId, safeOutRel);
   if (!outCheck.ok) return { ok: false, status: 400, error: outCheck.error };
 
@@ -131,8 +133,11 @@ export async function extractLastSharpFrame(dataDir, {
       projectId,
       outputPath: outCheck.path,
       relPath: `media/${relMedia}`,
+      outputRelPath: relMedia,
+      frameRelPath: `media/${relMedia}`,
       mediaUrl: `/api/media/${projectId}/${relMedia}`,
       size: best.size,
+      bytes: best.size,
       timestampSec: best.timestampSec,
       offsetSec: best.offsetSec,
       candidatesChecked: candidates.length,

@@ -110,7 +110,8 @@ export function normalizeCharacterPassport(input = {}) {
     colorPalette: cleanList(input.colorPalette),
     voiceId: cleanStr(input.voiceId),
     negativeTraits: cleanList(input.negativeTraits),
-    masterAnchorPath: cleanStr(input.masterAnchorPath),
+    masterAnchorPath: cleanStr(input.masterAnchorPath || input.masterAnchorRef),
+    masterAnchorRef: cleanStr(input.masterAnchorPath || input.masterAnchorRef),
     locked: input.locked !== false,
   };
 
@@ -143,7 +144,8 @@ export function normalizeScenePassport(input = {}) {
     props: cleanList(input.props),
     cameraStyle: cleanStr(input.cameraStyle),
     negativeTraits: cleanList(input.negativeTraits),
-    masterAnchorPath: cleanStr(input.masterAnchorPath),
+    masterAnchorPath: cleanStr(input.masterAnchorPath || input.masterAnchorRef),
+    masterAnchorRef: cleanStr(input.masterAnchorPath || input.masterAnchorRef),
     locked: input.locked !== false,
   };
 
@@ -373,7 +375,7 @@ export function compileReferencePack({
       return {
         ok: false,
         status: 400,
-        error: `INVALID_SLOT_ROLE:${role || 'empty'}`,
+        error: `INVALID_SLOT_ROLE:${role || 'empty'} (allowed: ${SLOT_ROLE_ORDER.join(', ')})`,
         allowedRoles: SLOT_ROLE_ORDER,
       };
     }
@@ -500,9 +502,11 @@ export function evaluateContinuityQa({
   nodeId = '',
   takeId = '',
   masterAnchorRef = '',
+  masterAnchorPath = '',
   comparedAgainst = 'master_anchor',
   checks = {},
 } = {}) {
+  const resolvedAnchor = cleanStr(masterAnchorRef || masterAnchorPath);
   if (comparedAgainst !== 'master_anchor') {
     return {
       ok: false,
@@ -511,7 +515,7 @@ export function evaluateContinuityQa({
       comparedAgainst,
     };
   }
-  if (!cleanStr(masterAnchorRef)) {
+  if (!resolvedAnchor) {
     return { ok: false, status: 400, error: 'MISSING_MASTER_ANCHOR_REF' };
   }
 
@@ -540,7 +544,7 @@ export function evaluateContinuityQa({
 
   const verdict = driftItems.length === 0 ? 'PASS' : 'REWORK';
   const reworkFeedback = verdict === 'REWORK'
-    ? `Rework against master anchor (${cleanStr(masterAnchorRef)}): ${driftItems.map((d) => `[${d.key}] ${d.reason}`).join('; ')}`
+    ? `Rework against master anchor (${resolvedAnchor}): ${driftItems.map((d) => `[${d.key}] ${d.reason}`).join('; ')}`
     : '';
 
   return {
@@ -549,7 +553,8 @@ export function evaluateContinuityQa({
     shotId: cleanStr(shotId),
     nodeId: cleanStr(nodeId),
     takeId: cleanStr(takeId),
-    masterAnchorRef: cleanStr(masterAnchorRef),
+    masterAnchorRef: resolvedAnchor,
+    masterAnchorPath: resolvedAnchor,
     comparedAgainst: 'master_anchor',
     verdict,
     checklist,
