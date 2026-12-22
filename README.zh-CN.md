@@ -13,18 +13,20 @@
 - **安全与桌面加固**：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、严格 CSP、`safeStorage` 加密存储、`reelnode-media://` 防穿越协议与 HTTP `Range`、`HOST=0.0.0.0` fail-closed 强鉴权。
 - **跨平台打包**：支持 macOS（`arm64`/`x64`, `dmg`/`zip`）、Windows（`nsis`, `x64`）与 Linux（`AppImage`/`deb`, `x64`/`arm64`），内置 `ffmpeg-static` / `ffprobe-static`。
 
-## 生产级管线模块（Round 13–19）
+## 生产级管线模块（Round 13–23）
 - **Round 13 — 角色与场景一致性引擎**（`server/consistencyEngine.mjs`）：锁定角色/场景护照、确定性身份锚点块、SCAM 提示词编译、`@ImageN` 参考槽位排序、三视图/九宫格锚点预设与连贯性 QA 门禁。
 - **Round 14 — 生产防呆守卫**（`server/productionGuards.mjs`）：提交前预检、Drafts → Keep 草稿隔离与画幅锁定、护照变更触发下游 `STALE` 级联、在途任务对账与媒体文件头完整性校验。
 - **Round 15 — 共享资产池与分场剪辑包**（`server/assetPool.mjs`）：带乐观锁版本号的共享资产库（`409 ASSET_IN_USE` 删除保护）、SRT/VTT 字幕生成，以及按场次排序的剪辑包导出（`POST /api/exports/editing-package`）。
 - **Round 16 — 导演编排器**（`server/directorOrchestrator.mjs`）：Brief First Gate 配额门禁、分桶 p50/p90 耗时预估、确定性候选挑选与机位 DAG 环/引用校验。
 - **Round 17 — 时间轴规划器**（`server/timelinePlanner.mjs`）：按模型上限切片并分散分配局部动作节拍、三段式提示词编译、BPM 卡点对齐、确定性 `timeline.json` 校验和与安全 `ffmpeg`/`ffprobe` 探测。
 - **Round 19 — 一键 FFmpeg MP4 成片拼接器**（`server/episodeRenderer.mjs`）：纯 `execFile` 参数数组（零 Shell 拼接），支持 `9:16` / `16:9` / `1:1` / `3:4` 缩放补边、fps/`yuv420p` 统一、可选 BGM 混音（`-shortest` 或显式 `-t`）、`soft`（`mov_text`）或 `burn` 字幕模式、严格目录穿越/符号链接/0 字节拦截、原子重命名与 `ftyp` 文件头 + `sha256` 校验（`POST /api/exports/render-plan`、`POST /api/exports/render-mp4`）。
+- **Round 22 — 规范 `episode-spec.json` 与字段级语义 `STALE` Diff**（`server/episodeSpec.mjs`）：纯 JS 中英文/Fountain 解析器、v1.0 校验、原子持久化与字段级语义哈希差异对比，忽略纯标点/空白修改，精准定位对白/画面/角色 stage/音色变更影响范围（`GET/POST /api/episode-spec`、`POST /api/episode-spec/parse-script`）。
+- **Round 23 — MiniMax H3 本地与云端算力适配器**（`server/minimaxH3Adapter.mjs`）：显存/平台档位推荐（`8gb`、`12-16gb`、`24gb`、`48gb+`、`datacenter`、`apple_silicon`）、`FL2VA`/`Ref2VA` 任务编译器（`4–15 s`、`24 fps`、`[background_audio]`）、安全探活（`POST /api/h3/profile`、`POST /api/h3/compile`、`POST /api/h3/health`）以及非阻断地域许可提醒（MiniMax H3 社区许可排除 EU、UK、韩国与美国地区）。
 
 ## 安装、测试与打包
 ```bash
 npm install
-npm test            # 运行全部测试（当前实测 112/112 通过）
+npm test            # 运行全部测试（当前实测 128/128 通过）
 npm run typecheck   # 分别检查 Web 与 Electron 主进程 TypeScript
 npm run build       # 构建 dist/ 与 dist-electron/
 npm run electron:dev
@@ -43,11 +45,11 @@ npm run dist:linux  # Linux AppImage / deb
 cp .env.example .env
 # 在 .env 中可选填入 GEMINI_API_KEY；若使用 HOST=0.0.0.0 必须设置 REELNODE_ACCESS_TOKEN
 npm run server          # 启动 HTTP 服务（默认 http://<host>:8787）
-npm run mcp             # 启动 stdio MCP 服务（34 个工具：画布、Agent 及 R13–R19）
+npm run mcp             # 启动 stdio MCP 服务（38 个工具：画布、Agent 及 R13–R23）
 node bin/reelnode-cli.mjs status
 ```
 
-**34 个 MCP 工具**：
+**38 个 MCP 工具**：
 - 画布与核心（7）：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
 - Agent 协议（5）：`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`
 - 一致性引擎 R13（4）：`consistency_upsert_passport`、`consistency_compile_shot`、`consistency_evaluate_qa`、`consistency_presets`
@@ -56,6 +58,8 @@ node bin/reelnode-cli.mjs status
 - 导演编排 R16（4）：`orchestrator_set_brief`、`orchestrator_estimate_eta`、`orchestrator_select_candidate`、`orchestrator_validate_dag`
 - 时间轴规划 R17（4）：`timeline_slice_windows`、`timeline_three_pass_prompt`、`timeline_build_json`、`timeline_check_toolchain`
 - 成片渲染 R19（2）：`render_episode_mp4`、`render_plan_preview`
+- 规范剧集 IR R22（2）：`episode_spec_upsert`、`episode_spec_diff`
+- MiniMax H3 适配器 R23（2）：`h3_recommend_profile`、`h3_compile_job`
 
 Docker 部署（内置 `ffmpeg` 与非 root 用户）：
 

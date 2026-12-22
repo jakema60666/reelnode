@@ -13,7 +13,7 @@ Before connecting an Agent or starting a batch render, run:
 node server/doctor.mjs   # or: npm run doctor
 ```
 
-This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, and all **34 MCP tool schemas**.
+This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, and all **38 MCP tool schemas**.
 
 ## 1. Core Loop
 1. **List pending tasks**: `GET /api/agent/tasks?status=pending` or MCP tool `list_pending_tasks`.
@@ -46,8 +46,13 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 | `POST` | `/api/exports/editing-package` | Export scene-ordered editing package + SRT/VTT |
 | `POST` | `/api/exports/render-plan` | Preview validated FFmpeg episode stitch plan |
 | `POST` | `/api/exports/render-mp4` | Render verified MP4 episode via shell-free `execFile` |
+| `GET/POST` | `/api/episode-spec` | Read or upsert canonical `episode-spec.json` with field-level `STALE` diff (R22) |
+| `POST` | `/api/episode-spec/parse-script` | Parse Chinese/Fountain script text into an `episode-spec` draft (R22) |
+| `POST` | `/api/h3/profile` | Recommend MiniMax H3 VRAM/platform compute profile + regional license notice (R23) |
+| `POST` | `/api/h3/compile` | Compile `t2va`/`i2va`/`fl2va`/`ref2va` H3 job spec (`4–15 s`, `24 fps`) (R23) |
+| `POST` | `/api/h3/health` | Safely probe H3 worker `/health` or ComfyUI `/system_stats` (R23) |
 
-## 3. All 34 MCP Tools (stdio & HTTP `/mcp`)
+## 3. All 38 MCP Tools (stdio & HTTP `/mcp`)
 - **Canvas & Core (7)**: `canvas_get_graph`, `canvas_add_nodes`, `canvas_connect_edges`, `script_upsert_shots`, `workflow_run_batch`, `take_select`, `export_render_mp4`
 - **Agent Runtime (5)**: `list_pending_tasks`, `claim_task`, `report_progress`, `submit_asset`, `request_review`
 - **Consistency Engine R13 (4)**: `consistency_upsert_passport`, `consistency_compile_shot`, `consistency_evaluate_qa`, `consistency_presets`
@@ -56,8 +61,11 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 - **Director Orchestrator R16 (4)**: `orchestrator_set_brief`, `orchestrator_estimate_eta`, `orchestrator_select_candidate`, `orchestrator_validate_dag`
 - **Timeline Planner R17 (4)**: `timeline_slice_windows`, `timeline_three_pass_prompt`, `timeline_build_json`, `timeline_check_toolchain`
 - **Episode Renderer R19 (2)**: `render_episode_mp4`, `render_plan_preview`
+- **Episode Spec IR R22 (2)**: `episode_spec_upsert`, `episode_spec_diff`
+- **MiniMax H3 Adapter R23 (2)**: `h3_recommend_profile`, `h3_compile_job`
 
 ## 4. Security Rules for Agents
 - Never write passwords, raw cookies, or API tokens into task payloads, prompts, or project JSON.
 - Always submit relative paths inside `projects/<projectId>/`.
 - Respect `awaiting_review` gates and wait for user approval before moving to dependent export steps.
+- Note the MiniMax H3 Community License excludes EU, UK, South Korea, and USA territories (`POST /api/h3/profile` returns a non-blocking regional reminder).
