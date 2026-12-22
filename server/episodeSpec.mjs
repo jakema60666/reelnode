@@ -238,8 +238,10 @@ function makeSlugId(prefix, text, fallbackIndex) {
  * Zero external LLM calls.
  */
 export function parseScriptToEpisodeSpec(rawText, opts = {}) {
-  const text = String(rawText || '').replace(/\r\n/g, '\n');
-  const lines = text.split('\n');
+  const text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = text
+    .split('\n')
+    .filter((line) => !/^\s*`{3,}[a-zA-Z0-9_-]*\s*$/.test(line));
   const projectId = cleanStr(opts.projectId || DEFAULT_PROJECT_ID);
   const title = cleanStr(opts.title || 'Untitled Episode');
   const aspectRatio = VALID_ASPECT_RATIOS.includes(cleanStr(opts.aspectRatio))

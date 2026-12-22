@@ -116,12 +116,22 @@ function cleanStr(v) {
 /**
  * Recommend an optimal MiniMax H3 local/cloud compute profile based on hardware specs.
  */
+function parseGbNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value === 'string') {
+    const m = value.trim().match(/^([0-9]+(?:\.[0-9]+)?)/);
+    return m ? Number(m[1]) : 0;
+  }
+  return 0;
+}
+
 export function recommendH3Profile(hardware = {}) {
-  const hw = hardware && typeof hardware === 'object' ? hardware : {};
-  const platform = cleanStr(hw.platform || hw.arch || hw.vendor || '').toLowerCase();
+  const outer = hardware && typeof hardware === 'object' ? hardware : {};
+  const hw = outer.hardware && typeof outer.hardware === 'object' ? { ...outer.hardware, ...outer } : outer;
+  const platform = cleanStr(hw.platform || hw.os || hw.arch || hw.vendor || hw.chip || hw.device || '').toLowerCase();
   const gpuName = cleanStr(hw.gpu || hw.gpuName || '').toLowerCase();
-  const vramGb = Number(hw.vramGb ?? hw.vram ?? 0);
-  const unifiedMemoryGb = Number(hw.unifiedMemoryGb ?? hw.ramGb ?? 0);
+  const vramGb = parseGbNumber(hw.vramGb ?? hw.vram ?? 0);
+  const unifiedMemoryGb = parseGbNumber(hw.unifiedMemoryGb ?? hw.ramGb ?? 0);
   const mode = cleanStr(hw.mode || 'fl2va').toLowerCase();
 
   let selectedKey = '24gb';
