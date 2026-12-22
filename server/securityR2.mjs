@@ -11,8 +11,11 @@ export function assertSafeSegment(seg) {
   if (/%25/i.test(seg)) return { ok: false, error: '禁止双重 URL 编码' };
   let decoded;
   try { decoded = decodeURIComponent(seg); } catch { return { ok: false, error: 'URL 编码无效' }; }
-  if (!decoded || decoded.includes('\0') || decoded.includes('/') || decoded.includes('\\')) {
+  if (!decoded || decoded.includes('\0') || decoded.includes('\r') || decoded.includes('\n') || decoded.includes('/') || decoded.includes('\\')) {
     return { ok: false, error: '路径段包含非法字符' };
+  }
+  if (decoded === '__proto__' || decoded === 'constructor' || decoded === 'prototype') {
+    return { ok: false, error: `禁止保留原型属性名：${decoded}` };
   }
   if (decoded === '.' || decoded === '..' || decoded.includes('..') || decoded.endsWith('.')) {
     return { ok: false, error: '禁止路径穿越或尾随句点' };
@@ -54,7 +57,17 @@ export function resolveSafeMediaRealpath(dataDir, projectId, relFile) {
 export function isBlockedIp(rawIp) {
   let ip = String(rawIp || '').trim().toLowerCase();
   if (!ip) return true;
-  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice(7);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      ip = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+    } else {
+      ip = tail;
+    }
+  }
   if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true;
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
@@ -72,7 +85,11 @@ export function assertSafeOutboundUrl(rawUrl, allowHosts = null) {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { ok: false, error: '仅允许 http/https 协议' };
   }
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'SSRF 拦截：禁止 URL 包含 userinfo (@) 认证信息' };
+  }
+  const rawHost = parsed.hostname.toLowerCase();
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
   if (host === 'localhost' || host === 'metadata.google.internal' || host.endsWith('.internal')) {
     return { ok: false, error: `SSRF 拦截：禁止访问内部主机 ${host}` };
   }
