@@ -170,7 +170,7 @@ test('stdio MCP server emits 100% pure JSON-RPC on stdout', () => {
     const r1 = JSON.parse(lines[0]);
     const r2 = JSON.parse(lines[1]);
     assert.equal(r1.jsonrpc, '2.0');
-    assert.equal(r2.result.tools.length, 7);
+    assert.equal(r2.result.tools.length, 12);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

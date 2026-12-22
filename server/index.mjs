@@ -35,6 +35,17 @@ import {
   dispatchBridgeBatch,
 } from './webBridge.mjs';
 import { buildGraphFromStory } from './storyImporter.mjs';
+import {
+  createAgentTask,
+  listAgentTasks,
+  claimAgentTask,
+  reportAgentProgress,
+  submitAgentAsset,
+  requestAgentReview,
+  decideAgentReview,
+  listAgentEvents,
+  createAgentMcpHandlers,
+} from './agentRuntime.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
@@ -53,7 +64,7 @@ const allowedAiHosts = String(process.env.REELNODE_ALLOWED_AI_HOSTS || '')
 const store = createJsonProjectStore(config.dataDir);
 const lockDir = path.join(config.dataDir, 'locks');
 const eventBus = new GraphEventBus();
-const mcpHandlers = createMcpHandlers(store);
+const mcpHandlers = { ...createMcpHandlers(store), ...createAgentMcpHandlers(config.dataDir, store, eventBus) };
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
 
@@ -166,6 +177,70 @@ const server = http.createServer(async (req, res) => {
     });
     req.on('close', () => unsub());
     return;
+  }
+
+  // Agent Autonomous Execution Protocol (Subscription-First Live Studio)
+  if (url.pathname === '/api/agent/tasks' && req.method === 'GET') {
+    const status = url.searchParams.get('status') || '';
+    const projectId = url.searchParams.get('projectId') || '';
+    return sendJson(res, 200, listAgentTasks(config.dataDir, { status, projectId }));
+  }
+
+  if (url.pathname === '/api/agent/tasks' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = await withProjectLock(lockDir, '_agent_runtime', () => createAgentTask(config.dataDir, body));
+      if (!out.ok) return sendJson(res, out.status || 400, out);
+      return sendJson(res, 201, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/agent/events' && req.method === 'GET') {
+    const limit = Number(url.searchParams.get('limit') || 200);
+    const projectId = url.searchParams.get('projectId') || '';
+    return sendJson(res, 200, listAgentEvents(config.dataDir, { limit, projectId }));
+  }
+
+  const agentTaskMatch = /^\/api\/agent\/tasks\/([^/]+)\/(claim|progress|submit|review)$/.exec(url.pathname);
+  if (agentTaskMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(agentTaskMatch[1]);
+    const action = agentTaskMatch[2];
+    try {
+      const body = await readJsonBody(req);
+      const out = await withProjectLock(lockDir, '_agent_runtime', () => {
+        if (action === 'claim') return claimAgentTask(config.dataDir, taskId, body);
+        if (action === 'progress') return reportAgentProgress(config.dataDir, taskId, body);
+        if (action === 'submit') return submitAgentAsset(config.dataDir, store, taskId, body);
+        return requestAgentReview(config.dataDir, taskId, body);
+      });
+      if (!out.ok) return sendJson(res, out.status || 400, out);
+      if (out.event) {
+        eventBus.emit(out.event.projectId, out.event, String(req.headers['x-client-id'] || body.agentId || 'agent'));
+      }
+      return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  const agentReviewMatch = /^\/api\/agent\/reviews\/([^/]+)\/decision$/.exec(url.pathname);
+  if (agentReviewMatch && req.method === 'POST') {
+    const nodeId = decodeURIComponent(agentReviewMatch[1]);
+    try {
+      const body = await readJsonBody(req);
+      const out = await withProjectLock(lockDir, '_agent_runtime', () =>
+        decideAgentReview(config.dataDir, store, nodeId, body)
+      );
+      if (!out.ok) return sendJson(res, out.status || 400, out);
+      if (out.event) {
+        eventBus.emit(out.event.projectId, out.event, String(req.headers['x-client-id'] || 'reviewer'));
+      }
+      return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
 
   // Audio ducking filter preview endpoint
