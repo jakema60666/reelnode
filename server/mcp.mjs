@@ -4,6 +4,7 @@ import { createAgentMcpHandlers } from './agentRuntime.mjs';
 import { createConsistencyMcpHandlers } from './consistencyEngine.mjs';
 import { createProductionMcpHandlers } from './productionGuards.mjs';
 import { createAssetPoolMcpHandlers } from './assetPool.mjs';
+import { createOrchestratorMcpHandlers } from './directorOrchestrator.mjs';
 
 export const MCP_TOOL_SCHEMAS = {
   canvas_get_graph: {
@@ -116,6 +117,24 @@ export const MCP_TOOL_SCHEMAS = {
     type: 'object',
     properties: { projectId: { type: 'string' }, exportName: { type: 'string' }, items: { type: 'array' }, captions: { type: 'array' }, strict: { type: 'boolean' } },
   },
+  orchestrator_set_brief: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, brief: { type: 'object' } },
+  },
+  orchestrator_estimate_eta: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, modelId: { type: 'string' }, kind: { type: 'string' } },
+  },
+  orchestrator_select_candidate: {
+    type: 'object',
+    properties: { candidates: { type: 'array' }, rubric: { type: 'object' } },
+    required: ['candidates'],
+  },
+  orchestrator_validate_dag: {
+    type: 'object',
+    properties: { nodes: { type: 'array' } },
+    required: ['nodes'],
+  },
 };
 
 function startStdioMcp() {
@@ -127,6 +146,7 @@ function startStdioMcp() {
     ...createConsistencyMcpHandlers(config.dataDir),
     ...createProductionMcpHandlers(config.dataDir),
     ...createAssetPoolMcpHandlers(config.dataDir),
+    ...createOrchestratorMcpHandlers(config.dataDir),
   };
 
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
