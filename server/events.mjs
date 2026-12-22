@@ -10,8 +10,17 @@ export class GraphEventBus {
     const rev = (this.revisions.get(projectId) || 0) + 1;
     this.revisions.set(projectId, rev);
     const event = { projectId, graphRevision: rev, clientId, patch, ts: Date.now() };
-    for (const cb of this.listeners) cb(event);
+    for (const cb of [...this.listeners]) {
+      try {
+        cb(event);
+      } catch {
+        this.listeners.delete(cb);
+      }
+    }
     return event;
+  }
+  get subscriberCount() {
+    return this.listeners.size;
   }
   subscribe(cb) {
     this.listeners.add(cb);
