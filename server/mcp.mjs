@@ -1,6 +1,9 @@
 import readline from 'node:readline';
 import { parseEnvConfig, createJsonProjectStore, createMcpHandlers } from './core.mjs';
 import { createAgentMcpHandlers } from './agentRuntime.mjs';
+import { createConsistencyMcpHandlers } from './consistencyEngine.mjs';
+import { createProductionMcpHandlers } from './productionGuards.mjs';
+import { createAssetPoolMcpHandlers } from './assetPool.mjs';
 
 export const MCP_TOOL_SCHEMAS = {
   canvas_get_graph: {
@@ -59,6 +62,60 @@ export const MCP_TOOL_SCHEMAS = {
     properties: { taskId: { type: 'string' }, agentId: { type: 'string' }, summary: { type: 'string' } },
     required: ['taskId'],
   },
+  consistency_upsert_passport: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, kind: { type: 'string', enum: ['character', 'scene'] }, passport: { type: 'object' } },
+    required: ['passport'],
+  },
+  consistency_compile_shot: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, characterIds: { type: 'array' }, sceneId: { type: 'string' }, scam: { type: 'object' }, slots: { type: 'array' }, modelPreset: { type: 'string' }, aspectRatio: { type: 'string' }, styleTail: { type: 'string' }, includeNoSubtitles: { type: 'boolean' } },
+  },
+  consistency_evaluate_qa: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, shotId: { type: 'string' }, nodeId: { type: 'string' }, takeId: { type: 'string' }, masterAnchorRef: { type: 'string' }, comparedAgainst: { type: 'string' }, checks: { type: 'object' } },
+    required: ['masterAnchorRef', 'checks'],
+  },
+  consistency_presets: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, kind: { type: 'string', enum: ['character', 'scene'] }, id: { type: 'string' }, aspectRatio: { type: 'string' }, styleTail: { type: 'string' } },
+    required: ['id'],
+  },
+  production_preflight: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, shotSpec: { type: 'object' }, shots: { type: 'array' }, opts: { type: 'object' } },
+  },
+  production_record_draft: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, shotId: { type: 'string' }, mediaPath: { type: 'string' }, expectedKind: { type: 'string' }, aspectRatio: { type: 'string' }, characterIds: { type: 'array' }, sceneId: { type: 'string' }, meta: { type: 'object' } },
+    required: ['shotId', 'mediaPath'],
+  },
+  production_keep_draft: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, shotId: { type: 'string' }, draftId: { type: 'string' }, overrideAspectRatio: { type: 'boolean' } },
+    required: ['shotId', 'draftId'],
+  },
+  production_recover_tasks: {
+    type: 'object',
+    properties: { projectId: { type: 'string' } },
+  },
+  asset_register: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, asset: { type: 'object' }, expectedRevision: { type: 'number' } },
+  },
+  asset_list: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, filters: { type: 'object' } },
+  },
+  asset_mark_used: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, assetId: { type: 'string' }, usedByNodeId: { type: 'string' }, expectedRevision: { type: 'number' } },
+    required: ['assetId', 'usedByNodeId'],
+  },
+  export_editing_package: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, exportName: { type: 'string' }, items: { type: 'array' }, captions: { type: 'array' }, strict: { type: 'boolean' } },
+  },
 };
 
 function startStdioMcp() {
@@ -67,6 +124,9 @@ function startStdioMcp() {
   const handlers = {
     ...createMcpHandlers(store),
     ...createAgentMcpHandlers(config.dataDir, store),
+    ...createConsistencyMcpHandlers(config.dataDir),
+    ...createProductionMcpHandlers(config.dataDir),
+    ...createAssetPoolMcpHandlers(config.dataDir),
   };
 
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
