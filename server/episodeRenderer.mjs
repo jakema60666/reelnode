@@ -226,12 +226,24 @@ export function buildEpisodeStitchArgs(spec = {}) {
     return { ok: false, status: 400, error: 'MISSING_OUTPUT_PATH' };
   }
 
+  const clampVol = (v, fallback) => {
+    const num = Number(v ?? fallback);
+    return Number.isFinite(num) ? Math.min(2, Math.max(0, num)) : fallback;
+  };
   const bgmPath = String(spec.bgmPath || spec.audioPath || '').trim();
+  const dialogueStemPath = String(spec.dialogueStemPath || '').trim();
+  const ambienceStemPath = String(spec.ambienceStemPath || '').trim();
   const hasBgm = Boolean(bgmPath);
+  const hasDialogueStem = Boolean(dialogueStemPath);
+  const hasAmbienceStem = Boolean(ambienceStemPath);
+  const hasStems = hasDialogueStem || hasAmbienceStem;
   const anyClipHasAudio = clips.some((c) => Boolean(c.hasAudio));
-  const hasAudio = hasBgm || anyClipHasAudio;
-  const bgmVolumeRaw = Number(spec.bgmVolume ?? 0.35);
-  const bgmVolume = Number.isFinite(bgmVolumeRaw) ? Math.min(2, Math.max(0, bgmVolumeRaw)) : 0.35;
+  const useStemMix = hasStems;
+  const concatIncludesAudio = anyClipHasAudio && !hasDialogueStem;
+  const hasAudio = hasBgm || hasStems || anyClipHasAudio;
+  const dialogueVolume = clampVol(spec.dialogueVolume, 1.0);
+  const ambienceVolume = clampVol(spec.ambienceVolume, 0.7);
+  const bgmVolume = clampVol(spec.bgmVolume, 0.35);
   const explicitDuration = Number(spec.durationSec ?? spec.explicitDurationSec ?? 0);
   const useExplicitDuration = Number.isFinite(explicitDuration) && explicitDuration > 0;
 
@@ -255,6 +267,20 @@ export function buildEpisodeStitchArgs(spec = {}) {
   }
 
   let nextInputIdx = clips.length;
+  let dialogueInputIdx = -1;
+  if (hasDialogueStem) {
+    dialogueInputIdx = nextInputIdx;
+    args.push('-i', dialogueStemPath);
+    nextInputIdx += 1;
+  }
+
+  let ambienceInputIdx = -1;
+  if (hasAmbienceStem) {
+    ambienceInputIdx = nextInputIdx;
+    args.push('-i', ambienceStemPath);
+    nextInputIdx += 1;
+  }
+
   let audioInputIdx = -1;
   if (hasBgm) {
     audioInputIdx = nextInputIdx;
@@ -277,7 +303,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,` +
       `fps=${fps},setsar=1,format=yuv420p[v${i}]`
     );
-    if (anyClipHasAudio) {
+    if (concatIncludesAudio) {
       if (clips[i].hasAudio) {
         filterParts.push(
           `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
@@ -299,8 +325,8 @@ export function buildEpisodeStitchArgs(spec = {}) {
   }
 
   const concatVideoLabel = subtitleMode === 'burn' ? '[vcat]' : '[vout]';
-  if (anyClipHasAudio) {
-    const concatAudioLabel = hasBgm ? '[acat]' : '[aout]';
+  if (concatIncludesAudio) {
+    const concatAudioLabel = (hasBgm || hasStems) ? '[acat]' : '[aout]';
     filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=1${concatVideoLabel}${concatAudioLabel}`);
   } else {
     filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=0${concatVideoLabel}`);
@@ -310,7 +336,29 @@ export function buildEpisodeStitchArgs(spec = {}) {
     filterParts.push(`[vcat]subtitles=filename=${escapeFilterPath(subtitlePath)}[vout]`);
   }
 
-  if (hasBgm && anyClipHasAudio) {
+  if (useStemMix) {
+    const mixInputs = [];
+    if (anyClipHasAudio && !hasDialogueStem) {
+      mixInputs.push('[acat]');
+    }
+    if (hasDialogueStem) {
+      filterParts.push(`[${dialogueInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${dialogueVolume.toFixed(3)}[dstem]`);
+      mixInputs.push('[dstem]');
+    }
+    if (hasAmbienceStem) {
+      filterParts.push(`[${ambienceInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${ambienceVolume.toFixed(3)}[astem]`);
+      mixInputs.push('[astem]');
+    }
+    if (hasBgm) {
+      filterParts.push(`[${audioInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${bgmVolume.toFixed(3)}[bgm]`);
+      mixInputs.push('[bgm]');
+    }
+    if (mixInputs.length === 1) {
+      filterParts.push(`${mixInputs[0]}anull[aout]`);
+    } else {
+      filterParts.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=2[aout]`);
+    }
+  } else if (hasBgm && anyClipHasAudio) {
     filterParts.push(`[${audioInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${bgmVolume.toFixed(3)}[bgm]`);
     filterParts.push(`[acat][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]`);
   } else if (hasBgm) {
@@ -321,7 +369,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
   args.push('-map', '[vout]');
 
   if (hasAudio) {
-    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k');
+    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ac', '2');
   }
 
   if (subtitleMode === 'soft') {
@@ -332,7 +380,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
 
   if (useExplicitDuration) {
     args.push('-t', String(explicitDuration));
-  } else if (hasBgm && !anyClipHasAudio) {
+  } else if ((hasBgm || hasStems) && (!anyClipHasAudio || hasDialogueStem)) {
     args.push('-shortest');
   }
 
@@ -401,6 +449,20 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
     });
   }
 
+  let resolvedDialogueStem = null;
+  if (opts.dialogueStemPath) {
+    const checked = resolveSafeProjectInput(dataDir, rootInfo.projectId, String(opts.dialogueStemPath));
+    if (!checked.ok) return checked;
+    resolvedDialogueStem = checked;
+  }
+
+  let resolvedAmbienceStem = null;
+  if (opts.ambienceStemPath) {
+    const checked = resolveSafeProjectInput(dataDir, rootInfo.projectId, String(opts.ambienceStemPath));
+    if (!checked.ok) return checked;
+    resolvedAmbienceStem = checked;
+  }
+
   let resolvedBgm = null;
   const rawBgm = opts.bgmPath || opts.audioPath;
   if (rawBgm) {
@@ -428,6 +490,10 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
     width: opts.width,
     height: opts.height,
     fps: opts.fps,
+    dialogueStemPath: resolvedDialogueStem?.path,
+    dialogueVolume: opts.dialogueVolume,
+    ambienceStemPath: resolvedAmbienceStem?.path,
+    ambienceVolume: opts.ambienceVolume,
     bgmPath: resolvedBgm?.path,
     bgmVolume: opts.bgmVolume,
     durationSec: opts.durationSec,

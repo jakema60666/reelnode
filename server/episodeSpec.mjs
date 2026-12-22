@@ -6,6 +6,7 @@ import { assertSafeSegment } from './securityR2.mjs';
 export const EPISODE_SPEC_VERSION = '1.0';
 export const VALID_ENTRY_KINDS = ['idea', 'novel', 'script', 'storyboard'];
 export const VALID_ASPECT_RATIOS = ['9:16', '16:9', '1:1', '3:4', '4:3'];
+export const VALID_VOICE_MODES = ['native', 'vc_convert', 'tts_lipsync'];
 
 const DEFAULT_PROJECT_ID = 'default';
 const NON_SEMANTIC_PUNCT_RE = /[\s\u3000.,!?;:'"`~@#$%^&*()_+\-=[\]{}|\\/<>，。！？；：、‘’“”（）【】《》—–…·「」『』]/g;
@@ -107,12 +108,18 @@ export function validateEpisodeSpec(spec) {
     else if (seenCharIds.has(id)) errors.push(`duplicate character id "${id}"`);
     else seenCharIds.add(id);
     if (!name) errors.push(`characters[${idx}].name is required`);
+    const voiceMode = cleanStr(c.voiceMode || 'native');
+    if (!VALID_VOICE_MODES.includes(voiceMode)) {
+      errors.push(`characters[${idx}].voiceMode must be one of ${VALID_VOICE_MODES.join(', ')} (got "${voiceMode}")`);
+    }
     return {
       id,
       name,
       stage: cleanStr(c.stage || 'base'),
       visualSummary: cleanStr(c.visualSummary),
       voiceId: cleanStr(c.voiceId),
+      refAudioPath: cleanStr(c.refAudioPath),
+      voiceMode: VALID_VOICE_MODES.includes(voiceMode) ? voiceMode : 'native',
     };
   }).filter(Boolean);
 
@@ -146,11 +153,25 @@ export function validateEpisodeSpec(spec) {
     if (!isPlainObject(spec.voiceMap)) {
       errors.push('voiceMap must be an object mapping characterId to voiceId');
     } else {
-      voiceMap = Object.fromEntries(
-        Object.entries(spec.voiceMap)
-          .map(([k, v]) => [cleanStr(k), cleanStr(String(v ?? ''))])
-          .filter(([k]) => Boolean(k))
-      );
+      const vmEntries = [];
+      for (const [rawKey, rawVal] of Object.entries(spec.voiceMap)) {
+        const k = cleanStr(rawKey);
+        if (!k) continue;
+        if (isPlainObject(rawVal)) {
+          const vmMode = cleanStr(rawVal.voiceMode || 'native');
+          if (!VALID_VOICE_MODES.includes(vmMode)) {
+            errors.push(`voiceMap["${k}"].voiceMode must be one of ${VALID_VOICE_MODES.join(', ')} (got "${vmMode}")`);
+          }
+          vmEntries.push([k, {
+            voiceId: cleanStr(rawVal.voiceId),
+            refAudioPath: cleanStr(rawVal.refAudioPath),
+            voiceMode: VALID_VOICE_MODES.includes(vmMode) ? vmMode : 'native',
+          }]);
+        } else {
+          vmEntries.push([k, cleanStr(String(rawVal ?? ''))]);
+        }
+      }
+      voiceMap = Object.fromEntries(vmEntries);
     }
   }
 
@@ -318,6 +339,8 @@ export function parseScriptToEpisodeSpec(rawText, opts = {}) {
       stage: 'base',
       visualSummary: '',
       voiceId: '',
+      refAudioPath: '',
+      voiceMode: 'native',
     };
     characters.push(char);
     charByName.set(key, char);
@@ -484,6 +507,32 @@ export function diffEpisodeSpecs(prevSpec, nextSpec) {
   const nextChars = new Map((Array.isArray(nextSpec?.characters) ? nextSpec.characters : []).map((c) => [c.id, c]));
   const changedCharVisual = new Set();
   const changedCharVoice = new Set();
+  const changedCharVoiceTargets = new Map();
+
+  function markVoiceTargets(charId, targets) {
+    if (!charId) return;
+    changedCharVoice.add(charId);
+    if (!changedCharVoiceTargets.has(charId)) {
+      changedCharVoiceTargets.set(charId, new Set());
+    }
+    const bucket = changedCharVoiceTargets.get(charId);
+    for (const t of targets) bucket.add(t);
+  }
+
+  function extractVoiceEntry(entry) {
+    if (isPlainObject(entry)) {
+      return {
+        voiceId: cleanStr(entry.voiceId),
+        refAudioPath: cleanStr(entry.refAudioPath),
+        voiceMode: cleanStr(entry.voiceMode || 'native'),
+      };
+    }
+    return {
+      voiceId: cleanStr(String(entry ?? '')),
+      refAudioPath: '',
+      voiceMode: 'native',
+    };
+  }
 
   for (const [id, nc] of nextChars.entries()) {
     const pc = prevChars.get(id);
@@ -491,8 +540,17 @@ export function diffEpisodeSpecs(prevSpec, nextSpec) {
     if (hashSemantic(pc.stage) !== hashSemantic(nc.stage) || hashSemantic(pc.visualSummary) !== hashSemantic(nc.visualSummary)) {
       changedCharVisual.add(id);
     }
+    const pVoiceMode = cleanStr(pc.voiceMode || 'native');
+    const nVoiceMode = cleanStr(nc.voiceMode || 'native');
     if (hashSemantic(pc.voiceId) !== hashSemantic(nc.voiceId)) {
-      changedCharVoice.add(id);
+      markVoiceTargets(id, ['audio', 'captions', 'lipsync']);
+    }
+    if (hashSemantic(pc.refAudioPath) !== hashSemantic(nc.refAudioPath)) {
+      markVoiceTargets(id, ['audio', 'lipsync']);
+    }
+    if (pVoiceMode !== nVoiceMode) {
+      const involvesTts = pVoiceMode === 'tts_lipsync' || nVoiceMode === 'tts_lipsync';
+      markVoiceTargets(id, involvesTts ? ['audio', 'captions', 'lipsync'] : ['audio', 'lipsync']);
     }
   }
 
@@ -501,8 +559,17 @@ export function diffEpisodeSpecs(prevSpec, nextSpec) {
   const nextVoiceMap = isPlainObject(nextSpec?.voiceMap) ? nextSpec.voiceMap : {};
   const allVoiceKeys = new Set([...Object.keys(prevVoiceMap), ...Object.keys(nextVoiceMap)]);
   for (const charId of allVoiceKeys) {
-    if (hashSemantic(prevVoiceMap[charId]) !== hashSemantic(nextVoiceMap[charId])) {
-      changedCharVoice.add(charId);
+    const pv = extractVoiceEntry(prevVoiceMap[charId]);
+    const nv = extractVoiceEntry(nextVoiceMap[charId]);
+    if (hashSemantic(pv.voiceId) !== hashSemantic(nv.voiceId)) {
+      markVoiceTargets(charId, ['audio', 'captions', 'lipsync']);
+    }
+    if (hashSemantic(pv.refAudioPath) !== hashSemantic(nv.refAudioPath)) {
+      markVoiceTargets(charId, ['audio', 'lipsync']);
+    }
+    if (pv.voiceMode !== nv.voiceMode) {
+      const involvesTts = pv.voiceMode === 'tts_lipsync' || nv.voiceMode === 'tts_lipsync';
+      markVoiceTargets(charId, involvesTts ? ['audio', 'captions', 'lipsync'] : ['audio', 'lipsync']);
     }
   }
 
@@ -573,7 +640,10 @@ export function diffEpisodeSpecs(prevSpec, nextSpec) {
     }
     if (ns.speakerId && changedCharVoice.has(ns.speakerId)) {
       fieldChanges.push(`voice:${ns.speakerId}`);
-      addStale(staleMap, shotId, ['audio', 'captions', 'lipsync'], `voice_changed:${ns.speakerId}`);
+      const targets = changedCharVoiceTargets.has(ns.speakerId)
+        ? Array.from(changedCharVoiceTargets.get(ns.speakerId))
+        : ['audio', 'captions', 'lipsync'];
+      addStale(staleMap, shotId, targets, `voice_changed:${ns.speakerId}`);
     }
 
     // Apply referenced scene stage/lighting/timeOfDay changes
