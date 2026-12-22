@@ -86,8 +86,10 @@ export function recordApprovedBrief(dataDir, projectId, brief = {}) {
   const loaded = loadOrchestratorState(dataDir, projectId);
   if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
 
-  const maxImages = Math.max(0, Math.floor(Number(brief.maxImages ?? 0)));
-  const maxVideos = Math.max(0, Math.floor(Number(brief.maxVideos ?? 0)));
+  const rawMaxImages = Number(brief.maxImages ?? 0);
+  const rawMaxVideos = Number(brief.maxVideos ?? 0);
+  const maxImages = Number.isFinite(rawMaxImages) ? Math.max(0, Math.floor(rawMaxImages)) : 0;
+  const maxVideos = Number.isFinite(rawMaxVideos) ? Math.max(0, Math.floor(rawMaxVideos)) : 0;
   const allowedModels = Array.isArray(brief.allowedModels)
     ? [...new Set(brief.allowedModels.map(cleanStr).filter(Boolean))]
     : [];

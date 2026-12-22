@@ -251,7 +251,9 @@ export function compileThreePassPrompt(input = {}) {
   polishSegments.push(`MODEL: ${modelPreset}`);
   polishSegments.push(`ASPECT: ${aspectRatio}`);
   polishSegments.push(`DURATION: ${pass1_beats.durationSec}s`);
-  if (includeNoSubtitles) polishSegments.push('(no subtitles)');
+  if (includeNoSubtitles && !/\(\s*no\s+subtitles\s*\)/i.test(polishSegments.join(' | '))) {
+    polishSegments.push('(no subtitles)');
+  }
 
   const pass3_modelPolish = polishSegments.join(' | ');
 

@@ -403,6 +403,7 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
   });
 
   const sceneIndexMap = new Map();
+  const usedRelPaths = new Set();
   const staged = [];
   const skipped = [];
 
@@ -437,8 +438,15 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
       : i + 1;
     const ext = path.extname(safeIn.path).toLowerCase() || '.bin';
     const label = slugLabel(item.label || item.shotId, `shot_${shotOrder}`);
-    const outFileName = `shot-${pad(shotOrder, 3)}_${label}${ext}`;
-    const relOut = `${sceneFolder}/${outFileName}`;
+    let outFileName = `shot-${pad(shotOrder, 3)}_${label}${ext}`;
+    let relOut = `${sceneFolder}/${outFileName}`;
+    let suffix = 2;
+    while (usedRelPaths.has(relOut)) {
+      outFileName = `shot-${pad(shotOrder, 3)}_${label}_${suffix}${ext}`;
+      relOut = `${sceneFolder}/${outFileName}`;
+      suffix += 1;
+    }
+    usedRelPaths.add(relOut);
     staged.push({
       srcPath: safeIn.path,
       relOut,
