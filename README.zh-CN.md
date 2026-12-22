@@ -2,21 +2,29 @@
 
 # ReelNode
 
-**ReelNode** 是面向 **Agent 驱动的实时可视化视频控制台（订阅优先 / Subscription-First）**，基于 **Electron 33 + React 18 + Vite 5 + TypeScript + `@xyflow/react` + `electron-builder` + FFmpeg Static** 构建。
+**ReelNode** 是面向 **Agent 驱动的实时可视化视频控制台（订阅优先 / Subscription-First）**，基于 **Electron 33 + React 18 + Vite 5 + TypeScript + `@xyflow/react` + `electron-builder` + FFmpeg** 构建。
 
 让 **Meta Muse**、`agy`、**Codex** 或 **Claude** 直接使用**自身内置订阅能力**（零额外 API 调用费）驱动整条 AI 视频管线，而你在无限画布上实时观看每个节点的执行进度、审片把关并批准关键节点。同时保留 **Google Gemini（Veo / Google Flow Omni / Imagen / Gemini TTS / Lyria 占位）** BYOK 作为可选兜底。
 
 ## 核心亮点
-- **Agent 自主执行协议**：带文件锁与安全校验的任务生命周期接口（`/api/agent/tasks`、`claim` 互斥 `409`、`progress`、`submit` `realpathSync` 与 0 字节拦截、`review`、`reviews/:nodeId/decision`、`events` 200 条环形缓冲区），配套 5 个 MCP 工具（`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`）与实时 SSE 事件流。详见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)。
-- **实时画布观察台（`reelnode-mvp.html`）**：节点级 Agent 状态角标与进度条（`待领取`、`Muse 生成中 · 65%`、`待审片`、`已入轨`）、属性栏 **「需我确认」审片门禁**开关、内联 **通过 / 打回重做（带意见）** 操作、底部可折叠 **Agent 实时动作日志流**，以及离线 **「模拟 Muse 全流程接管」** 演示按钮。
+- **Agent 自主执行协议**：带文件锁与安全校验的任务生命周期接口（`/api/agent/tasks`、`claim` 互斥 `409`、`progress`、`submit` `realpathSync` 与 0 字节拦截、`review`、`reviews/:nodeId/decision`、`events` 200 条环形缓冲区），配套 MCP 工具与实时 SSE 事件流。详见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)。
+- **模块化实时画布观察台（`reelnode-mvp.html`）**：已拆分为清晰独立的静态模块——`mvp-styles.css`、`mvp-core.js`、`mvp-render.js`、`mvp-nodes.js`、`mvp-inspector.js`、`mvp-r3-tools.js`、`mvp-events.js`，以及 Round 18 Studio 检查器（`studio-r18.css`、`studio-r18.js`）——保留无限画布拖拽缩放、SSE `/api/events` 同步、`escapeHtml()` XSS 防护、内联审片门禁与离线演示回退。
 - **多账号 Web Subscription Bridge**：账号槽位仅保存轻量元数据（零密码、Token 或原始 Cookie），Gemini 自动路由 `/u/<N>`、Flow 自动附加 `?authuser=<N>`，支持 `least-dispatched` 批量分发、跨平台隔离 Chrome 启动脚本（`scripts/launch-accounts.sh` / `.ps1`）及最小权限 [`reelnode-companion`](chrome-companion/README.zh-CN.md) MV3 扩展。
 - **安全与桌面加固**：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、严格 CSP、`safeStorage` 加密存储、`reelnode-media://` 防穿越协议与 HTTP `Range`、`HOST=0.0.0.0` fail-closed 强鉴权。
 - **跨平台打包**：支持 macOS（`arm64`/`x64`, `dmg`/`zip`）、Windows（`nsis`, `x64`）与 Linux（`AppImage`/`deb`, `x64`/`arm64`），内置 `ffmpeg-static` / `ffprobe-static`。
 
+## 生产级管线模块（Round 13–19）
+- **Round 13 — 角色与场景一致性引擎**（`server/consistencyEngine.mjs`）：锁定角色/场景护照、确定性身份锚点块、SCAM 提示词编译、`@ImageN` 参考槽位排序、三视图/九宫格锚点预设与连贯性 QA 门禁。
+- **Round 14 — 生产防呆守卫**（`server/productionGuards.mjs`）：提交前预检、Drafts → Keep 草稿隔离与画幅锁定、护照变更触发下游 `STALE` 级联、在途任务对账与媒体文件头完整性校验。
+- **Round 15 — 共享资产池与分场剪辑包**（`server/assetPool.mjs`）：带乐观锁版本号的共享资产库（`409 ASSET_IN_USE` 删除保护）、SRT/VTT 字幕生成，以及按场次排序的剪辑包导出（`POST /api/exports/editing-package`）。
+- **Round 16 — 导演编排器**（`server/directorOrchestrator.mjs`）：Brief First Gate 配额门禁、分桶 p50/p90 耗时预估、确定性候选挑选与机位 DAG 环/引用校验。
+- **Round 17 — 时间轴规划器**（`server/timelinePlanner.mjs`）：按模型上限切片并分散分配局部动作节拍、三段式提示词编译、BPM 卡点对齐、确定性 `timeline.json` 校验和与安全 `ffmpeg`/`ffprobe` 探测。
+- **Round 19 — 一键 FFmpeg MP4 成片拼接器**（`server/episodeRenderer.mjs`）：纯 `execFile` 参数数组（零 Shell 拼接），支持 `9:16` / `16:9` / `1:1` / `3:4` 缩放补边、fps/`yuv420p` 统一、可选 BGM 混音（`-shortest` 或显式 `-t`）、`soft`（`mov_text`）或 `burn` 字幕模式、严格目录穿越/符号链接/0 字节拦截、原子重命名与 `ftyp` 文件头 + `sha256` 校验（`POST /api/exports/render-plan`、`POST /api/exports/render-mp4`）。
+
 ## 安装、测试与打包
 ```bash
 npm install
-npm test            # 运行单元测试、集成测试、Agent 协议测试、压测与扩展校验
+npm test            # 运行全部测试（当前实测 112/112 通过）
 npm run typecheck   # 分别检查 Web 与 Electron 主进程 TypeScript
 npm run build       # 构建 dist/ 与 dist-electron/
 npm run electron:dev
@@ -35,9 +43,19 @@ npm run dist:linux  # Linux AppImage / deb
 cp .env.example .env
 # 在 .env 中可选填入 GEMINI_API_KEY；若使用 HOST=0.0.0.0 必须设置 REELNODE_ACCESS_TOKEN
 npm run server          # 启动 HTTP 服务（默认 http://<host>:8787）
-npm run mcp             # 启动 stdio MCP 服务（12 个工具：7 画布 + 5 Agent）
+npm run mcp             # 启动 stdio MCP 服务（34 个工具：画布、Agent 及 R13–R19）
 node bin/reelnode-cli.mjs status
 ```
+
+**34 个 MCP 工具**：
+- 画布与核心（7）：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
+- Agent 协议（5）：`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`
+- 一致性引擎 R13（4）：`consistency_upsert_passport`、`consistency_compile_shot`、`consistency_evaluate_qa`、`consistency_presets`
+- 生产守卫 R14（4）：`production_preflight`、`production_record_draft`、`production_keep_draft`、`production_recover_tasks`
+- 资产池与导出 R15（4）：`asset_register`、`asset_list`、`asset_mark_used`、`export_editing_package`
+- 导演编排 R16（4）：`orchestrator_set_brief`、`orchestrator_estimate_eta`、`orchestrator_select_candidate`、`orchestrator_validate_dag`
+- 时间轴规划 R17（4）：`timeline_slice_windows`、`timeline_three_pass_prompt`、`timeline_build_json`、`timeline_check_toolchain`
+- 成片渲染 R19（2）：`render_episode_mp4`、`render_plan_preview`
 
 Docker 部署（内置 `ffmpeg` 与非 root 用户）：
 
