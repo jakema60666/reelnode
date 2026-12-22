@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ReelNode · 无限画布 AI 视频创作台</title>
+  <link rel="stylesheet" href="./mvp-styles.css" />
+  <link rel="stylesheet" href="./studio-r18.css" />
+</head>
+<body>
+<div id="app">
+  <!-- Top Toolbar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">L</div>
+      <span>ReelNode</span>
+      <span class="hide-sm" style="color:var(--text-muted);font-weight:500;">MVP</span>
+      <span id="modeBadge" class="mode-pill" style="cursor:pointer;background:rgba(16,185,129,0.18);border-color:rgba(16,185,129,0.5);color:#6ee7b7;" title="点击切换：网页订阅模式（默认，零API费用） / API 备选模式">网页订阅模式 · 零API</span>
+      <span id="accountPill" class="cost-pill" style="cursor:pointer;border-color:rgba(56,189,248,0.45);color:#7dd3fc;" title="点击管理或切换 Google 账号槽位 (/u/0, /u/1...)">账号 A /u/0</span>
+      <span id="saveIndicator" class="save-pill hide-sm">已自动保存</span>
+      <span id="costPill" class="cost-pill" title="点击查看成本明细与预算">预估 $0.00</span>
+    </div>
+
+    <div class="toolbar-group">
+      <button class="btn btn-icon" id="btnUndo" title="撤销 (Ctrl/Cmd+Z)">↶</button>
+      <button class="btn btn-icon" id="btnRedo" title="重做 (Ctrl/Cmd+Shift+Z)">↷</button>
+      <div class="divider"></div>
+      <button class="btn" id="btnGroup" title="将选中节点编组 (Ctrl/Cmd+G)">编组</button>
+      <button class="btn active" id="btnSnap" title="网格吸附">吸附</button>
+      <button class="btn" id="btnAutoLayout" title="DAG 分层自动排版 (LR)">排版</button>
+      <button class="btn" id="btnFit" title="适应视图">居中</button>
+      <div class="divider"></div>
+      <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
+      <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
+      <button class="btn" id="btnExportCsv" title="导出分镜表为 CSV">导出 CSV</button>
+      <button class="btn" id="btnExportJson" title="保存项目为 JSON">导出 JSON</button>
+      <button class="btn" id="btnImportJson" title="从 JSON 加载项目">导入 JSON</button>
+      <input type="file" id="jsonFileInput" accept=".json" style="display:none">
+      <button class="btn" id="btnResetDemo" title="恢复示例工程">重置示例</button>
+      <button class="btn" id="btnLogs" title="打开活动与错误日志">日志</button>
+      <button class="btn" id="btnToggleInsp" title="展开/收起右侧检查器">属性</button>
+      <button class="btn" id="btnSettings" title="可选备选方案：仅在需要直连 API 时配置">API 备选</button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Left Palette -->
+    <aside class="palette">
+      <button class="palette-btn" data-add="script" title="添加剧本/分镜节点">
+        <span class="palette-dot" style="background:var(--accent-violet)"></span>
+        <span>分镜</span>
+      </button>
+      <button class="palette-btn" data-add="text" title="添加文本/提示词节点">
+        <span class="palette-dot" style="background:var(--accent-amber)"></span>
+        <span>文本</span>
+      </button>
+      <button class="palette-btn" data-add="image" title="添加图像节点">
+        <span class="palette-dot" style="background:var(--accent-indigo)"></span>
+        <span>图像</span>
+      </button>
+      <button class="palette-btn" data-add="video" title="添加视频节点">
+        <span class="palette-dot" style="background:var(--accent-cyan)"></span>
+        <span>视频</span>
+      </button>
+      <button class="palette-btn" data-add="audio" title="添加音频节点">
+        <span class="palette-dot" style="background:var(--accent-emerald)"></span>
+        <span>音频</span>
+      </button>
+      <button class="palette-btn" data-add="compose" title="添加视频合成/时间轴节点">
+        <span class="palette-dot" style="background:var(--accent-rose)"></span>
+        <span>合成</span>
+      </button>
+    </aside>
+
+    <!-- Infinite Canvas -->
+    <main class="canvas-viewport" id="viewport">
+      <div class="canvas-grid" id="gridLayer"></div>
+      <div class="canvas-world" id="world">
+        <svg class="edges-layer" id="edgesLayer"></svg>
+        <div id="groupsLayer"></div>
+        <div id="nodesLayer"></div>
+      </div>
+      <div class="empty-state" id="emptyState">
+        <div style="font-size:15px;font-weight:600;color:var(--text-secondary);">画布当前为空</div>
+        <div style="font-size:12px;">从左侧添加节点，或恢复内置示例工程《雨夜追击》</div>
+        <div style="display:flex;gap:8px;margin-top:4px;">
+          <button class="btn btn-primary" id="btnEmptyRestore">恢复示例工程</button>
+          <button class="btn" id="btnEmptyAddScript">添加分镜节点</button>
+        </div>
+      </div>
+
+      <!-- Canvas Bottom Left HUD -->
+      <div class="canvas-hud-bottom">
+        <div class="hud-pill">
+          <button class="node-icon-btn" id="btnZoomOut" title="缩小">−</button>
+          <span id="zoomLabel" style="min-width:38px;text-align:center;font-family:var(--font-mono)">100%</span>
+          <button class="node-icon-btn" id="btnZoomIn" title="放大">+</button>
+        </div>
+        <div class="hud-pill" id="statsLabel">0 节点 · 0 连线</div>
+      </div>
+
+      <!-- Minimap -->
+      <div class="minimap" id="minimap" title="点击或拖动导航画布">
+        <canvas id="minimapCanvas" width="340" height="220"></canvas>
+      </div>
+    </main>
+    <!-- Collapsible Right Inspector Panel -->
+    <aside class="inspector" id="inspectorPanel">
+      <div class="insp-tabs">
+        <button class="insp-tab active" data-tab="props">属性</button>
+        <button class="insp-tab" data-tab="vault">主体库</button>
+        <button class="insp-tab" data-tab="templates">模板 / MCP</button>
+      </div>
+      <div class="insp-body" id="inspectorBody"></div>
+    </aside>
+  </div>
+
+  <!-- Collapsible Bottom Agent Live Log Bar -->
+  <div class="agent-console-bar collapsed" id="agentConsoleBar">
+    <div class="agent-console-head" id="agentConsoleToggle">
+      <span>⚡ Agent 实时动作日志流 · <span id="agentLogCount">0</span> 条</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span id="sseStatusPill" style="font-size:11px;padding:2px 8px;border-radius:999px;background:#334155;color:#cbd5e1;">离线演示</span>
+        <input id="sseBackendUrl" type="text" placeholder="http://localhost:8787" style="width:160px;font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;" />
+        <button class="btn btn-sm" id="btnConnectSse" type="button">连接实时</button>
+        <button class="btn btn-sm btn-primary" id="btnSimulateMuse" type="button">模拟 Muse 全流程接管</button>
+        <button class="btn btn-sm" id="btnToggleStudioR18" type="button">🎬 制片面板</button>
+        <span id="agentConsoleChevron" style="color:#94a3b8;">▲</span>
+      </div>
+    </div>
+    <div class="agent-console-logs" id="agentConsoleLogs">
+      <div style="color:#64748b;">等待 Agent 事件（或点击「模拟 Muse 全流程接管」预览实时进度）</div>
+    </div>
+  </div>
+
+  
+  <!-- Round 18: Collapsible Studio Inspector Drawer (R13-R17) -->
+  <aside class="r18-studio-drawer hidden" id="r18StudioDrawer" aria-label="ReelNode 制片工作台">
+    <div class="r18-head">
+      <div class="r18-title">
+        <span>🎬 ReelNode 制片面板</span>
+        <span class="r18-mode-pill" id="r18ModePill">离线演示</span>
+      </div>
+      <div class="r18-row">
+        <button class="btn btn-sm" id="r18BtnRefresh" type="button">刷新状态</button>
+        <button class="btn btn-sm" id="r18BtnClose" type="button">✕</button>
+      </div>
+    </div>
+    <div class="r18-tabs">
+      <button class="r18-tab active" data-r18-tab="consistency" type="button">一致性</button>
+      <button class="r18-tab" data-r18-tab="guards" type="button">可靠性</button>
+      <button class="r18-tab" data-r18-tab="assets" type="button">资产/导出</button>
+      <button class="r18-tab" data-r18-tab="director" type="button">导演/时间线</button>
+    </div>
+    <div class="r18-body" id="r18StudioBody"></div>
+  </aside>
+
+  <!-- Persistent Activity / Error Drawer -->
+  <div class="activity-drawer" id="activityDrawer">
+    <div class="tl-header" style="border-radius:10px 10px 0 0;">
+      <span style="font-size:11.5px;font-weight:600;">活动与错误日志</span>
+      <div style="display:flex;gap:4px;">
+        <button class="btn btn-sm" id="btnClearLogs">清空</button>
+        <button class="btn btn-sm" id="btnCloseLogs">✕</button>
+      </div>
+    </div>
+    <div class="activity-list" id="activityList"></div>
+  </div>
+
+
+  <!-- Bottom Timeline Drawer -->
+  <section class="timeline-drawer" id="timelineDrawer">
+    <div class="tl-header">
+      <div style="display:flex;align-items:center;gap:10px;white-space:nowrap;flex-shrink:0;">
+        <span style="font-weight:600;font-size:12px;">时间轴合成预览</span>
+        <span id="tlTimecode" style="font-family:var(--font-mono);font-size:11px;color:var(--accent-cyan);">00:00.0 / 00:00.0</span>
+        <button class="btn btn-sm btn-primary" id="btnTlPlay">▶ 播放预览</button>
+        <button class="btn btn-sm" id="btnTlStop">■ 停止</button>
+        <button class="btn btn-sm" id="btnTlSync">↻ 同步连线素材</button>
+        <button class="btn btn-sm" id="btnTlMute" title="静音/取消静音">🔊 音频</button>
+        <button class="btn btn-sm" id="btnExportSrt" title="导出 SRT 字幕">SRT</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;white-space:nowrap;flex-shrink:0;">
+        <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;" class="hide-sm">拖动片段排序 · 拖拽右边缘调整时长</span>
+        <button class="btn btn-sm" id="btnTlToggle" style="flex-shrink:0;">收起</button>
+      </div>
+    </div>
+    <div class="tl-body">
+      <div class="tl-monitor">
+        <div class="tl-monitor-screen">
+          <canvas id="previewCanvas" width="480" height="270"></canvas>
+          <div class="tl-monitor-caption" id="previewCaption">点击「播放预览」观看分镜序列</div>
+        </div>
+      </div>
+      <div class="tl-tracks-wrap" id="tlTracksWrap">
+        <div class="tl-ruler" id="tlRuler"></div>
+        <div class="tl-track">
+          <div class="tl-track-label">视频轨</div>
+          <div class="tl-lane" id="tlVideoLane"></div>
+        </div>
+        <div class="tl-track">
+          <div class="tl-track-label">音频轨</div>
+          <div class="tl-lane" id="tlAudioLane"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- API Settings Modal -->
+<div class="modal-backdrop" id="settingsModal">
+  <div class="modal">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">API 模型服务商设置（BYOK）</span>
+      <button class="node-icon-btn" id="btnCloseSettings">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="security-note">
+        🔒 <strong>本地安全说明</strong>：API Key 仅保存在你的本地浏览器 <code>localStorage</code>（桌面端版本使用 Electron <code>safeStorage</code> 加密存储），不会硬编码或上传至任何第三方服务器。留空时默认使用<strong>本地演示模式</strong>。
+      </div>
+
+      <div class="provider-card" style="border-color:rgba(99,102,241,0.35);">
+        <div class="provider-card-title">
+          <span>Google Gemini（内置一等公民服务商）</span>
+          <span class="node-badge" style="color:#a5b4fc;">Veo / Omni / Imagen / TTS</span>
+        </div>
+        <div class="row">
+          <div>
+            <div class="field-label">Gemini API Key</div>
+            <input class="input" type="password" id="cfgGeminiKey" placeholder="AIza...（留空使用演示模式）">
+          </div>
+          <div>
+            <div class="field-label">Base URL</div>
+            <input class="input" id="cfgGeminiUrl" placeholder="https://generativelanguage.googleapis.com/v1beta">
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <div class="field-label">分镜 LLM 模型</div>
+            <input class="input" id="cfgGeminiLlmModel" placeholder="gemini-2.5-flash">
+          </div>
+          <div>
+            <div class="field-label">图像模型 (Gemini / Imagen)</div>
+            <select class="select" id="cfgGeminiImgModel">
+              <option value="gemini-2.5-flash-image">gemini-2.5-flash-image</option>
+              <option value="imagen-3.0-generate-002">imagen-3.0-generate-002</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <div class="field-label">视频模型 (Veo / Google Flow Omni)</div>
+            <select class="select" id="cfgGeminiVidModel">
+              <option value="veo-3.1-generate-preview">Veo 3.1 Preview (默认)</option>
+              <option value="veo-2.0-generate-001">Veo 2.0</option>
+              <option value="gemini-omni-flow">Gemini Omni (Google Flow)</option>
+              <option value="gemini-omni-flash-flow">Gemini Omni Flash (Google Flow)</option>
+            </select>
+          </div>
+          <div>
+            <div class="field-label">TTS 配音模型</div>
+            <input class="input" id="cfgGeminiTtsModel" placeholder="gemini-2.5-flash-preview-tts">
+          </div>
+        </div>
+        <div style="font-size:10.5px;color:var(--text-muted);line-height:1.4;">
+          注：Google Flow 的 <code>Gemini Omni</code> / <code>Omni Flash</code> 公开 API 端点与模型 ID 可能因 Google AI / Vertex 权限不同而需手动配置；未配置时可直接选用 Veo 或本地演示模式。
+        </div>
+        <div class="row">
+          <div>
+            <div class="field-label">自定义 Omni 视频端点（可选）</div>
+            <input class="input" id="cfgOmniUrl" placeholder="留空沿用 Gemini Base URL">
+          </div>
+          <div>
+            <div class="field-label">自定义 BGM / Lyria 端点（可选）</div>
+            <input class="input" id="cfgBgmUrl" placeholder="https://.../lyria/generate">
+          </div>
+        </div>
+      </div>
+
+      <div class="provider-card">
+        <div class="provider-card-title">
+          <span>自定义兼容适配器（OpenAI / Kling / Seedance 占位）</span>
+          <span class="node-badge">BYOK 可选</span>
+        </div>
+        <div class="row">
+          <div>
+            <div class="field-label">OpenAI 兼容 Base URL</div>
+            <input class="input" id="cfgLlmUrl" placeholder="https://api.openai.com/v1">
+          </div>
+          <div>
+            <div class="field-label">API Key</div>
+            <input class="input" type="password" id="cfgLlmKey" placeholder="sk-...（可选）">
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn" id="btnCancelSettings">取消</button>
+      <button class="btn btn-primary" id="btnSaveSettings">保存配置</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- Round 3 Studio Tool Modal (Outpaint / Mask Brush / Orbit Matrix) -->
+<div class="modal-backdrop" id="r3Modal">
+  <div class="modal" style="width:520px;">
+    <div class="modal-header">
+      <span id="r3ModalTitle" style="font-weight:700;font-size:14px;">图像进阶工具</span>
+      <button class="node-icon-btn" id="btnCloseR3">✕</button>
+    </div>
+    <div class="modal-body" id="r3ModalBody"></div>
+    <div class="modal-footer">
+      <button class="btn" id="btnCancelR3">关闭</button>
+      <button class="btn btn-primary" id="btnApplyR3">应用并生成子节点</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast container -->
+<div class="toast-wrap" id="toastWrap"></div>
+
+  <script src="./mvp-core.js"></script>
+  <script src="./mvp-render.js"></script>
+  <script src="./mvp-nodes.js"></script>
+  <script src="./mvp-inspector.js"></script>
+  <script src="./mvp-r3-tools.js"></script>
+  <script src="./mvp-events.js"></script>
+  <script src="./studio-r18.js"></script>
+</body>
+</html>
