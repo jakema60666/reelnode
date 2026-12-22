@@ -135,12 +135,18 @@
         r18.passports.scenes = pRes.data.scenes || {};
       }
       if (gRes.ok && gRes.data) {
-        r18.production.aspectRatioLock = gRes.data.aspectRatioLock || '未锁定';
+        r18.production.aspectRatioLock = gRes.data.lockedAspectRatio || gRes.data.aspectRatioLock || '未锁定';
         r18.production.staleShots = Object.values(gRes.data.shots || {}).filter((s) => s && s.status === 'STALE');
         const allDrafts = [];
-        Object.entries(gRes.data.drafts || {}).forEach(([shotId, list]) => {
-          (Array.isArray(list) ? list : []).forEach((d) => allDrafts.push({ shotId, ...d }));
-        });
+        if (gRes.data.drafts && typeof gRes.data.drafts === 'object') {
+          Object.entries(gRes.data.drafts).forEach(([shotId, list]) => {
+            (Array.isArray(list) ? list : []).forEach((d) => allDrafts.push({ shotId, ...d }));
+          });
+        } else {
+          Object.entries(gRes.data.shots || {}).forEach(([shotId, shot]) => {
+            (Array.isArray(shot && shot.drafts) ? shot.drafts : []).forEach((d) => allDrafts.push({ shotId, ...d }));
+          });
+        }
         r18.production.drafts = allDrafts;
       }
       if (aRes.ok && aRes.data) {
@@ -188,7 +194,7 @@
 
     function renderGuards() {
       const staleHtml = (r18.production.staleShots || []).length
-        ? r18.production.staleShots.map((s) => `<div class="r18-row"><span class="r18-badge stale">STALE</span><span>${esc(s.shotId || s.id || '')}</span><span class="r18-muted">${esc(s.reason || 'upstream_updated')}</span></div>`).join('')
+        ? r18.production.staleShots.map((s) => `<div class="r18-row"><span class="r18-badge stale">STALE</span><span>${esc(s.shotId || s.id || '')}</span><span class="r18-muted">${esc(s.staleReason || s.reason || 'upstream_updated')}</span></div>`).join('')
         : '<div class="r18-muted">暂无 STALE 镜头</div>';
       const draftHtml = (r18.production.drafts || []).length
         ? r18.production.drafts.map((d) => `<div class="r18-row" style="justify-content:space-between;"><span>${esc(d.shotId)} · ${esc(d.draftId)} (${esc(d.status || 'draft')})</span><button class="btn btn-sm" data-r18-keep="${esc(d.shotId)}::${esc(d.draftId)}" type="button">保留 Keep</button></div>`).join('')

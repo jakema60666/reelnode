@@ -22,13 +22,14 @@ function toEvenInt(n, fallback) {
 }
 
 function escapeFilterPath(filePath) {
-  return String(filePath)
-    .replace(/\\/g, '\\\\')
+  const escaped = String(filePath)
+    .replace(/\\/g, '\\\\\\\\')
     .replace(/:/g, '\\:')
-    .replace(/'/g, "\\'")
+    .replace(/'/g, "'\\\\\\''")
     .replace(/,/g, '\\,')
     .replace(/\[/g, '\\[')
     .replace(/\]/g, '\\]');
+  return `'${escaped}'`;
 }
 
 function safeOutputName(rawName) {
@@ -306,7 +307,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
   }
 
   if (subtitleMode === 'burn') {
-    filterParts.push(`[vcat]subtitles=${escapeFilterPath(subtitlePath)}[vout]`);
+    filterParts.push(`[vcat]subtitles=filename=${escapeFilterPath(subtitlePath)}[vout]`);
   }
 
   if (hasBgm && anyClipHasAudio) {
