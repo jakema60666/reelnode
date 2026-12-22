@@ -5,6 +5,7 @@ import { createConsistencyMcpHandlers } from './consistencyEngine.mjs';
 import { createProductionMcpHandlers } from './productionGuards.mjs';
 import { createAssetPoolMcpHandlers } from './assetPool.mjs';
 import { createOrchestratorMcpHandlers } from './directorOrchestrator.mjs';
+import { createTimelineMcpHandlers } from './timelinePlanner.mjs';
 
 export const MCP_TOOL_SCHEMAS = {
   canvas_get_graph: {
@@ -135,6 +136,22 @@ export const MCP_TOOL_SCHEMAS = {
     properties: { nodes: { type: 'array' } },
     required: ['nodes'],
   },
+  timeline_slice_windows: {
+    type: 'object',
+    properties: { shotSpec: { type: 'object' }, modelLimits: { type: 'object' } },
+  },
+  timeline_three_pass_prompt: {
+    type: 'object',
+    properties: { shotId: { type: 'string' }, characterAnchor: { type: 'string' }, sceneAnchor: { type: 'string' }, actions: { type: 'array' }, dialogue: { type: 'array' }, camera: { type: 'array' }, sfx: { type: 'array' }, ambience: { type: 'array' }, modelPreset: { type: 'string' }, aspectRatio: { type: 'string' }, durationSec: { type: 'number' }, includeNoSubtitles: { type: 'boolean' } },
+  },
+  timeline_build_json: {
+    type: 'object',
+    properties: { projectId: { type: 'string' }, timeline: { type: 'object' } },
+  },
+  timeline_check_toolchain: {
+    type: 'object',
+    properties: {},
+  },
 };
 
 function startStdioMcp() {
@@ -147,6 +164,7 @@ function startStdioMcp() {
     ...createProductionMcpHandlers(config.dataDir),
     ...createAssetPoolMcpHandlers(config.dataDir),
     ...createOrchestratorMcpHandlers(config.dataDir),
+    ...createTimelineMcpHandlers(config.dataDir),
   };
 
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
