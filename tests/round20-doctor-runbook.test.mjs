@@ -39,7 +39,7 @@ test('runDoctorChecks returns structured pass/warn/fail checks including MCP cou
   assert.equal(byId.server_port.status, 'pass');
   assert.equal(byId.companion_manifest.status, 'pass');
   assert.equal(byId.mcp_tools.status, 'pass');
-  assert.match(byId.mcp_tools.detail, /loaded=34/);
+  assert.match(byId.mcp_tools.detail, /loaded=38/);
 
   // Temp probe file should be cleaned up
   assert.deepEqual(fs.readdirSync(tmpData), []);
@@ -50,7 +50,7 @@ test('runDoctorChecks returns structured pass/warn/fail checks including MCP cou
     encoding: 'utf-8',
   });
   assert.match(stdout, /ReelNode Doctor Pre-Flight Check/);
-  assert.match(stdout, /loaded=34/);
+  assert.match(stdout, /loaded=38/);
   assert.match(stdout, /Summary:/);
 });
 
