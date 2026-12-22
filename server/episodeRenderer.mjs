@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { assertSafeSegment } from './securityR2.mjs';
 
@@ -161,6 +161,27 @@ function extractClipSpecsFromTimeline(timeline) {
   return out;
 }
 
+export function probeClipMediaSync(filePath, ffprobeBin = process.env.FFPROBE_PATH || 'ffprobe') {
+  try {
+    const out = execFileSync(String(ffprobeBin || 'ffprobe'), [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type:format=duration',
+      '-of', 'json',
+      filePath,
+    ], { encoding: 'utf-8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const parsed = JSON.parse(out || '{}');
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const hasAudio = streams.some((s) => s && s.codec_type === 'audio');
+    const dur = Number(parsed.format?.duration);
+    return {
+      hasAudio,
+      durationSec: Number.isFinite(dur) && dur > 0 ? dur : null,
+    };
+  } catch {
+    return { hasAudio: false, durationSec: null };
+  }
+}
+
 function normalizeClipInput(clips) {
   if (!Array.isArray(clips)) return [];
   return clips
@@ -168,7 +189,15 @@ function normalizeClipInput(clips) {
       if (typeof c === 'string') return { path: c.trim() };
       if (c && typeof c === 'object') {
         const p = String(c.path || c.filePath || c.mediaPath || '').trim();
-        return p ? { path: p, startSec: c.startSec, durationSec: c.durationSec } : null;
+        return p
+          ? {
+              path: p,
+              startSec: c.startSec,
+              durationSec: c.durationSec,
+              hasAudio: typeof c.hasAudio === 'boolean' ? c.hasAudio : undefined,
+              probedDurationSec: Number.isFinite(Number(c.probedDurationSec)) ? Number(c.probedDurationSec) : undefined,
+            }
+          : null;
       }
       return null;
     })
@@ -197,7 +226,9 @@ export function buildEpisodeStitchArgs(spec = {}) {
   }
 
   const bgmPath = String(spec.bgmPath || spec.audioPath || '').trim();
-  const hasAudio = Boolean(bgmPath);
+  const hasBgm = Boolean(bgmPath);
+  const anyClipHasAudio = clips.some((c) => Boolean(c.hasAudio));
+  const hasAudio = hasBgm || anyClipHasAudio;
   const bgmVolumeRaw = Number(spec.bgmVolume ?? 0.35);
   const bgmVolume = Number.isFinite(bgmVolumeRaw) ? Math.min(2, Math.max(0, bgmVolumeRaw)) : 0.35;
   const explicitDuration = Number(spec.durationSec ?? spec.explicitDurationSec ?? 0);
@@ -224,7 +255,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
 
   let nextInputIdx = clips.length;
   let audioInputIdx = -1;
-  if (hasAudio) {
+  if (hasBgm) {
     audioInputIdx = nextInputIdx;
     args.push('-i', bgmPath);
     nextInputIdx += 1;
@@ -245,17 +276,43 @@ export function buildEpisodeStitchArgs(spec = {}) {
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,` +
       `fps=${fps},setsar=1,format=yuv420p[v${i}]`
     );
-    concatInputs.push(`[v${i}]`);
+    if (anyClipHasAudio) {
+      if (clips[i].hasAudio) {
+        filterParts.push(
+          `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
+        );
+      } else {
+        const padDur = Number.isFinite(Number(clips[i].durationSec)) && Number(clips[i].durationSec) > 0
+          ? Number(clips[i].durationSec)
+          : (Number.isFinite(Number(clips[i].probedDurationSec)) && Number(clips[i].probedDurationSec) > 0
+            ? Number(clips[i].probedDurationSec)
+            : 1);
+        filterParts.push(
+          `anullsrc=r=44100:cl=stereo:d=${padDur.toFixed(3)}[a${i}]`
+        );
+      }
+      concatInputs.push(`[v${i}][a${i}]`);
+    } else {
+      concatInputs.push(`[v${i}]`);
+    }
   }
 
-  const concatLabel = subtitleMode === 'burn' ? '[vcat]' : '[vout]';
-  filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=0${concatLabel}`);
+  const concatVideoLabel = subtitleMode === 'burn' ? '[vcat]' : '[vout]';
+  if (anyClipHasAudio) {
+    const concatAudioLabel = hasBgm ? '[acat]' : '[aout]';
+    filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=1${concatVideoLabel}${concatAudioLabel}`);
+  } else {
+    filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=0${concatVideoLabel}`);
+  }
 
   if (subtitleMode === 'burn') {
     filterParts.push(`[vcat]subtitles=${escapeFilterPath(subtitlePath)}[vout]`);
   }
 
-  if (hasAudio) {
+  if (hasBgm && anyClipHasAudio) {
+    filterParts.push(`[${audioInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${bgmVolume.toFixed(3)}[bgm]`);
+    filterParts.push(`[acat][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]`);
+  } else if (hasBgm) {
     filterParts.push(`[${audioInputIdx}:a]volume=${bgmVolume.toFixed(3)}[aout]`);
   }
 
@@ -274,7 +331,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
 
   if (useExplicitDuration) {
     args.push('-t', String(explicitDuration));
-  } else if (hasAudio) {
+  } else if (hasBgm && !anyClipHasAudio) {
     args.push('-shortest');
   }
 
@@ -327,15 +384,19 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
   const clipSource = loadClipsFromOptsOrTimeline(dataDir, rootInfo.projectId, opts);
   if (!clipSource.ok) return clipSource;
 
+  const ffprobeBin = String(opts.ffprobeBin || process.env.FFPROBE_PATH || 'ffprobe');
   const resolvedClips = [];
   for (const clip of clipSource.clips) {
     const checked = resolveSafeProjectInput(dataDir, rootInfo.projectId, clip.path);
     if (!checked.ok) return checked;
+    const probe = probeClipMediaSync(checked.path, ffprobeBin);
     resolvedClips.push({
       path: checked.path,
       relativePath: checked.relativePath,
       startSec: clip.startSec,
       durationSec: clip.durationSec,
+      hasAudio: probe.hasAudio,
+      probedDurationSec: probe.durationSec,
     });
   }
 

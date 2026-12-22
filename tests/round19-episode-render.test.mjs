@@ -308,3 +308,88 @@ test('renderEpisodeMp4 stitches real tiny MP4 clips (with timeline.json fallback
   assert.match(renderJson.sha256, /^[0-9a-f]{64}$/);
   assert.equal(hasFtypHeader(renderJson.outputPath), true);
 });
+
+function makeTinyMp4WithAudio(outPath, color = 'blue', freq = 440, durationSec = 0.5, size = '160x120') {
+  execFileSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', `color=c=${color}:s=${size}:d=${durationSec}:r=15`,
+    '-f', 'lavfi', '-i', `sine=frequency=${freq}:duration=${durationSec}`,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-ac', '2', '-ar', '44100',
+    '-shortest', '-movflags', '+faststart',
+    '-y', outPath,
+  ], { stdio: 'ignore' });
+}
+
+function probeStreams(filePath) {
+  const out = execFileSync('ffprobe', [
+    '-v', 'error',
+    '-show_entries', 'stream=codec_type,codec_name',
+    '-of', 'json',
+    filePath,
+  ], { encoding: 'utf-8' });
+  return JSON.parse(out).streams || [];
+}
+
+test('renderEpisodeMp4 preserves embedded AAC audio across all-audio, mixed-audio, and BGM-mixed clips', async (t) => {
+  if (!isFfmpegAvailable()) {
+    t.skip('ffmpeg not available on this host');
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r19-audio-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const projectId = 'ep_audio';
+  const mediaDir = path.join(tmpDir, 'projects', projectId, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
+
+  const a1 = path.join(mediaDir, 'a1.mp4');
+  const a2 = path.join(mediaDir, 'a2.mp4');
+  const silent = path.join(mediaDir, 'silent.mp4');
+  const bgm = path.join(mediaDir, 'bgm.wav');
+
+  makeTinyMp4WithAudio(a1, 'navy', 440, 0.5, '160x120');
+  makeTinyMp4WithAudio(a2, 'teal', 660, 0.5, '160x120');
+  makeTinyMp4(silent, 'black', 0.5, '160x120');
+  makeTinyWav(bgm, 1.5);
+
+  // Case 1: All clips have audio, no BGM
+  const r1 = await renderEpisodeMp4(tmpDir, projectId, {
+    clips: ['media/a1.mp4', 'media/a2.mp4'],
+    outputName: 'all_audio',
+    aspectRatio: '9:16',
+    fps: 15,
+  });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(r1.hasAudio, true);
+  const s1 = probeStreams(r1.outputPath);
+  assert.ok(s1.some((s) => s.codec_type === 'video' && s.codec_name === 'h264'), JSON.stringify(s1));
+  assert.ok(s1.some((s) => s.codec_type === 'audio' && s.codec_name === 'aac'), JSON.stringify(s1));
+
+  // Case 2: Mixed audio + silent clip
+  const r2 = await renderEpisodeMp4(tmpDir, projectId, {
+    clips: ['media/a1.mp4', 'media/silent.mp4'],
+    outputName: 'mixed_audio',
+    aspectRatio: '9:16',
+    fps: 15,
+  });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(r2.hasAudio, true);
+  const s2 = probeStreams(r2.outputPath);
+  assert.ok(s2.some((s) => s.codec_type === 'audio' && s.codec_name === 'aac'), JSON.stringify(s2));
+
+  // Case 3: Audio clips + BGM mix
+  const r3 = await renderEpisodeMp4(tmpDir, projectId, {
+    clips: ['media/a1.mp4', 'media/a2.mp4'],
+    bgmPath: 'media/bgm.wav',
+    bgmVolume: 0.25,
+    outputName: 'audio_plus_bgm',
+    aspectRatio: '9:16',
+    fps: 15,
+  });
+  assert.equal(r3.ok, true, JSON.stringify(r3));
+  assert.equal(r3.hasAudio, true);
+  const s3 = probeStreams(r3.outputPath);
+  assert.ok(s3.some((s) => s.codec_type === 'audio' && s.codec_name === 'aac'), JSON.stringify(s3));
+});
