@@ -25,9 +25,10 @@
 | --- | --- | --- |
 | `GET` | `/api/agent/tasks?status=&projectId=` | 查询任务列表 |
 | `POST` | `/api/agent/tasks` | 创建 / 入队节点任务 |
-| `POST` | `/api/agent/tasks/:taskId/claim` | 原子领取任务（重复领取返回 `409`） |
-| `POST` | `/api/agent/tasks/:taskId/progress` | 上报 `0..100` 进度与阶段说明 |
-| `POST` | `/api/agent/tasks/:taskId/submit` | 校验真实文件并挂载为节点新 Take |
+| `POST` | `/api/agent/tasks/seed` | 一键从项目节点批量生成待办任务（也可在 `POST /api/projects/import-story` 传 `"enqueueTasks": true` 自动入队） |
+| `POST` | `/api/agent/tasks/:taskId/claim` | 原子领取任务（租约未过期时重复领取返回 `409`；租约过期后可由其他 Agent 接管并记录 `reclaimedFrom`） |
+| `POST` | `/api/agent/tasks/:taskId/progress` | 上报 `0..100` 进度与阶段说明（其他 Agent 占用或已处于 `awaiting_review`/`done` 时返回 `409`） |
+| `POST` | `/api/agent/tasks/:taskId/submit` | 校验真实文件并挂载为节点新 Take（`done` 后重复提交返回 `409 TASK_ALREADY_DONE`） |
 | `POST` | `/api/agent/tasks/:taskId/review` | 显式停留在人工审片门禁 |
 | `POST` | `/api/agent/reviews/:nodeId/decision` | 人工通过（`done`）或打回重做（`pending` + 意见） |
 | `GET` | `/api/agent/events?limit=200` | 获取最近动作日志环形缓冲区（最多 200 条） |

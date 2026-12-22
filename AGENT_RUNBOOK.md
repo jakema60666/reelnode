@@ -25,9 +25,10 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 | --- | --- | --- |
 | `GET` | `/api/agent/tasks?status=&projectId=` | List tasks |
 | `POST` | `/api/agent/tasks` | Create / enqueue a new node task |
-| `POST` | `/api/agent/tasks/:taskId/claim` | Atomically claim a pending task (`409` on double-claim) |
-| `POST` | `/api/agent/tasks/:taskId/progress` | Report `0..100` progress & stage |
-| `POST` | `/api/agent/tasks/:taskId/submit` | Validate file and attach take to node |
+| `POST` | `/api/agent/tasks/seed` | 1-click seed pending tasks from a project's nodes (also supported via `POST /api/projects/import-story` with `"enqueueTasks": true`) |
+| `POST` | `/api/agent/tasks/:taskId/claim` | Atomically claim a pending task (`409` on active lease; expired leases can be reclaimed with `reclaimedFrom` recorded) |
+| `POST` | `/api/agent/tasks/:taskId/progress` | Report `0..100` progress & stage (`409` if claimed by another agent or already `awaiting_review`/`done`) |
+| `POST` | `/api/agent/tasks/:taskId/submit` | Validate file and attach take to node (`409 TASK_ALREADY_DONE` on double-submit after `done`) |
 | `POST` | `/api/agent/tasks/:taskId/review` | Park task at Human-in-the-Loop review gate |
 | `POST` | `/api/agent/reviews/:nodeId/decision` | Approve (`done`) or reject (`pending` + feedback) |
 | `GET` | `/api/agent/events?limit=200` | Read recent action log ring buffer |

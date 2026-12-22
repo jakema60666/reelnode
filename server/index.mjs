@@ -37,6 +37,7 @@ import {
 import { buildGraphFromStory } from './storyImporter.mjs';
 import {
   createAgentTask,
+  seedAgentTasksFromProject,
   listAgentTasks,
   claimAgentTask,
   reportAgentProgress,
@@ -197,6 +198,23 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/api/agent/tasks/seed' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, '_agent_runtime', () =>
+        seedAgentTasksFromProject(config.dataDir, store, projectId, {
+          requireReviewDefault: Boolean(body.requireReviewDefault),
+          onlyTypes: Array.isArray(body.onlyTypes) ? body.onlyTypes : undefined,
+        })
+      );
+      if (!out.ok) return sendJson(res, out.status || 400, out);
+      return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
   if (url.pathname === '/api/agent/events' && req.method === 'GET') {
     const limit = Number(url.searchParams.get('limit') || 200);
     const projectId = url.searchParams.get('projectId') || '';
@@ -343,6 +361,32 @@ const server = http.createServer(async (req, res) => {
       if (graph.shotCount === 0) {
         return sendJson(res, 400, { ok: false, error: 'EMPTY_STORY_TEXT' });
       }
+      if (body.persist || body.enqueueTasks) {
+        await withProjectLock(lockDir, projectId, () => {
+          store.save(projectId, {
+            id: projectId,
+            title: graph.title || body.title || projectId,
+            ratio: body.ratio || '3:4',
+            nodes: graph.nodes || [],
+            edges: graph.edges || [],
+            updatedAt: new Date().toISOString(),
+          });
+        });
+      }
+      if (body.enqueueTasks) {
+        const seeded = await withProjectLock(lockDir, '_agent_runtime', () =>
+          seedAgentTasksFromProject(config.dataDir, store, projectId, {
+            requireReviewDefault: Boolean(body.requireReviewDefault),
+            onlyTypes: Array.isArray(body.onlyTypes) ? body.onlyTypes : undefined,
+          })
+        );
+        return sendJson(res, 200, {
+          ...graph,
+          persisted: true,
+          seededTasks: seeded.ok ? seeded.tasks : [],
+          taskCount: seeded.ok ? seeded.createdCount : 0,
+        });
+      }
       return sendJson(res, 200, graph);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -459,7 +503,7 @@ const server = http.createServer(async (req, res) => {
       if (mutating) {
         eventBus.emit(projectId, { tool: body.tool, result }, clientId);
       }
-      return sendJson(res, 200, { ok: true, result });
+      return sendJson(res, 200, { ok: result?.ok === false ? false : true, result });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
