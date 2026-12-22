@@ -1,0 +1,47 @@
+[English](AGENT_RUNBOOK.md) | [简体中文](AGENT_RUNBOOK.zh-CN.md)
+
+# ReelNode Agent 接管手册（订阅优先实时控制台）
+
+本手册面向 **Meta Muse**、`agy`、**Codex** 和 **Claude**，指导 Agent 直接使用**自身内置订阅能力**（零额外 API 调用费用）驱动 ReelNode 无限画布视频管线，同时让用户在界面上实时查看每个节点的进度并把关关键审片门禁。
+
+> 说明：下文示例中的 `<host>` 请替换为你的本机回环地址（`localhost` 或本机 IP）。
+
+## 1. 标准执行闭环
+1. **拉取待办任务**：调用 `GET /api/agent/tasks?status=pending` 或 MCP 工具 `list_pending_tasks`。
+2. **原子领取任务**：调用 `POST /api/agent/tasks/:taskId/claim`（`{ "agentId": "muse-1", "leaseSec": 300 }`）或 MCP 工具 `claim_task`。若已被领取则返回 `409`。
+3. **实时上报进度**：调用 `POST /api/agent/tasks/:taskId/progress`（`{ "agentId": "muse-1", "percent": 65, "stage": "generating", "message": "渲染关键帧..." }`）或 MCP 工具 `report_progress`。`percent` 必须为 `0..100`。
+4. **提交真实资产**：将生成的文件写入 `projects/<projectId>/bridge/inbox/`（或 `projects/<projectId>/media/`），然后调用 `POST /api/agent/tasks/:taskId/submit`（`{ "agentId": "muse-1", "filePath": "bridge/inbox/<filename>", "mediaType": "video" }`）或 MCP 工具 `submit_asset`。
+   - 严格拦截路径穿越、绝对路径、符号链接逃逸、非法扩展名与 0 字节文件。
+   - 若节点或任务开启了 `requireReview: true`，提交后会停留在 `awaiting_review`（待审片），而非直接标记 `done`。
+5. **主动请求人工审片**（可选）：调用 `POST /api/agent/tasks/:taskId/review`（`{ "agentId": "muse-1", "summary": "已补逆光" }`）或 MCP 工具 `request_review`。
+6. **响应人工审片决策**：用户在右侧审片门禁点击「通过」或「打回重做（带意见）」（调用 `POST /api/agent/reviews/:nodeId/decision`）。
+   - `approve`：状态转为 `done`（已入轨）。
+   - `reject`：重新入队为 `pending`，并附带 `lastFeedback`，供下一轮领取重做。
+
+## 2. HTTP 接口一览（需鉴权）
+配置令牌后请在请求头携带 `Authorization: Bearer <REELNODE_ACCESS_TOKEN>`（或 `X-Reelnode-Token`）。默认地址：`http://<host>:8787`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/agent/tasks?status=&projectId=` | 查询任务列表 |
+| `POST` | `/api/agent/tasks` | 创建 / 入队节点任务 |
+| `POST` | `/api/agent/tasks/:taskId/claim` | 原子领取任务（重复领取返回 `409`） |
+| `POST` | `/api/agent/tasks/:taskId/progress` | 上报 `0..100` 进度与阶段说明 |
+| `POST` | `/api/agent/tasks/:taskId/submit` | 校验真实文件并挂载为节点新 Take |
+| `POST` | `/api/agent/tasks/:taskId/review` | 显式停留在人工审片门禁 |
+| `POST` | `/api/agent/reviews/:nodeId/decision` | 人工通过（`done`）或打回重做（`pending` + 意见） |
+| `GET` | `/api/agent/events?limit=200` | 获取最近动作日志环形缓冲区（最多 200 条） |
+| `GET` | `/api/events?projectId=` | 实时 SSE 事件流（`agent.claimed`、`agent.progress`、`agent.submitted`、`agent.review_requested`、`agent.review_decided`） |
+
+## 3. MCP 工具（stdio 与 HTTP `/mcp`）
+在原有 7 个画布/剧本/导出工具之外，新增 5 个 Agent 执行工具：
+- `list_pending_tasks`
+- `claim_task`
+- `report_progress`
+- `submit_asset`
+- `request_review`
+
+## 4. 安全约束
+- 禁止在任务参数、提示词或项目 JSON 中写入密码、原始 Cookie 或 API Token。
+- 提交文件路径必须为 `projects/<projectId>/` 内的相对路径。
+- 遇到 `awaiting_review` 门禁时务必等待用户确认后再推进下游合成导出。

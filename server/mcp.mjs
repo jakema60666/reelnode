@@ -1,9 +1,13 @@
 import readline from 'node:readline';
 import { parseEnvConfig, createJsonProjectStore, createMcpHandlers } from './core.mjs';
+import { createAgentMcpHandlers } from './agentRuntime.mjs';
 
 const config = parseEnvConfig(process.env);
 const store = createJsonProjectStore(config.dataDir);
-const handlers = createMcpHandlers(store);
+const handlers = {
+  ...createMcpHandlers(store),
+  ...createAgentMcpHandlers(config.dataDir, store),
+};
 
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
@@ -18,7 +22,7 @@ rl.on('line', async (line) => {
   }
   const { id, method, params } = req;
   if (method === 'initialize') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'reelnode-mcp', version: '2.0.0' }, capabilities: { tools: {} } } }) + '\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'reelnode-mcp', version: '2.4.0' }, capabilities: { tools: {} } } }) + '\n');
     return;
   }
   if (method === 'tools/list') {
