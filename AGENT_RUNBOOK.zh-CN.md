@@ -6,6 +6,15 @@
 
 > 说明：下文示例中的 `<host>` 请替换为你的本机回环地址（`localhost` 或本机 IP）。
 
+## 0. 启动前体检
+连接 Agent 或执行批量渲染前，先运行：
+
+```bash
+node server/doctor.mjs   # 或：npm run doctor
+```
+
+体检会自动校验 Node.js（>= 18）、`DATA_DIR` 可写性、`ffmpeg`/`ffprobe` 可用性、服务端口占用情况、`chrome-companion/manifest.json` 合法性以及全部 **34 个 MCP 工具 Schema**。
+
 ## 1. 标准执行闭环
 1. **拉取待办任务**：调用 `GET /api/agent/tasks?status=pending` 或 MCP 工具 `list_pending_tasks`。
 2. **原子领取任务**：调用 `POST /api/agent/tasks/:taskId/claim`（`{ "agentId": "muse-1", "leaseSec": 300 }`）或 MCP 工具 `claim_task`。若已被领取则返回 `409`。
@@ -17,30 +26,36 @@
 6. **响应人工审片决策**：用户在右侧审片门禁点击「通过」或「打回重做（带意见）」（调用 `POST /api/agent/reviews/:nodeId/decision`）。
    - `approve`：状态转为 `done`（已入轨）。
    - `reject`：重新入队为 `pending`，并附带 `lastFeedback`，供下一轮领取重做。
+7. **预览与一键拼接 MP4 成片**：调用 `POST /api/exports/render-plan`（或 `render_plan_preview`）检查安全的 FFmpeg 参数数组，再调用 `POST /api/exports/render-mp4`（或 `render_episode_mp4`）生成经 `ftyp` 文件头与 `sha256` 校验的成片。
 
-## 2. HTTP 接口一览（需鉴权）
+## 2. 核心 HTTP 接口一览（需鉴权）
 配置令牌后请在请求头携带 `Authorization: Bearer <REELNODE_ACCESS_TOKEN>`（或 `X-Reelnode-Token`）。默认地址：`http://<host>:8787`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/agent/tasks?status=&projectId=` | 查询任务列表 |
 | `POST` | `/api/agent/tasks` | 创建 / 入队节点任务 |
-| `POST` | `/api/agent/tasks/seed` | 一键从项目节点批量生成待办任务（也可在 `POST /api/projects/import-story` 传 `"enqueueTasks": true` 自动入队） |
-| `POST` | `/api/agent/tasks/:taskId/claim` | 原子领取任务（租约未过期时重复领取返回 `409`；租约过期后可由其他 Agent 接管并记录 `reclaimedFrom`） |
-| `POST` | `/api/agent/tasks/:taskId/progress` | 上报 `0..100` 进度与阶段说明（其他 Agent 占用或已处于 `awaiting_review`/`done` 时返回 `409`） |
-| `POST` | `/api/agent/tasks/:taskId/submit` | 校验真实文件并挂载为节点新 Take（`done` 后重复提交返回 `409 TASK_ALREADY_DONE`） |
+| `POST` | `/api/agent/tasks/seed` | 一键从项目节点批量生成待办任务 |
+| `POST` | `/api/agent/tasks/:taskId/claim` | 原子领取任务（租约未过期时返回 `409`） |
+| `POST` | `/api/agent/tasks/:taskId/progress` | 上报 `0..100` 进度与阶段说明 |
+| `POST` | `/api/agent/tasks/:taskId/submit` | 校验真实文件并挂载为节点新 Take |
 | `POST` | `/api/agent/tasks/:taskId/review` | 显式停留在人工审片门禁 |
 | `POST` | `/api/agent/reviews/:nodeId/decision` | 人工通过（`done`）或打回重做（`pending` + 意见） |
 | `GET` | `/api/agent/events?limit=200` | 获取最近动作日志环形缓冲区（最多 200 条） |
-| `GET` | `/api/events?projectId=` | 实时 SSE 事件流（`agent.claimed`、`agent.progress`、`agent.submitted`、`agent.review_requested`、`agent.review_decided`） |
+| `GET` | `/api/events?projectId=` | 实时 SSE 事件流 |
+| `POST` | `/api/exports/editing-package` | 导出分场剪辑包与 SRT/VTT 字幕 |
+| `POST` | `/api/exports/render-plan` | 预览经校验的 FFmpeg 成片拼接计划 |
+| `POST` | `/api/exports/render-mp4` | 纯 `execFile` 一键拼接并校验 MP4 成片 |
 
-## 3. MCP 工具（stdio 与 HTTP `/mcp`）
-在原有 7 个画布/剧本/导出工具之外，新增 5 个 Agent 执行工具：
-- `list_pending_tasks`
-- `claim_task`
-- `report_progress`
-- `submit_asset`
-- `request_review`
+## 3. 全部 34 个 MCP 工具（stdio 与 HTTP `/mcp`）
+- **画布与核心（7）**：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
+- **Agent 运行时（5）**：`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`
+- **一致性引擎 R13（4）**：`consistency_upsert_passport`、`consistency_compile_shot`、`consistency_evaluate_qa`、`consistency_presets`
+- **生产守卫 R14（4）**：`production_preflight`、`production_record_draft`、`production_keep_draft`、`production_recover_tasks`
+- **资产池与导出 R15（4）**：`asset_register`、`asset_list`、`asset_mark_used`、`export_editing_package`
+- **导演编排 R16（4）**：`orchestrator_set_brief`、`orchestrator_estimate_eta`、`orchestrator_select_candidate`、`orchestrator_validate_dag`
+- **时间轴规划 R17（4）**：`timeline_slice_windows`、`timeline_three_pass_prompt`、`timeline_build_json`、`timeline_check_toolchain`
+- **成片渲染 R19（2）**：`render_episode_mp4`、`render_plan_preview`
 
 ## 4. 安全约束
 - 禁止在任务参数、提示词或项目 JSON 中写入密码、原始 Cookie 或 API Token。

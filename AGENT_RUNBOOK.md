@@ -6,6 +6,15 @@ Drop-in operating guide for **Meta Muse**, `agy`, **Codex**, and **Claude** to d
 
 > Note: Replace `<host>` in the examples below with your loopback host (`localhost` or your local IP).
 
+## 0. Pre-Flight Check
+Before connecting an Agent or starting a batch render, run:
+
+```bash
+node server/doctor.mjs   # or: npm run doctor
+```
+
+This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, and all **34 MCP tool schemas**.
+
 ## 1. Core Loop
 1. **List pending tasks**: `GET /api/agent/tasks?status=pending` or MCP tool `list_pending_tasks`.
 2. **Claim atomically**: `POST /api/agent/tasks/:taskId/claim` with `{ "agentId": "muse-1", "leaseSec": 300 }` or MCP tool `claim_task`. Returns `409` if already claimed.
@@ -17,30 +26,36 @@ Drop-in operating guide for **Meta Muse**, `agy`, **Codex**, and **Claude** to d
 6. **Handle human decisions**: The user approves or rejects in the UI (calling `POST /api/agent/reviews/:nodeId/decision` with `{ "decision": "approve" | "reject", "feedback": "..." }`).
    - `approve` transitions the task to `done`.
    - `reject` re-queues the task to `pending` with `lastFeedback` attached so the next poll picks it up for rework.
+7. **Preview & stitch episode MP4**: Call `POST /api/exports/render-plan` (or `render_plan_preview`) to inspect safe FFmpeg argv, then `POST /api/exports/render-mp4` (or `render_episode_mp4`) to produce a verified MP4 (`ftyp` header + `sha256`).
 
-## 2. HTTP Endpoints (Auth Required)
+## 2. Key HTTP Endpoints (Auth Required)
 Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) when configured. Base URL: `http://<host>:8787`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/agent/tasks?status=&projectId=` | List tasks |
 | `POST` | `/api/agent/tasks` | Create / enqueue a new node task |
-| `POST` | `/api/agent/tasks/seed` | 1-click seed pending tasks from a project's nodes (also supported via `POST /api/projects/import-story` with `"enqueueTasks": true`) |
-| `POST` | `/api/agent/tasks/:taskId/claim` | Atomically claim a pending task (`409` on active lease; expired leases can be reclaimed with `reclaimedFrom` recorded) |
-| `POST` | `/api/agent/tasks/:taskId/progress` | Report `0..100` progress & stage (`409` if claimed by another agent or already `awaiting_review`/`done`) |
-| `POST` | `/api/agent/tasks/:taskId/submit` | Validate file and attach take to node (`409 TASK_ALREADY_DONE` on double-submit after `done`) |
+| `POST` | `/api/agent/tasks/seed` | Seed pending tasks from project nodes |
+| `POST` | `/api/agent/tasks/:taskId/claim` | Atomically claim a pending task (`409` on active lease) |
+| `POST` | `/api/agent/tasks/:taskId/progress` | Report `0..100` progress & stage |
+| `POST` | `/api/agent/tasks/:taskId/submit` | Validate file and attach take to node |
 | `POST` | `/api/agent/tasks/:taskId/review` | Park task at Human-in-the-Loop review gate |
 | `POST` | `/api/agent/reviews/:nodeId/decision` | Approve (`done`) or reject (`pending` + feedback) |
 | `GET` | `/api/agent/events?limit=200` | Read recent action log ring buffer |
-| `GET` | `/api/events?projectId=` | Live SSE stream (`agent.claimed`, `agent.progress`, `agent.submitted`, `agent.review_requested`, `agent.review_decided`) |
+| `GET` | `/api/events?projectId=` | Live SSE stream |
+| `POST` | `/api/exports/editing-package` | Export scene-ordered editing package + SRT/VTT |
+| `POST` | `/api/exports/render-plan` | Preview validated FFmpeg episode stitch plan |
+| `POST` | `/api/exports/render-mp4` | Render verified MP4 episode via shell-free `execFile` |
 
-## 3. MCP Tools (stdio & HTTP `/mcp`)
-In addition to the 7 canvas/script/export tools, ReelNode exposes:
-- `list_pending_tasks`
-- `claim_task`
-- `report_progress`
-- `submit_asset`
-- `request_review`
+## 3. All 34 MCP Tools (stdio & HTTP `/mcp`)
+- **Canvas & Core (7)**: `canvas_get_graph`, `canvas_add_nodes`, `canvas_connect_edges`, `script_upsert_shots`, `workflow_run_batch`, `take_select`, `export_render_mp4`
+- **Agent Runtime (5)**: `list_pending_tasks`, `claim_task`, `report_progress`, `submit_asset`, `request_review`
+- **Consistency Engine R13 (4)**: `consistency_upsert_passport`, `consistency_compile_shot`, `consistency_evaluate_qa`, `consistency_presets`
+- **Production Guards R14 (4)**: `production_preflight`, `production_record_draft`, `production_keep_draft`, `production_recover_tasks`
+- **Asset Pool & Exports R15 (4)**: `asset_register`, `asset_list`, `asset_mark_used`, `export_editing_package`
+- **Director Orchestrator R16 (4)**: `orchestrator_set_brief`, `orchestrator_estimate_eta`, `orchestrator_select_candidate`, `orchestrator_validate_dag`
+- **Timeline Planner R17 (4)**: `timeline_slice_windows`, `timeline_three_pass_prompt`, `timeline_build_json`, `timeline_check_toolchain`
+- **Episode Renderer R19 (2)**: `render_episode_mp4`, `render_plan_preview`
 
 ## 4. Security Rules for Agents
 - Never write passwords, raw cookies, or API tokens into task payloads, prompts, or project JSON.
