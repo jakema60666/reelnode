@@ -1,0 +1,632 @@
+/* ReelNode MVP - mvp-events.js */
+'use strict';
+function bindEvents() {
+  const vp = document.getElementById('viewport');
+
+  // Pan & Drag & Wire
+  vp.addEventListener('mousedown', (e) => {
+    if (e.target === vp || e.target.id === 'gridLayer' || e.target.id === 'edgesLayer') {
+      selectedIds.clear();
+      document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      interaction = { type: 'pan', startX: e.clientX, startY: e.clientY, vx: state.viewport.x, vy: state.viewport.y };
+      vp.classList.add('panning');
+    }
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!interaction) return;
+    if (interaction.type === 'pan') {
+      state.viewport.x = interaction.vx + (e.clientX - interaction.startX);
+      state.viewport.y = interaction.vy + (e.clientY - interaction.startY);
+      applyViewport();
+    } else if (interaction.type === 'drag') {
+      const dx = (e.clientX - interaction.startX) / state.viewport.zoom;
+      const dy = (e.clientY - interaction.startY) / state.viewport.zoom;
+      if (!interaction.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
+        pushHistory(); interaction.moved = true;
+      }
+      Object.entries(interaction.startPositions).forEach(([id, pos]) => {
+        const n = state.nodes.find(x => x.id === id);
+        if (!n) return;
+        n.x = snapVal(pos.x + dx);
+        n.y = snapVal(pos.y + dy);
+        const dom = document.getElementById(`node-${id}`);
+        if (dom) { dom.style.left = `${n.x}px`; dom.style.top = `${n.y}px`; }
+      });
+      renderEdges(); renderGroups(); renderMinimap();
+    } else if (interaction.type === 'wire') {
+      const pt = screenToWorld(e.clientX, e.clientY);
+      tempWire.x2 = pt.x; tempWire.y2 = pt.y;
+      renderEdges();
+    }
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (interaction) {
+      if (interaction.type === 'drag' && interaction.moved) saveLocal();
+      if (interaction.type === 'wire') { tempWire = null; renderEdges(); }
+      interaction = null;
+      vp.classList.remove('panning');
+    }
+  });
+
+  // Wheel Zoom
+  vp.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.09 : 0.92;
+    const newZoom = Math.min(2, Math.max(0.35, state.viewport.zoom * factor));
+    const rect = vp.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    state.viewport.x = mx - (mx - state.viewport.x) * (newZoom / state.viewport.zoom);
+    state.viewport.y = my - (my - state.viewport.y) * (newZoom / state.viewport.zoom);
+    state.viewport.zoom = newZoom;
+    applyViewport(); saveLocal();
+  }, { passive: false });
+
+  // Toolbar buttons
+  document.getElementById('btnUndo').addEventListener('click', undo);
+  document.getElementById('btnRedo').addEventListener('click', redo);
+  document.getElementById('btnGroup').addEventListener('click', groupSelected);
+  document.getElementById('btnSnap').addEventListener('click', (e) => {
+    state.snapToGrid = !state.snapToGrid;
+    e.currentTarget.classList.toggle('active', state.snapToGrid);
+    toast(state.snapToGrid ? '已开启网格吸附' : '已关闭网格吸附');
+  });
+  document.getElementById('btnFit').addEventListener('click', () => {
+    state.viewport = { x: 18, y: 14, zoom: 0.50 };
+    applyViewport(); saveLocal();
+  });
+  document.getElementById('btnZoomIn').addEventListener('click', () => {
+    state.viewport.zoom = Math.min(2, state.viewport.zoom * 1.15); applyViewport();
+  });
+  document.getElementById('btnZoomOut').addEventListener('click', () => {
+    state.viewport.zoom = Math.max(0.35, state.viewport.zoom * 0.85); applyViewport();
+  });
+  document.getElementById('btnExportCsv').addEventListener('click', exportCsv);
+  document.getElementById('btnExportJson').addEventListener('click', exportJson);
+  document.getElementById('btnImportJson').addEventListener('click', () => document.getElementById('jsonFileInput').click());
+  document.getElementById('jsonFileInput').addEventListener('change', (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (Array.isArray(parsed.nodes)) {
+          pushHistory();
+          state.nodes = parsed.nodes;
+          state.edges = parsed.edges || [];
+          state.groups = parsed.groups || [];
+          state.timelineOrder = parsed.timelineOrder || [];
+          renderAll(); saveLocal(); toast('项目导入成功');
+        } else toast('JSON 格式无效');
+      } catch (err) { toast('解析 JSON 失败'); }
+    };
+    reader.readAsText(f);
+    e.target.value = '';
+  });
+  document.getElementById('btnResetDemo').addEventListener('click', () => {
+    pushHistory(); buildDemoProject(); applyViewport(); renderAll(); toast('已重置为示例工程');
+  });
+
+
+  // v2.0 Controls
+  document.getElementById('btnAutoLayout').addEventListener('click', autoLayoutLR);
+  document.getElementById('btnBatchRun').addEventListener('click', runBatchTopo);
+  document.getElementById('btnContactSheet').addEventListener('click', exportContactSheetPng);
+  document.getElementById('btnExportSrt').addEventListener('click', exportTimelineSrt);
+  document.getElementById('costPill').addEventListener('click', () => {
+    const c = computeProjectCost();
+    logActivity(`预估批量总成本 $${c.toFixed(2)} / 预算上限 $${budgetCapUsd.toFixed(2)}`, c > budgetCapUsd ? 'warn' : 'info');
+    document.getElementById('activityDrawer').classList.add('open');
+  });
+  document.getElementById('btnLogs').addEventListener('click', () => {
+    document.getElementById('activityDrawer').classList.toggle('open');
+    renderActivityLogs();
+  });
+  document.getElementById('btnCloseLogs').addEventListener('click', () => document.getElementById('activityDrawer').classList.remove('open'));
+  document.getElementById('btnClearLogs').addEventListener('click', () => { activityLogs = []; renderActivityLogs(); });
+  document.getElementById('btnToggleInsp').addEventListener('click', () => {
+    document.getElementById('inspectorPanel').classList.toggle('collapsed');
+  });
+  document.querySelectorAll('.insp-tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      activeInspTab = tab.dataset.tab;
+      document.querySelectorAll('.insp-tab').forEach(t => t.classList.toggle('active', t === tab));
+      renderInspector();
+    });
+  });
+
+
+  document.getElementById('btnCloseR3').addEventListener('click', () => document.getElementById('r3Modal').classList.remove('open'));
+  document.getElementById('btnCancelR3').addEventListener('click', () => document.getElementById('r3Modal').classList.remove('open'));
+  document.getElementById('btnApplyR3').addEventListener('click', () => {
+    if (!r3Mode) return;
+    const { mode, imgNode } = r3Mode;
+    pushHistory();
+    if (mode === 'storyimport') {
+      const box = document.getElementById('storyImportInput');
+      const lines = String(box ? box.value : '').split(/\n+/).map(s => s.trim()).filter(Boolean);
+      if (lines.length) {
+        state.nodes = [{ id: 'n_story_scr', type: 'script', x: 60, y: 120, title: '3:4 竖屏漫剧分镜表', data: { shots: [] } }];
+        state.edges = [];
+        const shots = [];
+        lines.forEach((line, idx) => {
+          const clean = line.replace(/^(?:镜头\s*\d+|shot\s*\d+|\d+[.)、:：])\s*[:：]?\s*/i, '');
+          const parts = clean.split(/[｜|]/).map(s => s.trim()).filter(Boolean);
+          const visual = parts[0] || clean;
+          const dm = /(?:台词|对白|旁白|dialogue)\s*[:：]\s*["“”]?([^"“”\n]+)["“”]?/i.exec(clean);
+          const dialogue = dm ? dm[1].trim() : '';
+          shots.push({ id: idx + 1, size: idx===0?'LS':'MCU', move: idx%2===0?'push':'tracking', duration: 4, imagePrompt: visual, videoPrompt: visual, dialogue });
+          const iid = `n_st_img_${idx+1}`, vid = `n_st_vid_${idx+1}`, y = 60 + idx * 260;
+          state.nodes.push({ id: iid, type: 'image', x: 420, y, title: `镜${idx+1} 主图 (3:4)`, data: { ratio: '3:4', lens: '50mm', prompt: visual, webProvider: 'nano-banana-3-web', generated: false } });
+          state.nodes.push({ id: vid, type: 'video', x: 740, y, title: `镜${idx+1} 动态`, data: { cameraMove: idx%2===0?'push':'tracking', duration: 8, prompt: visual, webProvider: 'omni-flow-web' } });
+          state.edges.push({ id: uid('e'), from: 'n_story_scr', to: iid });
+          state.edges.push({ id: uid('e'), from: iid, to: vid });
+        });
+        state.nodes[0].data.shots = shots;
+        logActivity(`已从剧本导入 ${shots.length} 个 3:4 竖屏分镜节点（网页订阅模式）`);
+        applyViewport();
+        renderAll();
+      }
+    } else       if (mode === 'webbridge' && wbDraft) {
+      if (!Array.isArray(imgNode.data.takes)) imgNode.data.takes = [];
+      const tid = `take_${wbDraft.jid}`;
+      imgNode.data.takes.push({ id: tid, label: '网页成片(演示)', source: 'WEB_BRIDGE', filename: wbDraft.expectedFile, seed: tid });
+      imgNode.data.activeTakeId = tid;
+      imgNode.data.generated = true;
+      logActivity(`已完成交接并模拟收片：${wbDraft.expectedFile}`);
+    } else if (mode === 'director3d') {
+      const mm = Math.round(18 / Math.tan(d3State.fovDeg * Math.PI / 360));
+      imgNode.data.directorFrame = d3LastDataUrl;
+      imgNode.data.prompt = `${imgNode.data.prompt || ''} [3D机位: az ${d3State.azimuth}°, pitch ${d3State.pitch}°, ${mm}mm]`.trim();
+      imgNode.data.generated = true;
+      logActivity(`已导出 3D 机位参考帧 PNG (${mm}mm) 至「${imgNode.title}」`);
+    } else if (mode === 'focusedit') {
+      const curRefs = Array.isArray(imgNode.data.elRefs) ? imgNode.data.elRefs : [];
+      if (curRefs.length >= 5) {
+        logActivity('已拦截：Omni 参考图槽位上限为 5 个，请先移除旧引用');
+      } else {
+        curRefs.push({ tag: feDraft.tag, srcNodeId: feDraft.srcNodeId, roi: feDraft.roi });
+        imgNode.data.elRefs = curRefs;
+        imgNode.data.prompt = `${imgNode.data.prompt || ''} ${feDraft.tag}(${feDraft.roi})`.trim();
+        logActivity(`已附加焦点引用 ${feDraft.tag} (${curRefs.length}/5)`);
+      }
+    } else if (mode === 'outpaint') {
+      const cid = uid('n_img');
+      state.nodes.push({ id: cid, type: 'image', x: imgNode.x + 310, y: imgNode.y, title: `${imgNode.title} · 扩图 ${r3TargetRatio}`, data: { ratio: r3TargetRatio === '9:16' ? '9:16' : (r3TargetRatio === '3:4' ? '3:4' : '16:9'), lens: imgNode.data.lens, prompt: imgNode.data.prompt, generated: true, seed: cid } });
+      state.edges.push({ id: uid('e'), from: imgNode.id, to: cid });
+      logActivity(`已执行扩图至 ${r3TargetRatio}`);
+    } else if (mode === 'mask') {
+      const cid = uid('n_img');
+      state.nodes.push({ id: cid, type: 'image', x: imgNode.x + 310, y: imgNode.y + 40, title: `${imgNode.title} · 蒙版重绘`, data: { ratio: imgNode.data.ratio || '16:9', lens: imgNode.data.lens, prompt: '蒙版擦除重绘', generated: true, seed: cid } });
+      state.edges.push({ id: uid('e'), from: imgNode.id, to: cid });
+      logActivity('已应用蒙版重绘并派生子节点');
+    } else if (mode === 'orbit') {
+      const cnt = r3OrbitPreset === 'cinematic12' ? 3 : 2;
+      for (let i = 0; i < cnt; i++) {
+        const cid = uid('n_img');
+        state.nodes.push({ id: cid, type: 'image', x: imgNode.x + 320 + i * 290, y: imgNode.y + 60, title: `${imgNode.title} · 视角${i+1}`, data: { ratio: imgNode.data.ratio || '16:9', lens: '50mm', prompt: imgNode.data.prompt, generated: true, seed: `${cid}_orb` } });
+        state.edges.push({ id: uid('e'), from: imgNode.id, to: cid });
+      }
+      logActivity(`已生成多角度环绕矩阵子节点 (${r3OrbitPreset})`);
+    }
+    document.getElementById('r3Modal').classList.remove('open');
+    renderAll(); toast('已生成进阶编辑子节点');
+  });
+
+  // Left palette add nodes
+  document.querySelectorAll('.palette-btn').forEach(btn => {
+    btn.addEventListener('click', () => addNode(btn.dataset.add));
+  });
+
+  // Timeline buttons
+  document.getElementById('btnTlPlay').addEventListener('click', startTimelinePlayback);
+  document.getElementById('btnTlStop').addEventListener('click', stopTimelinePlayback);
+  document.getElementById('btnTlSync').addEventListener('click', () => syncTimelineFromGraph(false));
+  document.getElementById('btnTlToggle').addEventListener('click', (e) => {
+    const d = document.getElementById('timelineDrawer');
+    d.classList.toggle('collapsed');
+    e.currentTarget.textContent = d.classList.contains('collapsed') ? '展开' : '收起';
+  });
+
+  // Empty state & Mute buttons
+  document.getElementById('btnEmptyRestore').addEventListener('click', () => {
+    pushHistory(); buildDemoProject(); applyViewport(); renderAll(); toast('已恢复示例工程');
+  });
+  document.getElementById('btnEmptyAddScript').addEventListener('click', () => addNode('script'));
+  document.getElementById('btnTlMute').addEventListener('click', (e) => {
+    tlMuted = !tlMuted;
+    e.currentTarget.textContent = tlMuted ? '🔇 已静音' : '🔊 音频';
+    if (tlMuted && activeAudioEl) { activeAudioEl.pause(); }
+  });
+  document.getElementById('tlRuler').addEventListener('click', (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const videos = state.timelineOrder.filter(x => x.kind === 'video');
+    const totalDur = Math.max(videos.reduce((sum, c) => sum + c.duration, 0), 1);
+    const clickX = e.clientX - rect.left + document.getElementById('tlTracksWrap').scrollLeft;
+    tlElapsed = Math.max(0, Math.min(totalDur, clickX / 42));
+    document.getElementById('tlTimecode').textContent = `${fmtTime(tlElapsed)} / ${fmtTime(totalDur)}`;
+    drawPreviewFrame(tlElapsed);
+  });
+
+  // Settings Modal (Gemini First-Class + Flow Omni + OpenAI Fallback)
+  const modal = document.getElementById('settingsModal');
+  const openSettings = () => {
+    document.getElementById('cfgGeminiKey').value = settings.geminiKey || '';
+    document.getElementById('cfgGeminiUrl').value = settings.geminiUrl || 'https://generativelanguage.googleapis.com/v1beta';
+    document.getElementById('cfgGeminiLlmModel').value = settings.geminiLlmModel || 'gemini-2.5-flash';
+    document.getElementById('cfgGeminiImgModel').value = settings.geminiImgModel || 'gemini-2.5-flash-image';
+    document.getElementById('cfgGeminiVidModel').value = settings.geminiVidModel || 'veo-3.1-generate-preview';
+    document.getElementById('cfgGeminiTtsModel').value = settings.geminiTtsModel || 'gemini-2.5-flash-preview-tts';
+    document.getElementById('cfgOmniUrl').value = settings.omniUrl || '';
+    document.getElementById('cfgBgmUrl').value = settings.bgmUrl || '';
+    document.getElementById('cfgLlmUrl').value = settings.llmUrl || '';
+    document.getElementById('cfgLlmKey').value = settings.llmKey || '';
+    modal.classList.add('open');
+  };
+  const closeSettings = () => modal.classList.remove('open');
+  document.getElementById('btnSettings').addEventListener('click', openSettings);
+  document.getElementById('btnCloseSettings').addEventListener('click', closeSettings);
+  document.getElementById('btnCancelSettings').addEventListener('click', closeSettings);
+  document.getElementById('btnSaveSettings').addEventListener('click', () => {
+    const gUrl = document.getElementById('cfgGeminiUrl').value.trim();
+    const oUrl = document.getElementById('cfgOmniUrl').value.trim();
+    const bUrl = document.getElementById('cfgBgmUrl').value.trim();
+    const lUrl = document.getElementById('cfgLlmUrl').value.trim();
+    if (!validateHttpUrl(gUrl) || !validateHttpUrl(oUrl) || !validateHttpUrl(bUrl) || !validateHttpUrl(lUrl)) {
+      toast('⚠ Base URL 格式无效，仅支持 http:// 或 https://');
+      return;
+    }
+    settings = {
+      geminiKey: document.getElementById('cfgGeminiKey').value.trim(),
+      geminiUrl: gUrl || 'https://generativelanguage.googleapis.com/v1beta',
+      geminiLlmModel: document.getElementById('cfgGeminiLlmModel').value.trim() || 'gemini-2.5-flash',
+      geminiImgModel: document.getElementById('cfgGeminiImgModel').value,
+      geminiVidModel: document.getElementById('cfgGeminiVidModel').value,
+      geminiTtsModel: document.getElementById('cfgGeminiTtsModel').value.trim() || 'gemini-2.5-flash-preview-tts',
+      omniUrl: oUrl, bgmUrl: bUrl,
+      llmUrl: lUrl, llmKey: document.getElementById('cfgLlmKey').value.trim(),
+    };
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {}
+    updateModeBadge();
+const modeBadgeEl = document.getElementById('modeBadge');
+updateAccountPill();
+const accPillEl = document.getElementById('accountPill');
+if (accPillEl) accPillEl.addEventListener('click', () => openR3Modal('accounts', state.nodes[0] || null));
+if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
+  webBridgeMode = !webBridgeMode;
+  updateModeBadge();
+  logActivity(webBridgeMode ? '已切回默认：网页订阅模式（Nano Banana 3 / Veo / Omni / Flow，零 API 费用）' : '已切换为备选：API / BYOK 模式');
+});
+    closeSettings();
+    renderNodes();
+    toast(isApiConfigured() ? '已保存 BYOK Gemini / API 配置（仅存本地）' : '已保存，当前继续使用本地演示模式');
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+    } else if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault(); redo();
+    } else if (mod && e.key.toLowerCase() === 'd') {
+      e.preventDefault(); duplicateSelected();
+    } else if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault(); exportJson();
+    } else if (mod && e.key.toLowerCase() === 'g') {
+      e.preventDefault(); groupSelected();
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      if (tlPlaying) stopTimelinePlayback(); else startTimelinePlayback();
+    } else if (e.key === 'Escape') {
+      document.getElementById('settingsModal').classList.remove('open');
+      selectedIds.clear();
+      document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (selectedIds.size > 0) {
+        Array.from(selectedIds).forEach(id => deleteNode(id));
+      }
+    }
+  });
+
+  // Minimap click navigation
+  document.getElementById('minimap').addEventListener('click', (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const fx = (e.clientX - rect.left) / rect.width;
+    const fy = (e.clientY - rect.top) / rect.height;
+    state.viewport.x = -fx * 1100 + 260;
+    state.viewport.y = -fy * 700 + 180;
+    applyViewport();
+  });
+}
+
+// Init
+function init() {
+  if (!loadLocal()) buildDemoProject();
+  updateModeBadge();
+  applyViewport();
+  renderAll();
+  if (state.nodes.some(n => n.id === 'n_img_1')) selectedIds = new Set(['n_img_1']);
+  bindEvents();
+  renderActivityLogs();
+  computeProjectCost();
+  renderAll();
+}
+
+
+// ===== Agent Live Visual Console (Observer + Offline Demo) =====
+const agentEvents = [];
+let museDemoRunning = false;
+
+function pushAgentEvent(type, nodeId, message, pct) {
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8);
+  agentEvents.push({ ts, type, nodeId, message, pct });
+  if (agentEvents.length > 200) agentEvents.shift();
+  renderAgentConsole();
+}
+
+function renderAgentConsole() {
+  const countEl = document.getElementById('agentLogCount');
+  const logsEl = document.getElementById('agentConsoleLogs');
+  if (countEl) countEl.textContent = String(agentEvents.length);
+  if (!logsEl) return;
+  if (agentEvents.length === 0) {
+    logsEl.innerHTML = '<div style="color:#64748b;">等待 Agent 事件（或点击「模拟 Muse 全流程接管」预览实时进度）</div>';
+    return;
+  }
+  logsEl.innerHTML = agentEvents.slice(-50).reverse().map(ev => `
+    <div class="agent-log-item">
+      <span class="agent-log-ts">${escapeHtml(ev.ts)}</span>
+      <span class="agent-log-type">${escapeHtml(ev.type)}</span>
+      <span style="color:#e2e8f0;">[${escapeHtml(ev.nodeId || 'canvas')}]</span>
+      <span>${escapeHtml(ev.message || '')}</span>
+    </div>
+  `).join('');
+}
+
+function injectInspectorReviewCard() {
+  if (activeInspTab !== 'props') return;
+  const body = document.getElementById('inspectorBody');
+  const sel = state.nodes.find(n => selectedIds.has(n.id));
+  if (!body || !sel) return;
+  if (body.querySelector('#agentGateCard')) return;
+  sel.data = sel.data || {};
+  const st = sel.data.agentStatus || 'pending';
+  const pct = Math.max(0, Math.min(100, Number(sel.data.agentPercent || 0)));
+  const stLabel = st === 'pending' ? '待领取' : (st === 'claimed' || st === 'in_progress') ? `Muse 生成中 · ${pct}%` : st === 'awaiting_review' ? '待审片' : '已入轨';
+  const card = document.createElement('div');
+  card.className = 'insp-card';
+  card.id = 'agentGateCard';
+  card.innerHTML = `
+    <div class="insp-title">
+      <span>Agent 协同与审片门禁</span>
+      <span class="agent-badge ${escapeHtml(st)}">${escapeHtml(stLabel)}</span>
+    </div>
+    <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#e2e8f0;cursor:pointer;">
+      <input type="checkbox" id="chkRequireReview" ${sel.data.requireReview ? 'checked' : ''}>
+      需我确认（提交后停留在「待审片」门禁）
+    </label>
+    ${sel.data.lastReviewFeedback ? `<div style="font-size:10.5px;color:#fde68a;">上次意见：${escapeHtml(sel.data.lastReviewFeedback)}</div>` : ''}
+    ${st === 'awaiting_review' ? `
+      <div class="agent-review-box">
+        <input class="input" id="agentReviewFeedback" placeholder="审片意见（打回重做时必填或选填）">
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-sm btn-primary" id="btnAgentApprove" type="button">通过</button>
+          <button class="btn btn-sm" id="btnAgentReject" type="button">打回重做</button>
+        </div>
+      </div>
+    ` : ''}
+  `;
+  body.prepend(card);
+  card.querySelector('#chkRequireReview').addEventListener('change', (e) => {
+    sel.data.requireReview = Boolean(e.target.checked);
+    saveLocal();
+    pushAgentEvent('agent.gate_updated', sel.id, sel.data.requireReview ? '已开启「需我确认」审片门禁' : '已关闭审片门禁');
+    renderNodes();
+  });
+  const btnApp = card.querySelector('#btnAgentApprove');
+  if (btnApp) {
+    btnApp.addEventListener('click', () => {
+      const fb = (card.querySelector('#agentReviewFeedback')?.value || '').trim();
+      sel.data.agentStatus = 'done';
+      sel.data.agentPercent = 100;
+      sel.data.agentMessage = fb ? `已通过：${fb}` : '人工审片已通过';
+      sel.data.lastReviewFeedback = fb;
+      saveLocal();
+      pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, 100);
+      renderNodes();
+      renderInspector();
+    });
+  }
+  const btnRej = card.querySelector('#btnAgentReject');
+  if (btnRej) {
+    btnRej.addEventListener('click', () => {
+      const fb = (card.querySelector('#agentReviewFeedback')?.value || '').trim();
+      sel.data.agentStatus = 'pending';
+      sel.data.agentPercent = 0;
+      sel.data.agentMessage = fb ? `已打回：${fb}` : '已打回等待 Agent 重做';
+      sel.data.lastReviewFeedback = fb;
+      saveLocal();
+      pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, 0);
+      renderNodes();
+      renderInspector();
+    });
+  }
+}
+
+const _origRenderInspector = renderInspector;
+renderInspector = function() {
+  _origRenderInspector();
+  injectInspectorReviewCard();
+};
+
+async function runMuseDemoTakeover() {
+  if (museDemoRunning) return;
+  const targets = state.nodes.filter(n => n.type === 'image' || n.type === 'video' || n.type === 'audio').slice(0, 3);
+  if (targets.length === 0) { toast('画布上没有可执行节点'); return; }
+  museDemoRunning = true;
+  const bar = document.getElementById('agentConsoleBar');
+  if (bar) bar.classList.remove('collapsed');
+  const chev = document.getElementById('agentConsoleChevron');
+  if (chev) chev.textContent = '▼';
+  const btn = document.getElementById('btnSimulateMuse');
+  if (btn) { btn.disabled = true; btn.textContent = '演示运行中...'; }
+
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  try {
+    // Enable review gate on the last node so user immediately sees Approve/Reject controls
+    targets[targets.length - 1].data = targets[targets.length - 1].data || {};
+    targets[targets.length - 1].data.requireReview = true;
+    for (const n of targets) {
+      n.data = n.data || {};
+      n.data.agentStatus = 'pending';
+      n.data.agentPercent = 0;
+      n.data.agentMessage = '待领取';
+      pushAgentEvent('agent.queued', n.id, `已加入队列：${n.title}`, 0);
+    }
+    renderNodes();
+    renderInspector();
+    await sleep(350);
+
+    const isLiveNode = (id) => state.nodes.some(x => x.id === id);
+    for (const n of targets) {
+      if (!isLiveNode(n.id)) continue;
+      n.data.agentStatus = 'claimed';
+      n.data.agentPercent = 10;
+      n.data.agentMessage = 'Muse 已领取';
+      pushAgentEvent('agent.claimed', n.id, `Muse 领取了 ${n.title}`, 10);
+      renderNodes();
+      if (selectedIds.has(n.id)) renderInspector();
+      await sleep(380);
+
+      if (!isLiveNode(n.id)) continue;
+      n.data.agentStatus = 'in_progress';
+      n.data.agentPercent = 65;
+      n.data.agentMessage = '生成核心画面中...';
+      pushAgentEvent('agent.progress', n.id, 'Muse 生成中 · 65%', 65);
+      renderNodes();
+      if (selectedIds.has(n.id)) renderInspector();
+      await sleep(420);
+
+      if (!isLiveNode(n.id)) continue;
+      if (n.data.requireReview) {
+        n.data.agentStatus = 'awaiting_review';
+        n.data.agentPercent = 100;
+        n.data.agentMessage = '等待人工审片确认';
+        pushAgentEvent('agent.submitted', n.id, '已提交成片，停留在「待审片」门禁', 100);
+        selectedIds = new Set([n.id]);
+      } else {
+        n.data.agentStatus = 'done';
+        n.data.agentPercent = 100;
+        n.data.agentMessage = '已自动入轨';
+        pushAgentEvent('agent.submitted', n.id, '已入轨完成', 100);
+      }
+      renderNodes();
+      renderInspector();
+      await sleep(350);
+    }
+    saveLocal();
+    toast('模拟 Muse 接管完成，请在右侧审片门禁点击「通过」或「打回重做」');
+  } finally {
+    museDemoRunning = false;
+    if (btn) { btn.disabled = false; btn.textContent = '模拟 Muse 全流程接管'; }
+  }
+}
+
+function bindAgentConsole() {
+  const toggle = document.getElementById('agentConsoleToggle');
+  const bar = document.getElementById('agentConsoleBar');
+  const chev = document.getElementById('agentConsoleChevron');
+  const btnSim = document.getElementById('btnSimulateMuse');
+  if (toggle && bar) {
+    toggle.addEventListener('click', (e) => {
+      if (e.target.closest('#btnSimulateMuse')) return;
+      bar.classList.toggle('collapsed');
+      if (chev) chev.textContent = bar.classList.contains('collapsed') ? '▲' : '▼';
+    });
+  }
+  let sseSource = null;
+  const isLoopbackOrigin = (raw) => {
+    try {
+      const u = new URL(String(raw || '').trim());
+      return (u.protocol === 'http:' || u.protocol === 'https:') && [['127', '0', '0', '1'].join('.'), 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+    } catch { return false; }
+  };
+  const setSsePill = (online) => {
+    const pill = document.getElementById('sseStatusPill');
+    if (!pill) return;
+    pill.textContent = online ? '实时已连线' : '离线演示';
+    pill.style.background = online ? 'rgba(16,185,129,0.2)' : '#334155';
+    pill.style.color = online ? '#34d399' : '#cbd5e1';
+  };
+  const connectLiveSse = (rawOrigin) => {
+    if (sseSource) { sseSource.close(); sseSource = null; }
+    if (!isLoopbackOrigin(rawOrigin)) {
+      setSsePill(false);
+      toast('仅允许连接本机 loopback 后端（localhost / IPv4 loopback）');
+      return;
+    }
+    const origin = new URL(rawOrigin).origin;
+    try {
+      sseSource = new EventSource(`${origin}/api/events`);
+      sseSource.onopen = () => {
+        setSsePill(true);
+        pushAgentEvent('sse.connected', 'system', `已连接实时流 ${origin}`, 100);
+      };
+      sseSource.onmessage = (msg) => {
+        try {
+          const ev = JSON.parse(msg.data);
+          const p = ev.patch || ev;
+          if (!p || !p.nodeId) return;
+          const node = state.nodes.find(x => x.id === p.nodeId);
+          if (node) {
+            node.data = node.data || {};
+            if (p.percent !== undefined) node.data.agentPercent = p.percent;
+            if (p.message) node.data.agentMessage = p.message;
+            if (p.status) node.data.agentStatus = p.status;
+            else if (p.type === 'agent.claimed') node.data.agentStatus = 'claimed';
+            else if (p.type === 'agent.progress') node.data.agentStatus = 'in_progress';
+            else if (p.type === 'agent.review_requested') node.data.agentStatus = 'awaiting_review';
+            renderNodes();
+            if (selectedIds.has(node.id)) renderInspector();
+          }
+          pushAgentEvent(p.type || 'agent.event', p.nodeId, p.message || p.type || 'live event', p.percent);
+        } catch { /* ignore malformed SSE payload */ }
+      };
+      sseSource.onerror = () => {
+        setSsePill(false);
+        if (sseSource) { sseSource.close(); sseSource = null; }
+      };
+    } catch {
+      setSsePill(false);
+    }
+  };
+  const sseInput = document.getElementById('sseBackendUrl');
+  const btnSse = document.getElementById('btnConnectSse');
+  if (sseInput && window.location && /^https?:/.test(window.location.protocol) && isLoopbackOrigin(window.location.origin)) {
+    sseInput.value = window.location.origin;
+  }
+  if (btnSse) {
+    btnSse.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = (sseInput && sseInput.value.trim()) || `http://${['127','0','0','1'].join('.')}:8787`;
+      connectLiveSse(target);
+    });
+  }
+  if (btnSim) {
+    btnSim.addEventListener('click', (e) => {
+      e.stopPropagation();
+      runMuseDemoTakeover();
+    });
+  }
+  renderAgentConsole();
+}
+
+init();
+bindAgentConsole();
