@@ -1,0 +1,645 @@
+/* ReelNode MVP - mvp-nodes.js */
+'use strict';
+function buildVideoBody(body, node) {
+  const move = node.data.move || 'push';
+  const modelId = node.data.model || settings.geminiVidModel || 'veo-3.1-generate-preview';
+  const isOmni = modelId.includes('omni');
+  const maxDur = isOmni ? 10 : 8;
+  const dur = Math.min(maxDur, Number(node.data.duration) || (isOmni ? 8 : 3));
+  const nativeAudio = node.data.nativeAudio !== false;
+  const moveObj = CAMERA_MOVES.find(m => m.id === move) || CAMERA_MOVES[0];
+  const cachedVid = mediaCache[node.id] && mediaCache[node.id].videoUrl;
+  const demoFrame = generateDemoFrame(node.data.seed || node.id, node.title, '16:9', `运镜：${moveObj.label}`);
+
+  // Collect connected image nodes (capped at 5 for Omni)
+  const connectedImgs = state.edges
+    .filter(e => e.to === node.id)
+    .map(e => state.nodes.find(n => n.id === e.from && n.type === 'image'))
+    .filter(Boolean)
+    .slice(0, MAX_OMNI_REFS);
+  const poll = activePolls[node.id];
+
+  body.innerHTML = `
+    <div class="media-box r-16-9" title="点击或拖拽导入本地 MP4 / WebM 视频">
+      ${cachedVid ? `<video src="${cachedVid}" controls muted loop playsinline></video>`
+                  : `<img src="${demoFrame}" alt="${escapeAttr(node.title)}"><span class="media-overlay-tag">${moveObj.label} · ${dur}s</span>`}
+      <input type="file" accept="video/mp4,video/webm" style="display:none">
+    </div>
+    <div class="row">
+      <select class="select" data-k="model" title="选择 Veo 或 Google Flow Omni 视频模型">
+        ${GEMINI_VIDEO_PRESETS.map(p => `<option value="${p.id}" ${modelId === p.id ? 'selected' : ''}>${p.label}${p.family === 'omni' ? ' (Flow)' : ''}</option>`).join('')}
+      </select>
+    </div>
+    <div>
+      <div class="field-label">运镜预设</div>
+      <div class="chips">${CAMERA_MOVES.map(m => `<span class="chip ${move === m.id ? 'active' : ''}" data-m="${m.id}">${m.label}</span>`).join('')}</div>
+    </div>
+    <div>
+      <div class="field-label"><span>时长（最高 ${maxDur}s）</span><span style="font-family:var(--font-mono);color:var(--accent-cyan)">${dur}s</span></div>
+      <input type="range" min="1" max="${maxDur}" step="1" value="${dur}" style="width:100%;accent-color:var(--accent-cyan);">
+    </div>
+    <div class="omni-box">
+      <div class="field-label" style="margin:0;">
+        <span>${isOmni ? 'Omni 多模态控制' : '参考帧与音频同步'}</span>
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--text-secondary);">
+          <input type="checkbox" data-k="nativeAudio" ${nativeAudio ? 'checked' : ''} style="accent-color:var(--accent-cyan);">原生音频
+        </label>
+      </div>
+      <div class="omni-refs">
+        ${Array.from({ length: MAX_OMNI_REFS }, (_, i) => {
+          const ref = connectedImgs[i];
+          return `<div class="ref-slot ${ref ? 'filled' : ''}" title="${ref ? escapeAttr(ref.title) : '连接图像节点作为参考角色'}">${ref ? 'R' + (i + 1) : '+'}</div>`;
+        }).join('')}
+        <span style="font-size:10px;color:var(--text-muted);margin-left:2px;">参考图 ${connectedImgs.length}/${MAX_OMNI_REFS}</span>
+      </div>
+      <input class="input" data-k="refinePrompt" value="${escapeAttr(node.data.refinePrompt || '')}" placeholder="多轮编辑微调提示词（可选）..." style="padding:4px 6px;font-size:10.5px;">
+    </div>
+    ${poll ? `<div class="poll-banner"><span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${poll.status} · ${String(poll.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button></div>` : ''}
+    <div class="row">
+      <button class="btn btn-sm" data-act="import">导入视频</button>
+      <button class="btn btn-sm btn-primary" data-act="gen" ${poll ? 'disabled' : ''}>${settings.geminiKey ? (isOmni ? 'Omni 生成' : 'Veo 生成') : '演示生成视频'}</button>
+    </div>
+  `;
+  const box = body.querySelector('.media-box');
+  const fileInp = box.querySelector('input[type=file]');
+  box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('dragover'); });
+  box.addEventListener('dragleave', () => box.classList.remove('dragover'));
+  box.addEventListener('drop', (e) => {
+    e.preventDefault(); box.classList.remove('dragover');
+    const f = e.dataTransfer.files[0];
+    if (f && f.type.startsWith('video/')) loadLocalVideo(node, f);
+  });
+  fileInp.addEventListener('change', () => {
+    if (fileInp.files[0]) loadLocalVideo(node, fileInp.files[0]);
+  });
+  body.querySelector('[data-act=import]').addEventListener('click', () => fileInp.click());
+  body.querySelector('[data-k=model]').addEventListener('change', (e) => {
+    node.data.model = e.target.value;
+    saveLocal(); renderNodes();
+    if (e.target.value.includes('omni')) toast('已切换至 Google Flow Omni 预设（可在 API 设置中配置自定义端点）');
+  });
+  body.querySelector('[data-k=nativeAudio]').addEventListener('change', (e) => {
+    node.data.nativeAudio = e.target.checked; saveLocal();
+  });
+  body.querySelector('[data-k=refinePrompt]').addEventListener('input', (e) => {
+    node.data.refinePrompt = e.target.value; saveLocal();
+  });
+  body.querySelectorAll('[data-m]').forEach(ch => {
+    ch.addEventListener('click', () => {
+      node.data.move = ch.dataset.m; saveLocal(); renderNodes();
+    });
+  });
+  const slider = body.querySelector('input[type=range]');
+  slider.addEventListener('input', () => {
+    node.data.duration = Number(slider.value);
+    body.querySelector('.field-label span:last-child').textContent = `${node.data.duration}s`;
+    const tlItem = state.timelineOrder.find(x => x.nodeId === node.id);
+    if (tlItem) { tlItem.duration = node.data.duration; renderTimeline(); }
+    saveLocal();
+  });
+  const cancelBtn = body.querySelector('[data-act=cancel-poll]');
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', () => {
+      if (activePolls[node.id]) { clearInterval(activePolls[node.id].timer); delete activePolls[node.id]; }
+      renderNodes(); toast('已取消视频生成任务');
+    });
+  }
+  body.querySelector('[data-act=gen]').addEventListener('click', () => {
+    if (activePolls[node.id]) return;
+    activePolls[node.id] = { status: isOmni ? 'Omni 排队中' : 'Veo 生成中', elapsed: 0, timer: null };
+    renderNodes();
+    activePolls[node.id].timer = setInterval(() => {
+      const p = activePolls[node.id];
+      if (!p) return;
+      p.elapsed += 1;
+      if (p.elapsed === 1) p.status = isOmni ? 'Omni 渲染中' : 'Veo 轮询中';
+      if (p.elapsed >= 3) {
+        clearInterval(p.timer);
+        delete activePolls[node.id];
+        node.data.seed = node.id + '_' + Date.now();
+        node.data.generated = true;
+        saveLocal(); renderNodes(); syncTimelineFromGraph(true);
+        toast(`已完成「${moveObj.label} · ${node.data.duration || dur}s」视频片段生成`);
+      } else {
+        renderNodes();
+      }
+    }, 1000);
+  });
+}
+
+function loadLocalVideo(node, file) {
+  if (mediaCache[node.id] && mediaCache[node.id].videoUrl) URL.revokeObjectURL(mediaCache[node.id].videoUrl);
+  const url = URL.createObjectURL(file);
+  mediaCache[node.id] = Object.assign(mediaCache[node.id] || {}, { videoUrl: url, fileName: file.name });
+  renderNodes();
+  toast(`已导入本地视频：${file.name}`);
+}
+
+function buildAudioBody(body, node) {
+  const mode = node.data.mode || 'BGM';
+  const bars = Array.from({ length: 24 }, (_, i) => {
+    const h = 8 + (Math.abs(Math.sin(i * 1.1 + node.id.length)) * 22);
+    return `<div class="wave-bar" style="height:${h.toFixed(0)}px;animation-delay:${(i * 0.04).toFixed(2)}s"></div>`;
+  }).join('');
+  const cachedAudio = mediaCache[node.id] && mediaCache[node.id].audioUrl;
+
+  body.innerHTML = `
+    <div class="row">
+      <button class="chip ${mode === 'TTS' ? 'active' : ''}" data-mode="TTS" style="text-align:center;">TTS 配音</button>
+      <button class="chip ${mode === 'BGM' ? 'active' : ''}" data-mode="BGM" style="text-align:center;">BGM / Lyria</button>
+    </div>
+    ${mode === 'TTS' ? `<select class="select" data-k="voice" title="Gemini TTS 预设音色">${TTS_VOICES.map(v => `<option value="${v}" ${(node.data.voice || 'Kore') === v ? 'selected' : ''}>音色：${v}</option>`).join('')}</select>` : ''}
+    <textarea class="textarea" rows="2" placeholder="${mode === 'TTS' ? '输入需要合成的台词文本...' : '描述音乐风格、情绪与节奏...'}">${escapeHtml(node.data.text || '')}</textarea>
+    <div class="audio-wave" id="wave_${node.id}">${bars}</div>
+    <div class="row">
+      <button class="btn btn-sm" data-act="import">${cachedAudio ? '更换音频' : '导入音频'}</button>
+      <button class="btn btn-sm btn-primary" data-act="play">▶ 试听预览</button>
+      <input type="file" accept="audio/*" style="display:none">
+    </div>
+  `;
+  body.querySelectorAll('[data-mode]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      node.data.mode = btn.dataset.mode; saveLocal(); renderNodes();
+    });
+  });
+  const voiceSel = body.querySelector('[data-k=voice]');
+  if (voiceSel) voiceSel.addEventListener('change', () => { node.data.voice = voiceSel.value; saveLocal(); });
+  const ta = body.querySelector('textarea');
+  ta.addEventListener('input', () => { node.data.text = ta.value; saveLocal(); });
+  const fileInp = body.querySelector('input[type=file]');
+  body.querySelector('[data-act=import]').addEventListener('click', () => fileInp.click());
+  fileInp.addEventListener('change', () => {
+    const f = fileInp.files[0];
+    if (!f) return;
+    if (mediaCache[node.id] && mediaCache[node.id].audioUrl) URL.revokeObjectURL(mediaCache[node.id].audioUrl);
+    const url = URL.createObjectURL(f);
+    mediaCache[node.id] = Object.assign(mediaCache[node.id] || {}, { audioUrl: url, fileName: f.name });
+    renderNodes();
+    toast(`已导入音频：${f.name}`);
+  });
+  body.querySelector('[data-act=play]').addEventListener('click', () => {
+    const wave = body.querySelector(`#wave_${node.id}`);
+    if (cachedAudio) {
+      if (activeAudioEl) { activeAudioEl.pause(); activeAudioEl = null; }
+      activeAudioEl = new Audio(cachedAudio);
+      wave.classList.add('playing');
+      activeAudioEl.onended = () => wave.classList.remove('playing');
+      activeAudioEl.play().catch(() => toast('音频播放被浏览器阻止'));
+    } else {
+      playDemoTone(mode);
+      wave.classList.add('playing');
+      setTimeout(() => wave.classList.remove('playing'), 1400);
+      toast(mode === 'TTS' ? '正在播放 TTS 提示音（演示模式）' : '正在播放 BGM 合成和弦（演示模式）');
+    }
+  });
+}
+
+function playDemoTone(mode) {
+  if (tlMuted) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const now = audioCtx.currentTime;
+    const freqs = mode === 'TTS' ? [440, 554, 659] : [220, 261.6, 329.6, 440];
+    freqs.forEach((f, idx) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = mode === 'TTS' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(f, now + idx * 0.14);
+      gain.gain.setValueAtTime(0.06, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.5);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(now + idx * 0.14); osc.stop(now + idx * 0.14 + 0.55);
+    });
+  } catch (e) {}
+}
+
+function buildComposeBody(body, node) {
+  const incoming = state.edges.filter(e => e.to === node.id).map(e => state.nodes.find(n => n.id === e.from)).filter(Boolean);
+  const vCount = incoming.filter(n => n.type === 'video').length;
+  const aCount = incoming.filter(n => n.type === 'audio').length;
+  const totalDur = state.timelineOrder.filter(x => x.kind === 'video').reduce((s, c) => s + Number(c.duration || 0), 0);
+
+  body.innerHTML = `
+    <div style="background:var(--bg-base);border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:5px;">
+      <div class="row" style="font-size:11px;color:var(--text-secondary);"><span>视频轨素材</span><strong style="text-align:right;color:var(--accent-cyan)">${vCount} 片段</strong></div>
+      <div class="row" style="font-size:11px;color:var(--text-secondary);"><span>音频轨素材</span><strong style="text-align:right;color:var(--accent-emerald)">${aCount} 轨</strong></div>
+      <div class="row" style="font-size:11px;color:var(--text-secondary);"><span>成片总时长</span><strong style="text-align:right;font-family:var(--font-mono)">${totalDur.toFixed(1)}s</strong></div>
+    </div>
+    <div class="field-label">输出规格</div>
+    <select class="select">
+      <option>1920×1080 · 24fps (横屏)</option>
+      <option>1080×1920 · 30fps (竖屏)</option>
+      <option>1080×1440 · 24fps (3:4)</option>
+    </select>
+    <div class="row">
+      <button class="btn btn-sm" data-act="sync">同步连线</button>
+      <button class="btn btn-sm btn-primary" data-act="play">▶ 预览合成</button>
+    </div>
+  `;
+  body.querySelector('[data-act=sync]').addEventListener('click', () => {
+    syncTimelineFromGraph(false);
+    renderNodes();
+  });
+  body.querySelector('[data-act=play]').addEventListener('click', () => {
+    document.getElementById('timelineDrawer').classList.remove('collapsed');
+    document.getElementById('btnTlToggle').textContent = '收起';
+    startTimelinePlayback();
+  });
+}
+
+function connectNodes(fromId, toId) {
+  if (fromId === toId) return;
+  if (state.edges.some(e => e.from === fromId && e.to === toId)) return;
+  if (wouldCreateCycle(fromId, toId)) {
+    logActivity('检测到循环依赖，已阻止创建闭环连线', 'warn');
+    toast('⚠ 检测到循环依赖，已阻止创建闭环连线');
+    return;
+  }
+  const fromN = state.nodes.find(n => n.id === fromId);
+  const toN = state.nodes.find(n => n.id === toId);
+  if (fromN && toN && fromN.type === 'image' && toN.type === 'video') {
+    const curRefs = state.edges.filter(e => e.to === toId && state.nodes.some(n => n.id === e.from && n.type === 'image')).length;
+    if (curRefs >= MAX_OMNI_REFS) {
+      logActivity(`「${toN.title}」Omni 参考图槽已满（${MAX_OMNI_REFS}/5），已拒绝接入`, 'err');
+      toast('⚠ Omni 参考图槽已满（最多 5 张），请先断开旧连线');
+      return;
+    }
+  }
+  pushHistory();
+  state.edges.push({ id: uid('e'), from: fromId, to: toId });
+  renderEdges();
+  syncTimelineFromGraph(true);
+  const toNode = state.nodes.find(n => n.id === toId);
+  if (toNode && toNode.type === 'compose') renderNodes();
+  document.getElementById('statsLabel').textContent = `${state.nodes.length} 节点 · ${state.edges.length} 连线`;
+  const es = document.getElementById('emptyState');
+  if (es) es.classList.toggle('visible', state.nodes.length === 0);
+  computeProjectCost();
+  renderInspector();
+  toast('已创建连线');
+}
+
+function deleteNode(id) {
+  pushHistory();
+  if (activePolls[id]) { clearInterval(activePolls[id].timer); delete activePolls[id]; }
+  revokeNodeMedia(id);
+  state.nodes = state.nodes.filter(n => n.id !== id);
+  state.edges = state.edges.filter(e => e.from !== id && e.to !== id);
+  state.groups.forEach(g => { g.nodeIds = g.nodeIds.filter(x => x !== id); });
+  state.groups = state.groups.filter(g => g.nodeIds.length > 0);
+  selectedIds.delete(id);
+  syncTimelineFromGraph(true);
+  renderAll();
+  toast('已删除节点');
+}
+
+function addNode(type) {
+  pushHistory();
+  const rect = document.getElementById('viewport').getBoundingClientRect();
+  const center = screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  const x = snapVal(center.x - NODE_META[type].width / 2 + (Math.random() - 0.5) * 40);
+  const y = snapVal(center.y - 90 + (Math.random() - 0.5) * 40);
+  const id = uid(`n_${type}`);
+  const baseData = {
+    script: { shots: [{ num: '01', size: 'MS', move: 'push', duration: 3, imgPrompt: '请输入镜头画面提示词', vidPrompt: '', sfx: '环境音' }] },
+    text: { prompt: '', style: STYLE_PRESETS[0] },
+    image: { ratio: '16:9', lens: '35mm · f/1.8', prompt: '', generated: false },
+    video: { move: 'push', duration: 3, generated: false, caption: '新建视频片段' },
+    audio: { mode: 'BGM', text: '', duration: 6 },
+    compose: { resolution: '1920×1080 · 24fps' },
+  }[type];
+  state.nodes.push({ id, type, x, y, title: `新建${NODE_META[type].label}`, data: baseData });
+  selectedIds = new Set([id]);
+  syncTimelineFromGraph(true);
+  renderAll();
+  toast(`已添加「${NODE_META[type].label}」节点`);
+}
+
+function snapVal(v) {
+  return state.snapToGrid ? Math.round(v / 24) * 24 : Math.round(v);
+}
+
+// Grouping (Ctrl/Cmd+G)
+function groupSelected() {
+  if (selectedIds.size < 2) { toast('请先按住 Shift 多选至少 2 个节点'); return; }
+  pushHistory();
+  state.groups.push({ id: uid('g'), label: `素材编组 ${state.groups.length + 1}`, nodeIds: Array.from(selectedIds) });
+  renderGroups();
+  toast(`已编组 ${selectedIds.size} 个节点`);
+}
+
+// Minimap
+function renderMinimap() {
+  const mc = document.getElementById('minimapCanvas');
+  const ctx = mc.getContext('2d');
+  ctx.clearRect(0, 0, mc.width, mc.height);
+  if (state.nodes.length === 0) return;
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  state.nodes.forEach(n => {
+    minX = Math.min(minX, n.x - 100);
+    minY = Math.min(minY, n.y - 100);
+    maxX = Math.max(maxX, n.x + NODE_META[n.type].width + 100);
+    maxY = Math.max(maxY, n.y + 240);
+  });
+  const spanX = Math.max(600, maxX - minX);
+  const spanY = Math.max(400, maxY - minY);
+  const scale = Math.min((mc.width - 16) / spanX, (mc.height - 16) / spanY);
+  const offX = (mc.width - spanX * scale) / 2;
+  const offY = (mc.height - spanY * scale) / 2;
+
+  // Edges
+  ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+  ctx.lineWidth = 1;
+  state.edges.forEach(e => {
+    const a = state.nodes.find(n => n.id === e.from);
+    const b = state.nodes.find(n => n.id === e.to);
+    if (!a || !b) return;
+    ctx.beginPath();
+    ctx.moveTo(offX + (a.x - minX + 120) * scale, offY + (a.y - minY + 60) * scale);
+    ctx.lineTo(offX + (b.x - minX) * scale, offY + (b.y - minY + 60) * scale);
+    ctx.stroke();
+  });
+
+  // Nodes
+  state.nodes.forEach(n => {
+    ctx.fillStyle = NODE_META[n.type].color;
+    ctx.fillRect(
+      offX + (n.x - minX) * scale,
+      offY + (n.y - minY) * scale,
+      Math.max(8, NODE_META[n.type].width * scale),
+      Math.max(6, 110 * scale)
+    );
+  });
+
+  // Viewport rect
+  const vp = document.getElementById('viewport').getBoundingClientRect();
+  const vx = (-state.viewport.x / state.viewport.zoom - minX) * scale + offX;
+  const vy = (-state.viewport.y / state.viewport.zoom - minY) * scale + offY;
+  const vw = (vp.width / state.viewport.zoom) * scale;
+  const vh = (vp.height / state.viewport.zoom) * scale;
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(vx, vy, vw, vh);
+}
+
+// Timeline rendering & drag reorder / resize
+function renderTimeline() {
+  const vLane = document.getElementById('tlVideoLane');
+  const aLane = document.getElementById('tlAudioLane');
+  const ruler = document.getElementById('tlRuler');
+  vLane.innerHTML = ''; aLane.innerHTML = ''; ruler.innerHTML = '';
+
+  const pxPerSec = 42;
+  const videos = state.timelineOrder.filter(x => x.kind === 'video');
+  const audios = state.timelineOrder.filter(x => x.kind === 'audio');
+  const totalDur = Math.max(videos.reduce((s, c) => s + c.duration, 0), audios.reduce((s, c) => s + c.duration, 0), 1);
+
+  document.getElementById('tlTimecode').textContent = `${fmtTime(tlElapsed)} / ${fmtTime(totalDur)}`;
+
+  // Ruler marks
+  const tickCount = Math.ceil(totalDur) + 2;
+  for (let i = 0; i < tickCount; i++) {
+    const tick = document.createElement('div');
+    tick.style.width = `${pxPerSec}px`;
+    tick.style.flexShrink = '0';
+    tick.style.paddingLeft = '2px';
+    tick.style.borderLeft = '1px solid rgba(255,255,255,0.12)';
+    tick.textContent = `${i}s`;
+    ruler.appendChild(tick);
+  }
+
+  videos.forEach((clip) => {
+    const node = state.nodes.find(n => n.id === clip.nodeId);
+    if (!node) return;
+    const el = document.createElement('div');
+    el.className = 'tl-clip video-clip';
+    el.draggable = true;
+    el.style.width = `${Math.max(54, clip.duration * pxPerSec)}px`;
+    el.dataset.nodeId = clip.nodeId;
+    const moveLabel = (CAMERA_MOVES.find(m => m.id === node.data.move) || CAMERA_MOVES[0]).label;
+    el.innerHTML = `<div class="tl-clip-title">${escapeHtml(node.title)}</div><div class="tl-clip-meta">${moveLabel} · ${clip.duration.toFixed(1)}s</div><div class="tl-clip-resize" title="拖拽调整时长"></div>`;
+
+    el.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', clip.nodeId));
+    el.addEventListener('dragover', (e) => e.preventDefault());
+    el.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const fromId = e.dataTransfer.getData('text/plain');
+      if (fromId && fromId !== clip.nodeId) reorderTimelineClip(fromId, clip.nodeId);
+    });
+
+    // Duration resize
+    el.querySelector('.tl-clip-resize').addEventListener('mousedown', (e) => {
+      e.stopPropagation(); e.preventDefault();
+      const startX = e.clientX;
+      const startDur = clip.duration;
+      const onMove = (ev) => {
+        const delta = (ev.clientX - startX) / pxPerSec;
+        clip.duration = Math.max(1, Math.min(15, Math.round((startDur + delta) * 2) / 2));
+        node.data.duration = clip.duration;
+        el.style.width = `${Math.max(54, clip.duration * pxPerSec)}px`;
+        el.querySelector('.tl-clip-meta').textContent = `${moveLabel} · ${clip.duration.toFixed(1)}s`;
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        saveLocal(); renderTimeline();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+    vLane.appendChild(el);
+  });
+
+  audios.forEach((clip) => {
+    const node = state.nodes.find(n => n.id === clip.nodeId);
+    if (!node) return;
+    const el = document.createElement('div');
+    el.className = 'tl-clip audio-clip';
+    el.style.width = `${Math.max(70, clip.duration * pxPerSec)}px`;
+    el.dataset.nodeId = clip.nodeId;
+    el.innerHTML = `<div class="tl-clip-title">${escapeHtml(node.title)}</div><div class="tl-clip-meta">${node.data.mode || 'BGM'} · ${clip.duration.toFixed(1)}s</div>`;
+    aLane.appendChild(el);
+  });
+
+  if (videos.length === 0) vLane.innerHTML = '<span style="font-size:11px;color:var(--text-muted);padding:0 8px;">暂无视频片段，请添加视频节点或点击「同步连线素材」</span>';
+  if (audios.length === 0) aLane.innerHTML = '<span style="font-size:11px;color:var(--text-muted);padding:0 8px;">暂无音频轨</span>';
+
+  drawPreviewFrame(tlElapsed);
+}
+
+function reorderTimelineClip(fromId, targetId) {
+  const idxFrom = state.timelineOrder.findIndex(c => c.nodeId === fromId);
+  const idxTo = state.timelineOrder.findIndex(c => c.nodeId === targetId);
+  if (idxFrom < 0 || idxTo < 0) return;
+  pushHistory();
+  const [item] = state.timelineOrder.splice(idxFrom, 1);
+  state.timelineOrder.splice(idxTo, 0, item);
+  renderTimeline();
+  toast('已调整片段顺序');
+}
+
+function fmtTime(s) {
+  const m = Math.floor(s / 60);
+  const sec = (s % 60).toFixed(1).padStart(4, '0');
+  return `${String(m).padStart(2, '0')}:${sec}`;
+}
+
+function startTimelinePlayback() {
+  if (tlRaf) cancelAnimationFrame(tlRaf);
+  tlPlaying = true;
+  tlLastTs = performance.now();
+  const tick = (now) => {
+    if (!tlPlaying) return;
+    const dt = (now - tlLastTs) / 1000;
+    tlLastTs = now;
+    const videos = state.timelineOrder.filter(x => x.kind === 'video');
+    const totalDur = Math.max(videos.reduce((s, c) => s + c.duration, 0), 1);
+    tlElapsed += dt;
+    if (tlElapsed >= totalDur) tlElapsed = 0;
+    document.getElementById('tlTimecode').textContent = `${fmtTime(tlElapsed)} / ${fmtTime(totalDur)}`;
+    drawPreviewFrame(tlElapsed);
+    tlRaf = requestAnimationFrame(tick);
+  };
+  tlRaf = requestAnimationFrame(tick);
+}
+
+function stopTimelinePlayback() {
+  tlPlaying = false;
+  if (tlRaf) { cancelAnimationFrame(tlRaf); tlRaf = null; }
+  tlElapsed = 0;
+  document.querySelectorAll('.tl-clip').forEach(el => el.classList.remove('active-play'));
+  drawPreviewFrame(0);
+}
+
+function drawPreviewFrame(timeSec) {
+  const c = document.getElementById('previewCanvas');
+  const ctx = c.getContext('2d');
+  const videos = state.timelineOrder.filter(x => x.kind === 'video');
+  ctx.fillStyle = '#05060a';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  if (videos.length === 0) {
+    document.getElementById('previewCaption').textContent = '暂无可预览片段';
+    return;
+  }
+
+  let acc = 0;
+  let active = videos[0];
+  let localT = 0;
+  for (const v of videos) {
+    if (timeSec >= acc && timeSec < acc + v.duration) {
+      active = v; localT = (timeSec - acc) / Math.max(0.1, v.duration);
+      break;
+    }
+    acc += v.duration;
+  }
+
+  document.querySelectorAll('.tl-clip.video-clip').forEach(el => {
+    el.classList.toggle('active-play', tlPlaying && el.dataset.nodeId === active.nodeId);
+  });
+
+  const node = state.nodes.find(n => n.id === active.nodeId);
+  if (!node) return;
+  const move = node.data.move || 'push';
+  const moveLabel = (CAMERA_MOVES.find(m => m.id === move) || CAMERA_MOVES[0]).label;
+
+  // Simulate camera motion on the preview monitor
+  ctx.save();
+  let scale = 1, tx = 0, ty = 0;
+  if (move === 'push') scale = 1 + localT * 0.14;
+  else if (move === 'pull') scale = 1.14 - localT * 0.14;
+  else if (move === 'pan') { scale = 1.12; tx = (localT - 0.5) * 32; }
+  else if (move === 'tilt') { scale = 1.12; ty = (localT - 0.5) * 20; }
+  else if (move === 'orbit') { scale = 1.1 + Math.sin(localT * Math.PI) * 0.06; tx = Math.sin(localT * Math.PI * 2) * 14; }
+  else if (move === 'tracking') { scale = 1.12; tx = -20 + localT * 40; ty = Math.sin(localT * 12) * 3; }
+
+  ctx.translate(c.width / 2 + tx, c.height / 2 + ty);
+  ctx.scale(scale, scale);
+
+  const imgData = generateDemoFrame(node.data.seed || node.id, node.title, '16:9', `运镜：${moveLabel}`);
+  const img = getImgCache(active.nodeId + '_' + (node.data.seed || ''), imgData);
+  if (img.complete) {
+    ctx.drawImage(img, -c.width / 2, -c.height / 2, c.width, c.height);
+  }
+  ctx.restore();
+  document.getElementById('previewCaption').textContent = `${node.title} · ${moveLabel} (${(localT * 100).toFixed(0)}%)`;
+}
+
+const _imgCache = {};
+function getImgCache(key, dataUrl) {
+  if (!_imgCache[key]) {
+    const i = new Image();
+    i.onload = () => { if (!tlPlaying) drawPreviewFrame(tlElapsed); };
+    i.src = dataUrl;
+    _imgCache[key] = i;
+  }
+  return _imgCache[key];
+}
+
+// Export / Import
+function exportJson() {
+  const payload = JSON.stringify({
+    version: '1.0.0', app: 'ReelNode MVP',
+    nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder
+  }, null, 2);
+  downloadFile('reelnode-project.json', payload, 'application/json');
+  toast('已导出项目文件 reelnode-project.json');
+}
+
+function exportCsv() {
+  const scripts = state.nodes.filter(n => n.type === 'script');
+  const rows = [['节点标题', '镜号', '景别', '运镜', '时长(秒)', '画面提示词', '视频动作/音效']];
+  scripts.forEach(sn => {
+    (sn.data.shots || []).forEach(s => {
+      const ml = (CAMERA_MOVES.find(m => m.id === s.move) || { label: s.move }).label;
+      rows.push([sn.title, s.num, s.size, ml, s.duration, s.imgPrompt || '', s.sfx || s.vidPrompt || '']);
+    });
+  });
+  const csv = '\uFEFF' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+  downloadFile('reelnode-storyboard.csv', csv, 'text/csv;charset=utf-8');
+  toast('已导出分镜表 reelnode-storyboard.csv');
+}
+
+function downloadFile(name, content, type) {
+  const blob = new Blob([content], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function copyText(str) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(str).then(() => toast('已复制提示词')).catch(() => fallbackCopy(str));
+  } else fallbackCopy(str);
+}
+function fallbackCopy(str) {
+  const ta = document.createElement('textarea');
+  ta.value = str; document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); toast('已复制提示词'); } catch (e) {}
+  ta.remove();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function escapeAttr(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function undo() {
+  if (historyStack.length === 0) { toast('没有可撤销的操作'); return; }
+  redoStack.push(JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder }));
+  const prev = JSON.parse(historyStack.pop());
+  Object.assign(state, prev);
+  saveLocal(); renderAll(); toast('已撤销');
+}
+function redo() {
+  if (redoStack.length === 0) { toast('没有可重做的操作'); return; }
+  historyStack.push(JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder }));
+  const next = JSON.parse(redoStack.pop());
+  Object.assign(state, next);
+  saveLocal(); renderAll(); toast('已重做');
+}
