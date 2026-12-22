@@ -75,7 +75,7 @@ test('Round 8 E2E: story import -> enqueue -> Muse lifecycle -> reject/rework ->
 
   // 1. Verify all 12 MCP tool schemas are non-empty
   const toolNames = Object.keys(MCP_TOOL_SCHEMAS);
-  assert.equal(toolNames.length, 32);
+  assert.equal(toolNames.length, 34);
   for (const name of toolNames) {
     assert.equal(MCP_TOOL_SCHEMAS[name].type, 'object');
     assert.ok(MCP_TOOL_SCHEMAS[name].properties, `Missing properties on ${name}`);
