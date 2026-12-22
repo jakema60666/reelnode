@@ -526,14 +526,14 @@ export function releaseInFlightShot(dataDir, projectId, shotId, opts = {}) {
   if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
 
   const existing = loaded.state.inFlight[sCheck.value];
-  if (!existing) {
+  if (!existing || existing.status === 'released' || existing.status === 'failed') {
     return {
       ok: true,
       status: 200,
       projectId: pCheck.value,
       shotId: sCheck.value,
       released: false,
-      reason: 'not_in_flight',
+      reason: existing ? `already_${existing.status}` : 'not_in_flight',
     };
   }
 
