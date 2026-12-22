@@ -226,7 +226,7 @@ test('buildEpisodeStitchArgs clamps stem volumes and generates stereo amix graph
   assert.ok(fc.includes('volume=2.000[dstem]'), `expected clamped dialogue volume in ${fc}`);
   assert.ok(fc.includes('volume=0.000[astem]'), `expected clamped ambience volume in ${fc}`);
   assert.ok(fc.includes('volume=0.250[bgm]'), `expected bgm volume in ${fc}`);
-  assert.ok(fc.includes('amix=inputs=3:duration=first:dropout_transition=2[aout]'));
+  assert.ok(fc.includes('amix=inputs=3:duration=longest:dropout_transition=2[aout]'));
   const acIdx = plan.args.indexOf('-ac');
   assert.ok(acIdx >= 0 && plan.args[acIdx + 1] === '2');
 });
@@ -318,4 +318,79 @@ test('renderEpisodeMp4 stitches 2 clips with dialogue + ambience + bgm stems int
   assert.equal(audioStream.channels, 2);
 
   fs.rmSync(tmpData, { recursive: true, force: true });
+});
+
+test('renderEpisodeMp4 preserves full video and audio duration with soft SRT and short dialogue stem', {
+  skip: !isFfmpegAvailable(),
+}, async () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r30-dur-'));
+  const projectDir = path.join(tmpData, 'projects', 'durproj');
+  const clipsDir = path.join(projectDir, 'clips');
+  const audioDir = path.join(projectDir, 'audio');
+  const subsDir = path.join(projectDir, 'subs');
+  fs.mkdirSync(clipsDir, { recursive: true });
+  fs.mkdirSync(audioDir, { recursive: true });
+  fs.mkdirSync(subsDir, { recursive: true });
+
+  makeTinyMp4(path.join(clipsDir, 'c1.mp4'), 'navy', 1.5, '160x120', false);
+  makeTinyMp4(path.join(clipsDir, 'c2.mp4'), 'darkred', 2.0, '160x120', true);
+  makeTinyWav(path.join(audioDir, 'dialogue_full.wav'), 660, 3.5, 1);
+  makeTinyWav(path.join(audioDir, 'dialogue_short.wav'), 660, 1.0, 1);
+  makeTinyWav(path.join(audioDir, 'ambience.wav'), 180, 4.0, 2);
+  makeTinyWav(path.join(audioDir, 'bgm.wav'), 260, 5.0, 2);
+  fs.writeFileSync(
+    path.join(subsDir, 'ep30.srt'),
+    '1\n00:00:00,200 --> 00:00:01,400\n你终于来了。\n\n2\n00:00:01,600 --> 00:00:03,200\n走吧。\n',
+    'utf-8'
+  );
+
+  // Case 1: full stems + soft SRT should NOT truncate below ~3.5s
+  const r1 = await renderEpisodeMp4(tmpData, 'durproj', {
+    clips: ['clips/c1.mp4', 'clips/c2.mp4'],
+    dialogueStemPath: 'audio/dialogue_full.wav',
+    ambienceStemPath: 'audio/ambience.wav',
+    bgmPath: 'audio/bgm.wav',
+    subtitlePath: 'subs/ep30.srt',
+    subtitleMode: 'soft',
+    aspectRatio: '9:16',
+    width: 180,
+    height: 320,
+    fps: 24,
+    outputName: 'case1_soft',
+  });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  const p1 = probeStreams(r1.outputPath);
+  const v1 = p1.streams.find((x) => x.codec_type === 'video');
+  const a1 = p1.streams.find((x) => x.codec_type === 'audio');
+  const s1 = p1.streams.find((x) => x.codec_type === 'subtitle');
+  assert.ok(v1 && Number(p1.format.duration) >= 3.3, `expected >=3.3s format duration, got ${p1.format.duration}`);
+  assert.ok(a1 && a1.codec_name === 'aac' && a1.channels === 2);
+  assert.ok(s1 && s1.codec_name === 'mov_text');
+
+  // Case 3: short 1.0s dialogue stem should NOT cut ambience/BGM dead at 1.0s
+  const r3 = await renderEpisodeMp4(tmpData, 'durproj', {
+    clips: ['clips/c1.mp4', 'clips/c2.mp4'],
+    dialogueStemPath: 'audio/dialogue_short.wav',
+    ambienceStemPath: 'audio/ambience.wav',
+    bgmPath: 'audio/bgm.wav',
+    aspectRatio: '9:16',
+    width: 180,
+    height: 320,
+    fps: 24,
+    outputName: 'case3_short',
+  });
+  assert.equal(r3.ok, true, JSON.stringify(r3));
+  const p3 = probeStreams(r3.outputPath);
+  const a3 = p3.streams.find((x) => x.codec_type === 'audio');
+  assert.ok(a3 && Number(p3.format.duration) >= 3.3 && Number(p3.format.duration) <= 3.7, `expected ~3.5s duration, got ${p3.format.duration}`);
+
+  fs.rmSync(tmpData, { recursive: true, force: true });
+});
+
+test('MCP schemas expose stem pass-through parameters for render_episode_mp4 and render_plan_preview', () => {
+  const mcpSrc = fs.readFileSync(new URL('../server/mcp.mjs', import.meta.url), 'utf-8');
+  for (const field of ['dialogueStemPath', 'dialogueVolume', 'ambienceStemPath', 'ambienceVolume']) {
+    const count = (mcpSrc.match(new RegExp(`\\b${field}\\b`, 'g')) || []).length;
+    assert.ok(count >= 2, `expected ${field} in both render_episode_mp4 and render_plan_preview schemas, got ${count}`);
+  }
 });
