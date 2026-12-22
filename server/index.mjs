@@ -104,6 +104,18 @@ import {
   renderEpisodeMp4,
   createEpisodeRenderMcpHandlers,
 } from './episodeRenderer.mjs';
+import {
+  getEpisodeSpec,
+  saveEpisodeSpec,
+  parseScriptToEpisodeSpec,
+  createEpisodeSpecMcpHandlers,
+} from './episodeSpec.mjs';
+import {
+  recommendH3Profile,
+  compileH3JobSpec,
+  checkH3EndpointHealth,
+  createH3McpHandlers,
+} from './minimaxH3Adapter.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
@@ -131,6 +143,8 @@ const mcpHandlers = {
   ...createOrchestratorMcpHandlers(config.dataDir),
   ...createTimelineMcpHandlers(config.dataDir),
   ...createEpisodeRenderMcpHandlers(config.dataDir),
+  ...createEpisodeSpecMcpHandlers(config.dataDir),
+  ...createH3McpHandlers(),
 };
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
@@ -660,6 +674,84 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+
+  // Round 22: Canonical episode-spec.json IR & field-level semantic STALE diff
+  if (url.pathname === '/api/episode-spec' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const out = getEpisodeSpec(config.dataDir, projectId);
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
+  if (url.pathname === '/api/episode-spec' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || body.spec?.projectId || 'default');
+      const inputSpec = body.spec || body;
+      const out = await withProjectLock(lockDir, projectId, () =>
+        saveEpisodeSpec(config.dataDir, projectId, inputSpec)
+      );
+      if (out.ok) {
+        eventBus.emit(projectId, { op: 'episode_spec_upsert', revision: out.revision, impact: out.diff?.impact }, String(req.headers['x-client-id'] || 'agent'));
+      }
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/episode-spec/parse-script' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawText = String(body.rawText || body.script || '');
+      if (!rawText.trim()) {
+        return sendJson(res, 400, { ok: false, error: 'rawText is required' });
+      }
+      const parsed = parseScriptToEpisodeSpec(rawText, {
+        projectId: body.projectId || 'default',
+        title: body.title || 'Parsed Episode',
+        aspectRatio: body.aspectRatio || '9:16',
+        entryKind: body.entryKind || 'script',
+      });
+      return sendJson(res, parsed.ok ? 200 : 400, parsed);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Round 23: MiniMax H3 Local & Cloud Compute Adapter
+  if (url.pathname === '/api/h3/profile' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = recommendH3Profile(body.hardware || body);
+      return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/h3/compile' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = compileH3JobSpec(body.job || body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/h3/health' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = await checkH3EndpointHealth(body.endpointUrl || '', {
+        target: body.target || 'local_comfyui',
+        timeoutMs: body.timeoutMs,
+        probePath: body.probePath,
+      });
+      return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
 
   // Director Orchestrator: Brief Gate, Duration ETA, Candidate Selector & DAG Validator (Round 16)
   if (url.pathname === '/api/orchestrator/state' && req.method === 'GET') {
