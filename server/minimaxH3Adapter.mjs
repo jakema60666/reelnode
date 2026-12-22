@@ -271,7 +271,9 @@ export function compileH3JobSpec(input = {}) {
 
   const refImages = Array.isArray(input.refImages) ? input.refImages : [];
   const refVideos = Array.isArray(input.refVideos) ? input.refVideos : [];
-  const refAudio = Array.isArray(input.refAudio) ? input.refAudio : [];
+  const refAudio = Array.isArray(input.refAudio)
+    ? input.refAudio
+    : (Array.isArray(input.audioRefs) ? input.audioRefs : []);
   const refTotal = refImages.length + refVideos.length + refAudio.length;
 
   if (mode === 'ref2va') {
@@ -349,8 +351,44 @@ export function compileH3JobSpec(input = {}) {
       : target === 'cloud_serverless' ? 'MINIMAX_H3_ENDPOINT'
         : 'COMFYUI_H3_ENDPOINT';
 
+  const warnings = [];
+  const dialogue = cleanStr(input.dialogue);
+  if (dialogue && durationSec > 0) {
+    const cjkMatches = dialogue.match(/[\u4e00-\u9fff]/g) || [];
+    const cjkChars = cjkMatches.length;
+    const charsPerSec = Math.round((cjkChars / durationSec) * 100) / 100;
+    if (charsPerSec > 4.0) {
+      const suggestedMinSec = Math.ceil((cjkChars / 4.0) * 10) / 10;
+      warnings.push({
+        code: 'DIALOGUE_TOO_FAST_SWALLOW_RISK',
+        charsPerSec,
+        cjkChars,
+        durationSec,
+        suggestedMinSec,
+        message: `Chinese dialogue pacing is ${charsPerSec} CJK chars/sec (> 4.0); risk of swallowed syllables. Lengthen durationSec to at least ${suggestedMinSec}s or split the shot.`,
+      });
+    }
+  }
+
+  const hasVoiceLock = mode === 'ref2va' && refAudio.length > 0;
+  const voiceLockSlot = hasVoiceLock ? '<Audio 1>' : null;
+  const audioGuidance = hasVoiceLock
+    ? 'Reference <Audio 1> to lock speaker voice timbre across shots.'
+    : null;
+
+  const upscaleRecommended = target.startsWith('local_') && megapixels <= H3_LIMITS.standardMp;
+  if (upscaleRecommended) {
+    warnings.push({
+      code: 'LOCAL_768P_UPSCALE_RECOMMENDED',
+      megapixels,
+      target,
+      message: `Local target "${target}" at ${megapixels} MP (768p-class native output) benefits from a post-upscale pass (e.g. RelayVSR 4K) for sharp final delivery.`,
+    });
+  }
+
   return {
     ok: true,
+    warnings,
     job: {
       provider: 'minimax-h3',
       mode,
@@ -369,6 +407,10 @@ export function compileH3JobSpec(input = {}) {
       hasApiKeyEnv: Boolean(
         process.env.MINIMAX_H3_API_KEY || process.env.RUNPOD_API_KEY
       ),
+      upscaleRecommended,
+      voiceLockSlot,
+      audioGuidance,
+      warnings,
       licenseNotice: checkH3RegionNotice(input.region || ''),
     },
   };

@@ -198,12 +198,34 @@ export function validateEpisodeSpec(spec) {
   }).filter(Boolean);
 
   if (errors.length > 0) {
-    return { ok: false, errors, spec: null };
+    return { ok: false, valid: false, errors, warnings: [], spec: null };
+  }
+
+  const warnings = [];
+  for (const sh of normalizedShots) {
+    if (!sh.dialogue || !(sh.durationSec > 0)) continue;
+    const cjkMatches = sh.dialogue.match(/[\u4e00-\u9fff]/g) || [];
+    const cjkChars = cjkMatches.length;
+    const charsPerSec = Math.round((cjkChars / sh.durationSec) * 100) / 100;
+    if (charsPerSec > 4.0) {
+      const suggestedMinSec = Math.ceil((cjkChars / 4.0) * 10) / 10;
+      warnings.push({
+        code: 'DIALOGUE_TOO_FAST_SWALLOW_RISK',
+        shotId: sh.shotId,
+        cjkChars,
+        durationSec: sh.durationSec,
+        charsPerSec,
+        suggestedMinSec,
+        message: `Shot "${sh.shotId}" dialogue pacing is ${charsPerSec} CJK chars/sec (> 4.0); consider lengthening durationSec to at least ${suggestedMinSec}s or splitting the shot.`,
+      });
+    }
   }
 
   return {
     ok: true,
+    valid: true,
     errors: [],
+    warnings,
     spec: {
       version: EPISODE_SPEC_VERSION,
       projectId,
