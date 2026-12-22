@@ -246,6 +246,21 @@ export function buildEpisodeStitchArgs(spec = {}) {
   const bgmVolume = clampVol(spec.bgmVolume, 0.35);
   const explicitDuration = Number(spec.durationSec ?? spec.explicitDurationSec ?? 0);
   const useExplicitDuration = Number.isFinite(explicitDuration) && explicitDuration > 0;
+  let computedClipDuration = 0;
+  let allClipsHaveDuration = clips.length > 0;
+  for (const clip of clips) {
+    const start = Number.isFinite(Number(clip.startSec)) && Number(clip.startSec) > 0 ? Number(clip.startSec) : 0;
+    const dur = Number.isFinite(Number(clip.durationSec)) && Number(clip.durationSec) > 0
+      ? Number(clip.durationSec)
+      : (Number.isFinite(Number(clip.probedDurationSec)) && Number(clip.probedDurationSec) > 0
+        ? Math.max(0, Number(clip.probedDurationSec) - start)
+        : 0);
+    if (dur > 0) {
+      computedClipDuration += dur;
+    } else {
+      allClipsHaveDuration = false;
+    }
+  }
 
   const subtitlePath = String(spec.subtitlePath || '').trim();
   const rawSubMode = String(spec.subtitleMode || (subtitlePath ? 'soft' : 'none')).toLowerCase();
@@ -356,7 +371,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
     if (mixInputs.length === 1) {
       filterParts.push(`${mixInputs[0]}anull[aout]`);
     } else {
-      filterParts.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=2[aout]`);
+      filterParts.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=longest:dropout_transition=2[aout]`);
     }
   } else if (hasBgm && anyClipHasAudio) {
     filterParts.push(`[${audioInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=${bgmVolume.toFixed(3)}[bgm]`);
@@ -380,6 +395,8 @@ export function buildEpisodeStitchArgs(spec = {}) {
 
   if (useExplicitDuration) {
     args.push('-t', String(explicitDuration));
+  } else if (useStemMix && allClipsHaveDuration && computedClipDuration > 0) {
+    args.push('-t', computedClipDuration.toFixed(3));
   } else if ((hasBgm || hasStems) && (!anyClipHasAudio || hasDialogueStem)) {
     args.push('-shortest');
   }
