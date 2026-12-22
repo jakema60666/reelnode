@@ -99,6 +99,11 @@ import {
   checkMediaToolchain,
   createTimelineMcpHandlers,
 } from './timelinePlanner.mjs';
+import {
+  previewRenderPlan,
+  renderEpisodeMp4,
+  createEpisodeRenderMcpHandlers,
+} from './episodeRenderer.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
@@ -125,6 +130,7 @@ const mcpHandlers = {
   ...createAssetPoolMcpHandlers(config.dataDir),
   ...createOrchestratorMcpHandlers(config.dataDir),
   ...createTimelineMcpHandlers(config.dataDir),
+  ...createEpisodeRenderMcpHandlers(config.dataDir),
 };
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
@@ -620,6 +626,34 @@ const server = http.createServer(async (req, res) => {
       const out = await withProjectLock(lockDir, projectId, () =>
         exportSceneEditingPackage(config.dataDir, projectId, body)
       );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Round 19: One-Click FFmpeg MP4 Episode Stitcher & Render Plan Preview
+  if (url.pathname === '/api/exports/render-plan' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = previewRenderPlan(config.dataDir, projectId, body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/exports/render-mp4' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        renderEpisodeMp4(config.dataDir, projectId, body)
+      );
+      if (out.ok) {
+        eventBus.emit(projectId, { op: 'render_episode_mp4', output: out.relativePath, bytes: out.bytes }, String(req.headers['x-client-id'] || 'renderer'));
+      }
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
