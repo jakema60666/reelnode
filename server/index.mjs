@@ -69,6 +69,7 @@ import {
   keepShotDraft,
   markDependentsStale,
   reconcileInFlightTasks,
+  releaseInFlightShot,
   createProductionMcpHandlers,
 } from './productionGuards.mjs';
 import {
@@ -569,6 +570,22 @@ const server = http.createServer(async (req, res) => {
       const projectId = String(body.projectId || 'default');
       const out = await withProjectLock(lockDir, projectId, () =>
         reconcileInFlightTasks(config.dataDir, projectId)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/production/release' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        releaseInFlightShot(config.dataDir, projectId, body.shotId, {
+          status: body.status,
+          reason: body.reason,
+        })
       );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
