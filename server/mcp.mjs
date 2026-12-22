@@ -6,6 +6,7 @@ import { createProductionMcpHandlers } from './productionGuards.mjs';
 import { createAssetPoolMcpHandlers } from './assetPool.mjs';
 import { createOrchestratorMcpHandlers } from './directorOrchestrator.mjs';
 import { createTimelineMcpHandlers } from './timelinePlanner.mjs';
+import { createEpisodeRenderMcpHandlers } from './episodeRenderer.mjs';
 
 export const MCP_TOOL_SCHEMAS = {
   canvas_get_graph: {
@@ -152,6 +153,40 @@ export const MCP_TOOL_SCHEMAS = {
     type: 'object',
     properties: {},
   },
+  render_episode_mp4: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string' },
+      clips: { type: 'array' },
+      outputName: { type: 'string' },
+      aspectRatio: { type: 'string', enum: ['9:16', '16:9', '1:1', '3:4'] },
+      width: { type: 'number' },
+      height: { type: 'number' },
+      fps: { type: 'number' },
+      bgmPath: { type: 'string' },
+      bgmVolume: { type: 'number' },
+      durationSec: { type: 'number' },
+      subtitlePath: { type: 'string' },
+      subtitleMode: { type: 'string', enum: ['none', 'soft', 'burn'] },
+    },
+  },
+  render_plan_preview: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string' },
+      clips: { type: 'array' },
+      outputName: { type: 'string' },
+      aspectRatio: { type: 'string', enum: ['9:16', '16:9', '1:1', '3:4'] },
+      width: { type: 'number' },
+      height: { type: 'number' },
+      fps: { type: 'number' },
+      bgmPath: { type: 'string' },
+      bgmVolume: { type: 'number' },
+      durationSec: { type: 'number' },
+      subtitlePath: { type: 'string' },
+      subtitleMode: { type: 'string', enum: ['none', 'soft', 'burn'] },
+    },
+  },
 };
 
 function startStdioMcp() {
@@ -165,6 +200,7 @@ function startStdioMcp() {
     ...createAssetPoolMcpHandlers(config.dataDir),
     ...createOrchestratorMcpHandlers(config.dataDir),
     ...createTimelineMcpHandlers(config.dataDir),
+    ...createEpisodeRenderMcpHandlers(config.dataDir),
   };
 
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
