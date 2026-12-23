@@ -4,16 +4,16 @@
 
 **ReelNode** 是面向 **Agent 驱动的实时可视化视频控制台（订阅优先 / Subscription-First）**，基于 **Electron 33 + React 18 + Vite 5 + TypeScript + `@xyflow/react` + `electron-builder` + FFmpeg** 构建。
 
-让 **Meta Muse**、`agy`、**Codex** 或 **Claude** 直接使用**自身内置订阅能力**（零额外 API 调用费）驱动整条 AI 视频管线，而你在无限画布上实时观看每个节点的执行进度、审片把关并批准关键节点。同时保留 **Google Gemini（Veo / Google Flow Omni / Imagen / Gemini TTS / Lyria 占位）** BYOK 作为可选兜底。
+让 **Meta Muse**、`agy`、`Codex` 或 **Claude** 直接使用**自身内置订阅能力**（零额外 API 调用费）驱动整条 AI 视频管线，而你在无限画布上实时观看每个节点的执行进度、审片把关并批准关键节点。同时保留 **Google Gemini（Veo / Google Flow Omni / Imagen / Gemini TTS / Lyria 占位）** BYOK 作为可选兜底。
 
 ## 核心亮点
 - **Agent 自主执行协议**：带文件锁与安全校验的任务生命周期接口（`/api/agent/tasks`、`claim` 互斥 `409`、`progress`、`submit` `realpathSync` 与 0 字节拦截、`review`、`reviews/:nodeId/decision`、`events` 200 条环形缓冲区），配套 MCP 工具与实时 SSE 事件流。详见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)。
-- **模块化实时画布观察台（`reelnode-mvp.html`）**：已拆分为清晰独立的静态模块——`mvp-styles.css`、`mvp-core.js`、`mvp-render.js`、`mvp-nodes.js`、`mvp-inspector.js`、`mvp-r3-tools.js`、`mvp-events.js`，以及 Round 18 Studio 检查器（`studio-r18.css`、`studio-r18.js`）——保留无限画布拖拽缩放、SSE `/api/events` 同步、`escapeHtml()` XSS 防护、内联审片门禁与离线演示回退。
+- **模块化实时画布观察台（`reelnode-mvp.html`）**：已拆分为清晰独立的静态模块——`mvp-styles.css`、`mvp-core.js`、`mvp-render.js`、`mvp-nodes.js`、`mvp-inspector.js`、`mvp-r3-tools.js`、`mvp-events.js`，以及 Round 18 Studio 检查器（`studio-r18.css`、`studio-r18.js`）——保留无限画布拖拽缩放、SSE `/api/events` 同步、`escapeHtml()` XSS 防护、内联审片门禁与离线演示回退。说明：`index.html` 是 Vite/React 桌面应用入口（`/src/main.tsx`），`reelnode-mvp.html` 是由本地后端直接提供的独立无限画布控制台。
 - **多账号 Web Subscription Bridge**：账号槽位仅保存轻量元数据（零密码、Token 或原始 Cookie），Gemini 自动路由 `/u/<N>`、Flow 自动附加 `?authuser=<N>`，支持 `least-dispatched` 批量分发、跨平台隔离 Chrome 启动脚本（`scripts/launch-accounts.sh` / `.ps1`）及最小权限 [`reelnode-companion`](chrome-companion/README.zh-CN.md) MV3 扩展。
 - **安全与桌面加固**：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、严格 CSP、`safeStorage` 加密存储、`reelnode-media://` 防穿越协议与 HTTP `Range`、`HOST=0.0.0.0` fail-closed 强鉴权。
 - **跨平台打包**：支持 macOS（`arm64`/`x64`, `dmg`/`zip`）、Windows（`nsis`, `x64`）与 Linux（`AppImage`/`deb`, `x64`/`arm64`），内置 `ffmpeg-static` / `ffprobe-static`。
 
-## 生产级管线模块（Round 13–31）
+## 生产级管线模块（Round 13–32）
 - **Round 13 — 角色与场景一致性引擎**（`server/consistencyEngine.mjs`）：锁定角色/场景护照、确定性身份锚点块、SCAM 提示词编译、`@ImageN` 参考槽位排序、三视图/九宫格锚点预设与连贯性 QA 门禁。
 - **Round 14 — 生产防呆守卫**（`server/productionGuards.mjs`）：提交前预检、Drafts → Keep 草稿隔离与画幅锁定、护照变更触发下游 `STALE` 级联、在途任务对账与媒体文件头完整性校验。
 - **Round 15 — 共享资产池与分场剪辑包**（`server/assetPool.mjs`）：带乐观锁版本号的共享资产库（`409 ASSET_IN_USE` 删除保护）、SRT/VTT 字幕生成，以及按场次排序的剪辑包导出（`POST /api/exports/editing-package`）。
@@ -23,11 +23,12 @@
 - **Round 22 — 规范 `episode-spec.json` 与字段级语义 `STALE` Diff**（`server/episodeSpec.mjs`）：纯 JS 中英文/Fountain 解析器、v1.0 校验、原子持久化与字段级语义哈希差异对比，忽略纯标点/空白修改，精准定位对白/画面/角色 stage/音色变更影响范围（`GET/POST /api/episode-spec`、`POST /api/episode-spec/parse-script`）。
 - **Round 23 — MiniMax H3 本地与云端算力适配器**（`server/minimaxH3Adapter.mjs`）：显存/平台档位推荐（`8gb`、`12-16gb`、`24gb`、`48gb+`、`datacenter`、`apple_silicon`）、`FL2VA`/`Ref2VA` 任务编译器（`4–15 s`、`24 fps`、`[background_audio]`）、安全探活（`POST /api/h3/profile`、`POST /api/h3/compile`、`POST /api/h3/health`）以及非阻断地域许可提醒（MiniMax H3 社区许可排除 EU、UK、韩国与美国地区）。
 - **Round 28–31 — 锁释放、语速预警与云端音色一致性**：支持显式释放 `in_flight` 镜头锁（`POST /api/production/release`、`releaseInFlightShot`）；非阻断预警 `DIALOGUE_TOO_FAST_SWALLOW_RISK`（`> 4` 汉字/秒）、`<Audio 1>` 音色锁定引导与 `LOCAL_768P_UPSCALE_RECOMMENDED`（已在 `episode_spec_upsert` 透传 `warnings`）；支持 `voiceMode`（`native | vc_convert | tts_lipsync`）、`refAudioPath` 角色级 `STALE` diff，以及可选三轨 FFmpeg `amix`（`dialogueStemPath`、`ambienceStemPath`、`bgmPath` 及音量控制），已接入 MCP 与 Studio 导出面板。
+- **Round 32 — 释放、并发与拼接回归加固**：幂等 `releaseInFlightShot`、`expectedRevision` 并发写锁压力测试，以及 20 镜混合媒体 FFmpeg 拼接回归测试。
 
 ## 安装、测试与打包
 ```bash
 npm install
-npm test            # 运行全部测试（当前实测 151/151 通过）
+npm test            # 运行全部测试（当前实测 154/154 通过）
 npm run typecheck   # 分别检查 Web 与 Electron 主进程 TypeScript
 npm run build       # 构建 dist/ 与 dist-electron/
 npm run electron:dev

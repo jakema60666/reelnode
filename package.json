@@ -2,8 +2,16 @@
   "name": "reelnode-desktop",
   "version": "2.3.0",
   "type": "module",
-  "private": true,
   "description": "Cross-platform infinite-canvas AI video creation studio (Electron + React + Vite + TypeScript + @xyflow/react + Gemini Veo/Omni/Imagen/TTS + MCP + FFmpeg)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jakema60666/reelnode.git"
+  },
+  "homepage": "https://github.com/jakema60666/reelnode#readme",
+  "bugs": {
+    "url": "https://github.com/jakema60666/reelnode/issues"
+  },
   "main": "dist-electron/main.cjs",
   "scripts": {
     "dev": "vite",

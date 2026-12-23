@@ -5,6 +5,7 @@ node_modules/
 
 # Build & Packaging Outputs
 dist/
+dist-electron/
 release/
 out/
 *.zip

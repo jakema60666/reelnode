@@ -8,12 +8,12 @@ Let **Meta Muse**, `agy`, **Codex**, or **Claude** drive the entire AI video pip
 
 ## Highlights
 - **Agent Autonomous Execution Protocol**: Locked task lifecycle endpoints (`/api/agent/tasks`, `claim` with `409` exclusivity, `progress`, `submit` with `realpathSync` + 0-byte checks, `review`, `reviews/:nodeId/decision`, `events` ring buffer) plus matching MCP tools and live SSE events. See [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md).
-- **Modular Live Canvas Observer (`reelnode-mvp.html`)**: Split into clean standalone modules — `mvp-styles.css`, `mvp-core.js`, `mvp-render.js`, `mvp-nodes.js`, `mvp-inspector.js`, `mvp-r3-tools.js`, `mvp-events.js`, plus the Round 18 Studio Inspector (`studio-r18.css`, `studio-r18.js`) — with infinite canvas drag/zoom, SSE `/api/events` sync, `escapeHtml()` XSS guards, inline approve/reject review gates, and offline demo fallback.
+- **Modular Live Canvas Observer (`reelnode-mvp.html`)**: Split into clean standalone modules — `mvp-styles.css`, `mvp-core.js`, `mvp-render.js`, `mvp-nodes.js`, `mvp-inspector.js`, `mvp-r3-tools.js`, `mvp-events.js`, plus the Round 18 Studio Inspector (`studio-r18.css`, `studio-r18.js`) — with infinite canvas drag/zoom, SSE `/api/events` sync, `escapeHtml()` XSS guards, inline approve/reject review gates, and offline demo fallback. Note: `index.html` is the Vite/React desktop app entry (`/src/main.tsx`), while `reelnode-mvp.html` is the standalone infinite-canvas console served by the local backend.
 - **Multi-Account Web Subscription Bridge**: Metadata-only account slots (zero passwords, tokens, or raw cookies), `/u/<N>` and `?authuser=<N>` URL routing, `least-dispatched` batch dispatch, isolated Chrome profile launchers (`scripts/launch-accounts.sh` / `.ps1`), and the least-privilege [`reelnode-companion`](chrome-companion/README.md) MV3 extension.
 - **Security & Electron Hardening**: `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, strict CSP, `safeStorage` key encryption, path-traversal-safe `reelnode-media://` protocol with HTTP `Range`, and fail-closed `HOST=0.0.0.0` binding requiring `REELNODE_ACCESS_TOKEN`.
 - **Cross-Platform Packaging**: Supports macOS (`arm64`/`x64`, `dmg`/`zip`), Windows (`nsis`, `x64`), and Linux (`AppImage`/`deb`, `x64`/`arm64`) with bundled `ffmpeg-static` / `ffprobe-static`.
 
-## Production Pipeline Modules (Rounds 13–31)
+## Production Pipeline Modules (Rounds 13–32)
 - **Round 13 — Character & Scene Consistency Engine** (`server/consistencyEngine.mjs`): Locked character/scene passports, deterministic identity blocks, SCAM prompt compilation, `@ImageN` reference pack ordering, turnaround/anchor-grid presets, and Continuity QA checklist gates.
 - **Round 14 — Production Guards** (`server/productionGuards.mjs`): Preflight submission checks, Drafts → Keep isolation with project aspect-ratio locking, dependent `STALE` cascading on passport edits, in-flight task reconciliation, and media header integrity checks.
 - **Round 15 — Shared Asset Pool & Scene Editing Package** (`server/assetPool.mjs`): Revision-locked shared asset registry (`409 ASSET_IN_USE` delete guard), SRT/VTT formatters, and scene-ordered editing package exports (`POST /api/exports/editing-package`).
@@ -23,11 +23,12 @@ Let **Meta Muse**, `agy`, **Codex**, or **Claude** drive the entire AI video pip
 - **Round 22 — Canonical `episode-spec.json` & Semantic `STALE` Diff** (`server/episodeSpec.mjs`): Pure-JS Chinese/Fountain parser, canonical v1.0 validator, atomic persistence, and field-level semantic diffing that ignores whitespace/punctuation-only edits while scoping dialogue/visual/stage/voice changes to affected downstream targets (`GET/POST /api/episode-spec`, `POST /api/episode-spec/parse-script`).
 - **Round 23 — MiniMax H3 Local & Cloud Compute Adapter** (`server/minimaxH3Adapter.mjs`): VRAM/platform profile selector (`8gb`, `12-16gb`, `24gb`, `48gb+`, `datacenter`, `apple_silicon`), `FL2VA`/`Ref2VA` job compiler (`4–15 s`, `24 fps`, `[background_audio]`), safe endpoint health probe (`POST /api/h3/profile`, `POST /api/h3/compile`, `POST /api/h3/health`), and non-blocking regional license notice (MiniMax H3 Community License excludes EU, UK, South Korea, and USA territories).
 - **Rounds 28–31 — Lock Release, Pacing Guards & Cloud Voice Consistency**: Explicit `in_flight` shot lock release (`POST /api/production/release`, `releaseInFlightShot`); non-blocking `DIALOGUE_TOO_FAST_SWALLOW_RISK` (`> 4` CJK chars/sec), `<Audio 1>` voice-lock slot guidance, and `LOCAL_768P_UPSCALE_RECOMMENDED` warnings (preserved across `episode_spec_upsert`); speaker-scoped `voiceMode` (`native | vc_convert | tts_lipsync`) & `refAudioPath` `STALE` diffing; and optional 3-stem FFmpeg `amix` (`dialogueStemPath`, `ambienceStemPath`, `bgmPath` + volumes) exposed in MCP and the Studio Export controls.
+- **Round 32 — Release, Concurrency & Stitch Hardening**: Idempotent `releaseInFlightShot`, an `expectedRevision` concurrent write lock stress test, and a 20-shot mixed-media FFmpeg stitch regression test.
 
 ## Quick Start (Desktop & Tests)
 ```bash
 npm install
-npm test            # 151/151 passing unit, integration, security, FFmpeg & companion tests
+npm test            # 154/154 passing unit, integration, security, FFmpeg & companion tests
 npm run typecheck   # Type-check Web and Electron TypeScript configs
 npm run build       # Build dist/ and dist-electron/
 npm run electron:dev
