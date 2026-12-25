@@ -7,6 +7,7 @@ import { createAssetPoolMcpHandlers } from './assetPool.mjs';
 import { createOrchestratorMcpHandlers } from './directorOrchestrator.mjs';
 import { createTimelineMcpHandlers } from './timelinePlanner.mjs';
 import { createEpisodeRenderMcpHandlers } from './episodeRenderer.mjs';
+import { EPISODE_QC_TOOL_SCHEMA, createEpisodeQcMcpHandlers } from './episodeQc.mjs';
 import { createEpisodeSpecMcpHandlers } from './episodeSpec.mjs';
 import { createH3McpHandlers } from './minimaxH3Adapter.mjs';
 
@@ -244,6 +245,7 @@ export const MCP_TOOL_SCHEMAS = {
       hardware: { type: 'object' },
     },
   },
+  episode_qc_check: EPISODE_QC_TOOL_SCHEMA,
 };
 
 function startStdioMcp() {
@@ -258,6 +260,7 @@ function startStdioMcp() {
     ...createOrchestratorMcpHandlers(config.dataDir),
     ...createTimelineMcpHandlers(config.dataDir),
     ...createEpisodeRenderMcpHandlers(config.dataDir),
+    ...createEpisodeQcMcpHandlers(config.dataDir),
     ...createEpisodeSpecMcpHandlers(config.dataDir),
     ...createH3McpHandlers(),
   };
