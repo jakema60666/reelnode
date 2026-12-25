@@ -46,11 +46,11 @@ Run ReelNode without Electron or a desktop GUI on Ubuntu or Docker and drive it 
 cp .env.example .env
 # Optionally set GEMINI_API_KEY; if using HOST=0.0.0.0, REELNODE_ACCESS_TOKEN is required (fail-closed)
 npm run server          # Start HTTP server (default http://<host>:8787)
-npm run mcp             # Start stdio MCP server (38 tools across canvas, agent, R13–R23)
+npm run mcp             # Start stdio MCP server (39 tools across canvas, agent, R13–R23)
 node bin/reelnode-cli.mjs status
 ```
 
-**38 MCP Tools**:
+**39 MCP Tools**:
 - Canvas & Core (7): `canvas_get_graph`, `canvas_add_nodes`, `canvas_connect_edges`, `script_upsert_shots`, `workflow_run_batch`, `take_select`, `export_render_mp4`
 - Agent Protocol (5): `list_pending_tasks`, `claim_task`, `report_progress`, `submit_asset`, `request_review`
 - Consistency Engine R13 (4): `consistency_upsert_passport`, `consistency_compile_shot`, `consistency_evaluate_qa`, `consistency_presets`

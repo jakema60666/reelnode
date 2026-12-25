@@ -13,7 +13,7 @@ Before connecting an Agent or starting a batch render, run:
 node server/doctor.mjs   # or: npm run doctor
 ```
 
-This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, core module imports, and all **38 MCP tool schemas**.
+This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, core module imports, and all **39 MCP tool schemas**.
 
 ## 1. Core Loop
 1. **List pending tasks**: `GET /api/agent/tasks?status=pending` or MCP tool `list_pending_tasks`.
@@ -55,7 +55,7 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 | `POST` | `/api/h3/health` | Safely probe H3 worker `/health` or ComfyUI `/system_stats` (R23) |
 | `POST` | `/api/production/release` | Explicitly release a stuck `in_flight` shot lock with optional `reason` (R28) |
 
-## 3. All 38 MCP Tools (stdio & HTTP `/mcp`)
+## 3. All 39 MCP Tools (stdio & HTTP `/mcp`)
 - **Canvas & Core (7)**: `canvas_get_graph`, `canvas_add_nodes`, `canvas_connect_edges`, `script_upsert_shots`, `workflow_run_batch`, `take_select`, `export_render_mp4`
 - **Agent Runtime (5)**: `list_pending_tasks`, `claim_task`, `report_progress`, `submit_asset`, `request_review`
 - **Consistency Engine R13 (4)**: `consistency_upsert_passport`, `consistency_compile_shot`, `consistency_evaluate_qa`, `consistency_presets`
@@ -66,6 +66,7 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 - **Episode Renderer R19 (2)**: `render_episode_mp4`, `render_plan_preview`
 - **Episode Spec IR R22 (2)**: `episode_spec_upsert`, `episode_spec_diff`
 - **MiniMax H3 Adapter R23 (2)**: `h3_recommend_profile`, `h3_compile_job`
+- **Episode QC R34 (1)**: `episode_qc_check`
 
 ## 4. Security Rules for Agents
 - Never write passwords, raw cookies, or API tokens into task payloads, prompts, or project JSON.
