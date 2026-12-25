@@ -124,6 +124,40 @@ function checkPortAvailability(host = LOOPBACK_IPV4, port = 8787) {
   });
 }
 
+async function checkCoreImports(repoRoot) {
+  const required = [
+    'src/core/graphEngine.js',
+    'src/core/studioFeatures.js',
+    'server/core.mjs',
+  ];
+  const missing = [];
+  const failed = [];
+  for (const rel of required) {
+    const abs = path.join(repoRoot, rel);
+    if (!fs.existsSync(abs)) {
+      missing.push(rel);
+      continue;
+    }
+    try {
+      await import(`file://${abs}`);
+    } catch (err) {
+      failed.push(`${rel} (${err?.message || String(err)})`);
+    }
+  }
+  const ok = missing.length === 0 && failed.length === 0;
+  const parts = [];
+  if (missing.length) parts.push(`missing: ${missing.join(', ')}`);
+  if (failed.length) parts.push(`import failed: ${failed.join(', ')}`);
+  return {
+    id: 'core_imports',
+    label: 'Core module imports (fresh clone)',
+    status: ok ? 'pass' : 'fail',
+    required: true,
+    detail: ok ? `verified=${required.join(', ')}` : parts.join('; '),
+    hint: ok ? '' : 'Ensure src/core/graphEngine.js, src/core/studioFeatures.js, and server/core.mjs exist and import cleanly.',
+  };
+}
+
 function checkCompanionManifest(repoRoot) {
   const manifestPath = path.join(repoRoot, 'chrome-companion', 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
@@ -188,6 +222,7 @@ export async function runDoctorChecks(opts = {}) {
     checkToolchain(),
     await checkPortAvailability(host, port),
     checkCompanionManifest(repoRoot),
+    await checkCoreImports(repoRoot),
     checkMcpToolCount(expectedMcpCount),
   ];
 

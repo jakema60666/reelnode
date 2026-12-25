@@ -416,6 +416,84 @@ export function buildEpisodeStitchArgs(spec = {}) {
   };
 }
 
+const VIDEO_EXT_SET = new Set(['.mp4', '.mov', '.webm']);
+
+function resolveTakeRelPath(take) {
+  if (!take || typeof take !== 'object') return '';
+  if (typeof take.relPath === 'string' && take.relPath.trim()) {
+    return take.relPath.trim().replace(/^\/+/, '');
+  }
+  if (typeof take.filePath === 'string' && take.filePath.trim()) {
+    return take.filePath.trim().replace(/^\/+/, '');
+  }
+  if (typeof take.filename === 'string' && take.filename.trim()) {
+    const fname = take.filename.trim();
+    if (take.source === 'WEB_BRIDGE' || (typeof take.mediaUrl === 'string' && take.mediaUrl.includes('/bridge/inbox/'))) {
+      return `bridge/inbox/${fname}`;
+    }
+    return `media/${fname}`;
+  }
+  return '';
+}
+
+function isVideoTake(node, take, relPath) {
+  const mt = String(take?.mediaType || '').toLowerCase();
+  if (mt) return mt === 'video';
+  const ext = path.extname(String(relPath || take?.filename || '')).toLowerCase();
+  if (VIDEO_EXT_SET.has(ext)) return true;
+  return String(node?.type || '').toLowerCase() === 'video' && !['.png', '.jpg', '.jpeg', '.webp', '.wav', '.mp3'].includes(ext);
+}
+
+export function extractApprovedActiveTakeClips(project) {
+  if (!project || typeof project !== 'object') return [];
+  const nodes = Array.isArray(project.nodes) ? project.nodes : [];
+  if (nodes.length === 0) return [];
+
+  const byId = new Map();
+  for (const n of nodes) {
+    if (n && n.id) byId.set(n.id, n);
+  }
+
+  const ordered = [];
+  const seen = new Set();
+  const orderList = Array.isArray(project.timelineOrder) ? project.timelineOrder : [];
+  for (const id of orderList) {
+    const node = byId.get(id);
+    if (node && !seen.has(node.id)) {
+      ordered.push(node);
+      seen.add(node.id);
+    }
+  }
+  for (const n of nodes) {
+    if (n && n.id && !seen.has(n.id)) {
+      ordered.push(n);
+      seen.add(n.id);
+    }
+  }
+
+  const out = [];
+  for (const node of ordered) {
+    const data = node.data || {};
+    const status = String(data.agentStatus || '').toLowerCase();
+    const decision = String(data.lastReviewDecision || '').toLowerCase();
+    if (decision === 'reject' || status === 'awaiting_review') continue;
+    const isApproved = status === 'done' || decision === 'approve';
+    if (!isApproved) continue;
+
+    const takes = Array.isArray(data.takes) ? data.takes : [];
+    if (takes.length === 0) continue;
+    const activeTake = data.activeTakeId
+      ? takes.find((t) => t && t.id === data.activeTakeId)
+      : takes[takes.length - 1];
+    if (!activeTake) continue;
+
+    const relPath = resolveTakeRelPath(activeTake);
+    if (!relPath || !isVideoTake(node, activeTake, relPath)) continue;
+    out.push({ path: relPath });
+  }
+  return out;
+}
+
 function loadClipsFromOptsOrTimeline(dataDir, projectId, opts = {}) {
   const direct = normalizeClipInput(opts.clips);
   if (direct.length > 0) {
@@ -426,6 +504,18 @@ function loadClipsFromOptsOrTimeline(dataDir, projectId, opts = {}) {
 
   const timelinePath = path.join(rootInfo.projectRoot, 'timeline.json');
   if (!fs.existsSync(timelinePath)) {
+    const projectPath = path.join(rootInfo.projectRoot, 'project.json');
+    if (fs.existsSync(projectPath)) {
+      try {
+        const project = JSON.parse(fs.readFileSync(projectPath, 'utf-8'));
+        const autoClips = extractApprovedActiveTakeClips(project);
+        if (autoClips.length > 0) {
+          return { ok: true, source: 'project.json', clips: autoClips };
+        }
+      } catch {
+        // fall through to NO_CLIPS_OR_TIMELINE
+      }
+    }
     return { ok: false, status: 400, error: 'NO_CLIPS_OR_TIMELINE' };
   }
   try {

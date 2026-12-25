@@ -13,7 +13,7 @@
 node server/doctor.mjs   # 或：npm run doctor
 ```
 
-体检会自动校验 Node.js（>= 18）、`DATA_DIR` 可写性、`ffmpeg`/`ffprobe` 可用性、服务端口占用情况、`chrome-companion/manifest.json` 合法性以及全部 **38 个 MCP 工具 Schema**。
+体检会自动校验 Node.js（>= 18）、`DATA_DIR` 可写性、`ffmpeg`/`ffprobe` 可用性、服务端口占用情况、`chrome-companion/manifest.json` 合法性、核心模块导入以及全部 **38 个 MCP 工具 Schema**。
 
 ## 1. 标准执行闭环
 1. **拉取待办任务**：调用 `GET /api/agent/tasks?status=pending` 或 MCP 工具 `list_pending_tasks`。
@@ -27,6 +27,8 @@ node server/doctor.mjs   # 或：npm run doctor
    - `approve`：状态转为 `done`（已入轨）。
    - `reject`：重新入队为 `pending`，并附带 `lastFeedback`，供下一轮领取重做。
 7. **预览与一键拼接 MP4 成片**：调用 `POST /api/exports/render-plan`（或 `render_plan_preview`）检查安全的 FFmpeg 参数数组，再调用 `POST /api/exports/render-mp4`（或 `render_episode_mp4`）生成经 `ftyp` 文件头与 `sha256` 校验的成片。
+   - 省略 `clips`（且无 `timeline.json`）时，会自动按 `timelineOrder` / 节点顺序收集已审通过的 active 视频 take（`agentStatus === 'done'` 或 `lastReviewDecision === 'approve'`，排除 `reject`、`awaiting_review` 及非视频 take）；若无可用片段则返回 `400 NO_CLIPS_OR_TIMELINE`。
+   - 显式传入 `clips: [{ "filePath": "bridge/inbox/<filename>" }]` 可覆盖自动收集并指定拼接顺序。
 
 ## 2. 核心 HTTP 接口一览（需鉴权）
 配置令牌后请在请求头携带 `Authorization: Bearer <REELNODE_ACCESS_TOKEN>`（或 `X-Reelnode-Token`）。默认地址：`http://<host>:8787`。
@@ -71,3 +73,4 @@ node server/doctor.mjs   # 或：npm run doctor
 - 遇到 `awaiting_review` 门禁时务必等待用户确认后再推进下游合成导出。
 - 注意 MiniMax H3 社区许可排除 EU、UK、韩国与美国地区（`POST /api/h3/profile` 会返回非阻断提示）。
 - Round 29–30 新增非阻断预警 `DIALOGUE_TOO_FAST_SWALLOW_RISK`（`> 4` 汉字/秒）、`<Audio 1>` 引导与 `LOCAL_768P_UPSCALE_RECOMMENDED`（已在 `episode_spec_upsert` 返回 `warnings`），并支持 `voiceMode`（`native | vc_convert | tts_lipsync`）、`refAudioPath` 角色级 `STALE` diff 及三轨 FFmpeg `amix`（`dialogueStemPath`、`ambienceStemPath`、`bgmPath` 与音量）。
+- `flow-veo-web` 属于**半自动派单 + 监听目录交接**：需在浏览器中手动生成、下载并重命名/放入 `bridge/inbox/` 后再调用 scan；Flow 上的 `?authuser=<N>` 账号切换目前**尚未验证**。

@@ -4,14 +4,16 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { topoSortLayers, alignNodes, serializeClipboard, remapClipboardPaste } from '../src/core/graphEngine.js';
 import { parseSrt, validateOmniRefSlots } from '../src/core/studioFeatures.js';
 import { validateMaskPayload } from '../src/lib/round2Features.js';
 import { assertSafeSegment, assertSafeOutboundUrl } from '../server/securityR2.mjs';
 import { buildAudioFilterComplex } from '../server/audioGraph.mjs';
 
-const SERVER_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/server/index.mjs');
-const CLI_ENTRY = path.resolve('artifacts/file_generation/ttl=63d/intermediate/reelnode-desktop/bin/reelnode-cli.mjs');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SERVER_ENTRY = path.join(REPO_ROOT, 'server', 'index.mjs');
+const CLI_ENTRY = path.join(REPO_ROOT, 'bin', 'reelnode-cli.mjs');
 
 test('Real FFmpeg + ffprobe E2E MP4 export with sidechaincompress ducking, afade, concat, and CJK SRT burn-in', () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-sandbox-e2e-'));

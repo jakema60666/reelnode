@@ -9,7 +9,7 @@
 ## 核心亮点
 - **Agent 自主执行协议**：带文件锁与安全校验的任务生命周期接口（`/api/agent/tasks`、`claim` 互斥 `409`、`progress`、`submit` `realpathSync` 与 0 字节拦截、`review`、`reviews/:nodeId/decision`、`events` 200 条环形缓冲区），配套 MCP 工具与实时 SSE 事件流。详见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)。
 - **模块化实时画布观察台（`reelnode-mvp.html`）**：已拆分为清晰独立的静态模块——`mvp-styles.css`、`mvp-core.js`、`mvp-render.js`、`mvp-nodes.js`、`mvp-inspector.js`、`mvp-r3-tools.js`、`mvp-events.js`，以及 Round 18 Studio 检查器（`studio-r18.css`、`studio-r18.js`）——保留无限画布拖拽缩放、SSE `/api/events` 同步、`escapeHtml()` XSS 防护、内联审片门禁与离线演示回退。说明：`index.html` 是 Vite/React 桌面应用入口（`/src/main.tsx`），`reelnode-mvp.html` 是由本地后端直接提供的独立无限画布控制台。
-- **多账号 Web Subscription Bridge**：账号槽位仅保存轻量元数据（零密码、Token 或原始 Cookie），Gemini 自动路由 `/u/<N>`、Flow 自动附加 `?authuser=<N>`，支持 `least-dispatched` 批量分发、跨平台隔离 Chrome 启动脚本（`scripts/launch-accounts.sh` / `.ps1`）及最小权限 [`reelnode-companion`](chrome-companion/README.zh-CN.md) MV3 扩展。
+- **多账号 Web Subscription Bridge**：账号槽位仅保存轻量元数据（零密码、Token 或原始 Cookie），Gemini 自动路由 `/u/<N>`、Flow 附加 `?authuser=<N>`，支持 `least-dispatched` 批量分发、跨平台隔离 Chrome 启动脚本（`scripts/launch-accounts.sh` / `.ps1`）及最小权限 [`reelnode-companion`](chrome-companion/README.zh-CN.md) MV3 扩展。说明：`flow-veo-web` 属于**半自动派单 + 监听目录交接**（需在浏览器中生成、下载并重命名/放入 `bridge/inbox/` 后再执行 scan），且 Flow 上的 `?authuser=<N>` 账号切换目前**尚未验证**。
 - **安全与桌面加固**：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、严格 CSP、`safeStorage` 加密存储、`reelnode-media://` 防穿越协议与 HTTP `Range`、`HOST=0.0.0.0` fail-closed 强鉴权。
 - **跨平台打包**：支持 macOS（`arm64`/`x64`, `dmg`/`zip`）、Windows（`nsis`, `x64`）与 Linux（`AppImage`/`deb`, `x64`/`arm64`），内置 `ffmpeg-static` / `ffprobe-static`。
 

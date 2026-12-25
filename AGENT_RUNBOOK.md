@@ -13,7 +13,7 @@ Before connecting an Agent or starting a batch render, run:
 node server/doctor.mjs   # or: npm run doctor
 ```
 
-This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, and all **38 MCP tool schemas**.
+This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availability, server port availability, `chrome-companion/manifest.json` validity, core module imports, and all **38 MCP tool schemas**.
 
 ## 1. Core Loop
 1. **List pending tasks**: `GET /api/agent/tasks?status=pending` or MCP tool `list_pending_tasks`.
@@ -27,6 +27,8 @@ This verifies Node.js (>= 18), `DATA_DIR` writability, `ffmpeg`/`ffprobe` availa
    - `approve` transitions the task to `done`.
    - `reject` re-queues the task to `pending` with `lastFeedback` attached so the next poll picks it up for rework.
 7. **Preview & stitch episode MP4**: Call `POST /api/exports/render-plan` (or `render_plan_preview`) to inspect safe FFmpeg argv, then `POST /api/exports/render-mp4` (or `render_episode_mp4`) to produce a verified MP4 (`ftyp` header + `sha256`).
+   - Omit `clips` (and `timeline.json`) to auto-collect approved active video takes (`agentStatus === 'done'` or `lastReviewDecision === 'approve'`, excluding `reject`, `awaiting_review`, and non-video takes) in `timelineOrder` / node order. Returns `400 NO_CLIPS_OR_TIMELINE` if none exist.
+   - Pass explicit `clips: [{ "filePath": "bridge/inbox/<filename>" }]` to override auto-collection or stitch specific files.
 
 ## 2. Key HTTP Endpoints (Auth Required)
 Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) when configured. Base URL: `http://<host>:8787`.
@@ -71,3 +73,4 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 - Respect `awaiting_review` gates and wait for user approval before moving to dependent export steps.
 - Note the MiniMax H3 Community License excludes EU, UK, South Korea, and USA territories (`POST /api/h3/profile` returns a non-blocking regional reminder).
 - Rounds 29–30 add non-blocking `DIALOGUE_TOO_FAST_SWALLOW_RISK` (`> 4` CJK chars/sec), `<Audio 1>`, and `LOCAL_768P_UPSCALE_RECOMMENDED` warnings (returned by `episode_spec_upsert` and H3/spec validators), plus `voiceMode` (`native | vc_convert | tts_lipsync`), `refAudioPath`, and optional 3-stem FFmpeg `amix` (`dialogueStemPath`, `ambienceStemPath`, `bgmPath` + volumes) on `render_episode_mp4` and `render_plan_preview`.
+- `flow-veo-web` dispatch is a **semi-automatic dispatch + watch-folder handoff**: generate in the browser, download, rename/place the file into `bridge/inbox/`, then scan. `?authuser=<N>` account switching on Google Flow is currently **unverified**.
