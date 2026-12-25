@@ -40,7 +40,7 @@ function parseToolPayload(resp) {
   return JSON.parse(txt);
 }
 
-test('Round 31: stdio MCP exposes 38 tools with R30 stems, preserves warnings on upsert, diffs speaker-scoped STALE, and renders MP4', async () => {
+test('Round 31: stdio MCP exposes 39 tools with R30 stems, preserves warnings on upsert, diffs speaker-scoped STALE, and renders MP4', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rn-r31-mcp-'));
   const projectId = 'ep31-mcp-smoke';
   const projDir = path.join(tmp, 'projects', projectId);
@@ -122,7 +122,7 @@ test('Round 31: stdio MCP exposes 38 tools with R30 stems, preserves warnings on
     assert.equal(res.lines.length, 5);
 
     const tools = res.lines[1]?.result?.tools || [];
-    assert.equal(tools.length, 38);
+    assert.equal(tools.length, 39);
 
     const expectedStemProps = ['dialogueStemPath', 'dialogueVolume', 'ambienceStemPath', 'ambienceVolume', 'bgmPath', 'bgmVolume'];
     for (const toolName of ['render_episode_mp4', 'render_plan_preview']) {
