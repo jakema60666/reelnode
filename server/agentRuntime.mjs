@@ -12,6 +12,8 @@ export const ALLOWED_AGENT_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav', '.mp3', '.srt', '.json',
 ]);
 
+export const ALLOWED_REVIEWER_TYPES = new Set(['human', 'qa_agent', 'agent']);
+
 export const MAX_AGENT_EVENTS = 200;
 
 function ensureDir(dir) {
@@ -421,8 +423,10 @@ export function requestAgentReview(dataDir, taskId, { agentId = '', summary = ''
   if (!task) return { ok: false, status: 404, error: 'TASK_NOT_FOUND' };
 
   const cleanAgentId = String(agentId || task.claimedBy || 'agent').trim();
+  const explicitRequester = String(agentId || task.claimedBy || '').trim().slice(0, 64);
   task.status = 'awaiting_review';
   task.stage = 'awaiting_review';
+  task.reviewRequestedBy = explicitRequester || null;
   task.reviewSummary = String(summary || '').trim().slice(0, 400);
   task.message = task.reviewSummary || '等待人工审片确认';
   task.leaseExpiresAt = null;
@@ -440,12 +444,34 @@ export function requestAgentReview(dataDir, taskId, { agentId = '', summary = ''
   return { ok: true, status: 200, task, event };
 }
 
-export function decideAgentReview(dataDir, store, nodeId, { decision, feedback = '', projectId = '' } = {}) {
+export function decideAgentReview(
+  dataDir,
+  store,
+  nodeId,
+  {
+    decision,
+    feedback = '',
+    projectId = '',
+    reviewerId = '',
+    reviewerType = '',
+    requireReviewerId = false,
+  } = {}
+) {
   const nodeCheck = assertSafeSegment(String(nodeId || ''));
   if (!nodeCheck.ok) return { ok: false, status: 400, error: nodeCheck.error };
   if (decision !== 'approve' && decision !== 'reject') {
     return { ok: false, status: 400, error: 'INVALID_DECISION' };
   }
+
+  const cleanReviewerId = String(reviewerId || '').trim().slice(0, 64);
+  const rawReviewerType = String(reviewerType || '').trim().toLowerCase();
+  if (rawReviewerType && !ALLOWED_REVIEWER_TYPES.has(rawReviewerType)) {
+    return { ok: false, status: 400, error: 'INVALID_REVIEWER_TYPE' };
+  }
+  if (requireReviewerId && !cleanReviewerId) {
+    return { ok: false, status: 400, error: 'MISSING_REVIEWER_ID' };
+  }
+  const resolvedReviewerType = rawReviewerType || 'human';
 
   const state = loadTasksState(dataDir);
   const candidates = state.tasks.filter(
@@ -454,10 +480,71 @@ export function decideAgentReview(dataDir, store, nodeId, { decision, feedback =
   const task = [...candidates].reverse().find((t) => t.status === 'awaiting_review') || candidates[candidates.length - 1];
   if (!task) return { ok: false, status: 404, error: 'REVIEW_TASK_NOT_FOUND' };
 
+  const proj = store.get(task.projectId);
+  const node = proj && Array.isArray(proj.nodes)
+    ? proj.nodes.find((n) => n.id === task.nodeId)
+    : null;
+  const requiresHumanReview = Boolean(task.requireReview || node?.data?.requireReview);
+
+  if (decision === 'approve') {
+    const submitterIds = new Set(
+      [task.submittedAsset?.agentId, task.claimedBy, task.reviewRequestedBy]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const primarySubmittedBy = String(
+      task.submittedAsset?.agentId || task.claimedBy || task.reviewRequestedBy || ''
+    ).trim();
+    const isSelfSubmitter = Boolean(cleanReviewerId && submitterIds.has(cleanReviewerId.toLowerCase()));
+
+    let blockError = '';
+    let blockMessage = '';
+    if (resolvedReviewerType === 'agent' || isSelfSubmitter) {
+      blockError = 'SELF_APPROVAL_BLOCKED';
+      blockMessage = isSelfSubmitter
+        ? `禁止自审自批：提交者 ${cleanReviewerId} 不能批准自己的任务`
+        : '禁止自审自批：agent 类型不能执行批准操作';
+    } else if (requiresHumanReview && resolvedReviewerType !== 'human') {
+      blockError = 'HUMAN_REVIEW_REQUIRED';
+      blockMessage = `该任务需要人工审片（当前 reviewerType=${resolvedReviewerType}）`;
+    }
+
+    if (blockError) {
+      const event = appendAgentEvent(dataDir, 'agent.review_blocked', {
+        projectId: task.projectId,
+        taskId: task.taskId,
+        nodeId: task.nodeId,
+        decision,
+        reason: blockError,
+        reviewerId: cleanReviewerId || null,
+        reviewerType: resolvedReviewerType,
+        submittedBy: primarySubmittedBy || null,
+        requiresReview: requiresHumanReview,
+        message: blockMessage,
+      });
+      return {
+        ok: false,
+        status: 403,
+        error: blockError,
+        reviewerId: cleanReviewerId || null,
+        reviewerType: resolvedReviewerType,
+        submittedBy: primarySubmittedBy || null,
+        message: blockMessage,
+        event,
+      };
+    }
+  }
+
   const cleanFeedback = String(feedback || '').trim().slice(0, 500);
   const now = new Date().toISOString();
   task.reviewHistory = Array.isArray(task.reviewHistory) ? task.reviewHistory : [];
-  task.reviewHistory.push({ decision, feedback: cleanFeedback, ts: now });
+  task.reviewHistory.push({
+    decision,
+    feedback: cleanFeedback,
+    reviewerId: cleanReviewerId || null,
+    reviewerType: resolvedReviewerType,
+    ts: now,
+  });
   task.lastFeedback = cleanFeedback;
   task.updatedAt = now;
 
@@ -472,6 +559,7 @@ export function decideAgentReview(dataDir, store, nodeId, { decision, feedback =
     task.stage = 'rework_requested';
     task.percent = 0;
     task.claimedBy = null;
+    task.reviewRequestedBy = null;
     task.leaseExpiresAt = null;
     task.message = cleanFeedback ? `已打回重做：${cleanFeedback}` : '已打回重做，等待 Agent 重新领取';
   }
@@ -479,19 +567,15 @@ export function decideAgentReview(dataDir, store, nodeId, { decision, feedback =
   saveTasksState(dataDir, state);
 
   // Sync node status in project store
-  const proj = store.get(task.projectId);
-  if (proj && Array.isArray(proj.nodes)) {
-    const node = proj.nodes.find((n) => n.id === task.nodeId);
-    if (node) {
-      node.data = {
-        ...(node.data || {}),
-        agentStatus: task.status === 'done' ? 'done' : 'pending',
-        agentPercent: task.percent,
-        lastReviewDecision: decision,
-        lastReviewFeedback: cleanFeedback,
-      };
-      store.save(task.projectId, { ...proj, revision: Number(proj.revision || 0) + 1 });
-    }
+  if (node) {
+    node.data = {
+      ...(node.data || {}),
+      agentStatus: task.status === 'done' ? 'done' : 'pending',
+      agentPercent: task.percent,
+      lastReviewDecision: decision,
+      lastReviewFeedback: cleanFeedback,
+    };
+    store.save(task.projectId, { ...proj, revision: Number(proj.revision || 0) + 1 });
   }
 
   const event = appendAgentEvent(dataDir, 'agent.review_decided', {
@@ -500,6 +584,8 @@ export function decideAgentReview(dataDir, store, nodeId, { decision, feedback =
     nodeId: task.nodeId,
     decision,
     feedback: cleanFeedback,
+    reviewerId: cleanReviewerId || null,
+    reviewerType: resolvedReviewerType,
     status: task.status,
     message: task.message,
   });
