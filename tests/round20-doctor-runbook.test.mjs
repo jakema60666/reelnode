@@ -18,7 +18,7 @@ const BANNED_TOKENS = [
 ];
 const BANNED_RE = new RegExp(BANNED_TOKENS.map((t) => t.replace(/\./g, '\\.')).join('|'), 'i');
 
-test('runDoctorChecks returns structured pass/warn/fail checks including MCP count = 38', async (t) => {
+test('runDoctorChecks returns structured pass/warn/fail checks including MCP count = 39', async (t) => {
   const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-doctor-'));
   t.after(() => fs.rmSync(tmpData, { recursive: true, force: true }));
 
@@ -39,7 +39,7 @@ test('runDoctorChecks returns structured pass/warn/fail checks including MCP cou
   assert.equal(byId.server_port.status, 'pass');
   assert.equal(byId.companion_manifest.status, 'pass');
   assert.equal(byId.mcp_tools.status, 'pass');
-  assert.match(byId.mcp_tools.detail, /loaded=38/);
+  assert.match(byId.mcp_tools.detail, /loaded=39/);
 
   // Temp probe file should be cleaned up
   assert.deepEqual(fs.readdirSync(tmpData), []);
@@ -50,7 +50,7 @@ test('runDoctorChecks returns structured pass/warn/fail checks including MCP cou
     encoding: 'utf-8',
   });
   assert.match(stdout, /ReelNode Doctor Pre-Flight Check/);
-  assert.match(stdout, /loaded=38/);
+  assert.match(stdout, /loaded=39/);
   assert.match(stdout, /Summary:/);
 });
 
@@ -70,10 +70,10 @@ test('studio-r18.js parses cleanly and wires Round 19 MP4 render endpoints with 
   assert.equal(BANNED_RE.test(src), false, 'studio-r18.js contains banned literal');
 });
 
-test('AGENT_RUNBOOK.md and AGENT_RUNBOOK.zh-CN.md sync 38 MCP tools, render_episode_mp4, and doctor with zero banned literals', () => {
+test('AGENT_RUNBOOK.md and AGENT_RUNBOOK.zh-CN.md sync 39 MCP tools, render_episode_mp4, and doctor with zero banned literals', () => {
   for (const name of ['AGENT_RUNBOOK.md', 'AGENT_RUNBOOK.zh-CN.md']) {
     const content = fs.readFileSync(path.join(REPO_ROOT, name), 'utf-8');
-    assert.ok(content.includes('38'), `${name} should mention 38 MCP tools`);
+    assert.ok(content.includes('39'), `${name} should mention 39 MCP tools`);
     assert.ok(content.includes('render_episode_mp4'), `${name} should mention render_episode_mp4`);
     assert.ok(content.includes('render_plan_preview'), `${name} should mention render_plan_preview`);
     assert.ok(content.includes('server/doctor.mjs'), `${name} should mention server/doctor.mjs`);

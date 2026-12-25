@@ -3,19 +3,19 @@
 Universal handoff guide for **Codex**, **Meta Muse**, **Claude Code**, **Gemini / agy**, and any MCP-capable agent working inside **ReelNode** (`reelnode-desktop`).
 
 ## 1. What This Repo Is
-**ReelNode** is a **subscription-first, agent-driven live visual AI video studio**. External agents drive generation, consistency checks, asset management, and FFmpeg MP4 stitching via **38 MCP tools** (stdio or HTTP `/mcp`) or the REST API while humans watch progress live on the infinite canvas (`reelnode-mvp.html`) and approve key review gates.
+**ReelNode** is a **subscription-first, agent-driven live visual AI video studio**. External agents drive generation, consistency checks, asset management, and FFmpeg MP4 stitching via **39 MCP tools** (stdio or HTTP `/mcp`) or the REST API while humans watch progress live on the infinite canvas (`reelnode-mvp.html`) and approve key review gates.
 
 ## 2. First-Step Verification
 Run these before starting edits or dispatching jobs:
 
 ```bash
-npm run doctor      # node server/doctor.mjs (Node >= 18, DATA_DIR, ffmpeg/ffprobe, port, MV3 manifest, 38 MCP tools)
+npm run doctor      # node server/doctor.mjs (Node >= 18, DATA_DIR, ffmpeg/ffprobe, port, MV3 manifest, 39 MCP tools)
 node --test tests/*.test.mjs chrome-companion/validate.test.mjs   # Expected: 154/154 passing
 ```
 
 Start services:
 - HTTP server: `npm run server` (default `http://<host>:8787`, fail-closed auth when bound to `0.0.0.0` via `REELNODE_ACCESS_TOKEN`).
-- stdio MCP server: `npm run mcp` (`node server/mcp.mjs`, **38 tools**).
+- stdio MCP server: `npm run mcp` (`node server/mcp.mjs`, **39 tools**).
 
 ## 3. Canonical Production Loop
 1. **Brief First Gate (R16)**: Record approved brief & quotas via `orchestrator_set_brief` / `POST /api/orchestrator/brief`. Do not exceed `maxImages` / `maxVideos` or use disallowed models.
@@ -39,7 +39,7 @@ Start services:
 
 ## 5. Key Pointers
 - Architecture & quick start: [`README.md`](README.md) / [`README.zh-CN.md`](README.zh-CN.md)
-- Detailed Agent protocol & all 38 MCP tools: [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) / [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)
+- Detailed Agent protocol & all 39 MCP tools: [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) / [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)
 - Copy-ready MCP client configs: [`AGENT_MCP_SETUP.md`](AGENT_MCP_SETUP.md)
 - Browser bridge MV3 extension: [`chrome-companion/README.md`](chrome-companion/README.md)
 - Repo conventions: strict ESM (`.mjs`), modular frontend (`reelnode-mvp.html`, `mvp-*.js`, `mvp-styles.css`, `studio-r18.*`), `ReelNode` / `reelnode-companion` naming only, no `.zip` archives or `.github/workflows/*.yml`.

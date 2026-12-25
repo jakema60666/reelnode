@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { assertSafeSegment } from './securityR2.mjs';
+import { runEpisodeQc } from './episodeQc.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -13,6 +14,232 @@ export const ASPECT_PRESETS = Object.freeze({
   '1:1': { width: 1080, height: 1080 },
   '3:4': { width: 960, height: 1280 },
 });
+
+export const VALID_TRIM_MODES = Object.freeze(['head', 'center', 'tail', 'none']);
+export const DEFAULT_MAX_DRIFT_SEC = 0.5;
+
+function round3(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 1000) / 1000;
+}
+
+function toPositiveNum(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const num = Number(v);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function toNonNegativeNum(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const num = Number(v);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+function formatSecArg(n) {
+  return String(round3(n));
+}
+
+function normalizeTrimMode(raw) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: 'head' };
+  const mode = String(raw).trim().toLowerCase();
+  if (!VALID_TRIM_MODES.includes(mode)) {
+    return { ok: false, status: 400, error: 'INVALID_TRIM_MODE', trimMode: mode };
+  }
+  return { ok: true, value: mode };
+}
+
+function normalizeMaxDriftSec(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: DEFAULT_MAX_DRIFT_SEC };
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) {
+    return { ok: false, status: 400, error: 'INVALID_MAX_DRIFT_SEC', maxDriftSec: raw };
+  }
+  return { ok: true, value: round3(num) };
+}
+
+function loadEpisodeSpecSafe(dataDir, projectId, opts = {}) {
+  if (opts.spec && typeof opts.spec === 'object') {
+    return { ok: true, spec: opts.spec, source: 'opts.spec' };
+  }
+  if (opts.specPath) {
+    const checked = resolveSafeProjectInput(dataDir, projectId, String(opts.specPath));
+    if (!checked.ok) return checked;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(checked.path, 'utf-8'));
+      return { ok: true, spec: parsed && typeof parsed === 'object' ? parsed : null, source: checked.relativePath };
+    } catch {
+      return { ok: false, status: 400, error: 'INVALID_EPISODE_SPEC_JSON' };
+    }
+  }
+  const rootInfo = resolveProjectRoot(dataDir, projectId);
+  if (!rootInfo.ok) return { ok: false, status: 400, error: rootInfo.error };
+  const specPath = path.join(rootInfo.projectRoot, 'episode-spec.json');
+  if (!fs.existsSync(specPath) || !fs.existsSync(rootInfo.projectRoot)) {
+    return { ok: true, spec: null, source: null };
+  }
+  try {
+    const realRoot = fs.realpathSync(rootInfo.projectRoot);
+    const realSpec = fs.realpathSync(specPath);
+    if (!isInsideRoot(realSpec, realRoot)) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+    }
+    const parsed = JSON.parse(fs.readFileSync(realSpec, 'utf-8'));
+    return { ok: true, spec: parsed && typeof parsed === 'object' ? parsed : null, source: 'episode-spec.json' };
+  } catch {
+    return { ok: true, spec: null, source: null };
+  }
+}
+
+function buildSpecDurationIndex(spec) {
+  const byId = new Map();
+  const ordered = [];
+  const rawShots = Array.isArray(spec?.shots) ? spec.shots : [];
+  for (let i = 0; i < rawShots.length; i += 1) {
+    const sh = rawShots[i];
+    if (!sh || typeof sh !== 'object') continue;
+    const durationSec = toPositiveNum(sh.durationSec ?? sh.targetDurationSec ?? sh.duration);
+    const shotId = typeof sh.shotId === 'string' && sh.shotId.trim()
+      ? sh.shotId.trim()
+      : (typeof sh.id === 'string' && sh.id.trim() ? sh.id.trim() : '');
+    const order = Number.isFinite(Number(sh.order)) ? Number(sh.order) : i + 1;
+    const entry = { shotId, order, index: i, durationSec };
+    ordered.push(entry);
+    if (shotId && durationSec !== null) {
+      byId.set(shotId, entry);
+      byId.set(shotId.toLowerCase(), entry);
+    }
+  }
+  ordered.sort((a, b) => (a.order - b.order) || (a.index - b.index));
+  return { byId, ordered };
+}
+
+function lookupSpecShot(specIndex, { shotId, nodeId, index, totalClips }) {
+  if (!specIndex || specIndex.ordered.length === 0) return null;
+  if (shotId) {
+    const hit = specIndex.byId.get(shotId) || specIndex.byId.get(shotId.toLowerCase());
+    if (hit) return hit;
+  }
+  if (nodeId) {
+    const hit = specIndex.byId.get(nodeId) || specIndex.byId.get(nodeId.toLowerCase());
+    if (hit) return hit;
+  }
+  if (totalClips === specIndex.ordered.length && index >= 0 && index < specIndex.ordered.length) {
+    return specIndex.ordered[index];
+  }
+  return null;
+}
+
+/**
+ * Computes the effective FFmpeg trim window (-ss / -t) for a single clip.
+ */
+export function resolveClipTrimWindow({
+  startSec,
+  durationSec,
+  targetDurationSec,
+  probedDurationSec,
+  trimMode = 'head',
+  alignToSpec = true,
+  hasExplicitStart = false,
+  hasExplicitDuration = false,
+  hasSpecOverride = false,
+} = {}) {
+  const mode = VALID_TRIM_MODES.includes(String(trimMode || '').toLowerCase())
+    ? String(trimMode).toLowerCase()
+    : 'head';
+  const probed = toPositiveNum(probedDurationSec);
+  const explicitStart = toNonNegativeNum(startSec);
+  const explicitDur = toPositiveNum(durationSec);
+  const target = toPositiveNum(targetDurationSec);
+
+  const shouldAlign = Boolean(alignToSpec) && mode !== 'none' && target !== null;
+
+  // Preserve explicit startSec/durationSec trims from caller/timeline when startSec is pinned
+  // or when we are not aligning with a clip-level trim mode override.
+  const preserveExplicit =
+    (hasExplicitStart && !(hasSpecOverride && alignToSpec === true && mode !== 'none')) ||
+    (hasExplicitDuration && !hasSpecOverride && !shouldAlign);
+
+  if (preserveExplicit) {
+    const start = explicitStart !== null ? explicitStart : 0;
+    const dur = explicitDur !== null
+      ? explicitDur
+      : (probed !== null ? Math.max(0, probed - start) : null);
+    const trimmed = start > 0 || (explicitDur !== null && (probed === null || explicitDur < probed - 0.001));
+    return {
+      startSec: start > 0 ? round3(start) : undefined,
+      durationSec: explicitDur !== null ? round3(explicitDur) : undefined,
+      effectiveStartSec: round3(start),
+      effectiveDurationSec: dur !== null ? round3(dur) : null,
+      targetDurationSec: target !== null ? round3(target) : (explicitDur !== null ? round3(explicitDur) : null),
+      trimMode: trimmed ? mode : 'none',
+      trimmed: Boolean(trimmed),
+    };
+  }
+
+  if (!shouldAlign) {
+    const start = explicitStart !== null ? explicitStart : 0;
+    const dur = explicitDur !== null
+      ? explicitDur
+      : (probed !== null ? Math.max(0, probed - start) : null);
+    return {
+      startSec: start > 0 ? round3(start) : undefined,
+      durationSec: explicitDur !== null ? round3(explicitDur) : undefined,
+      effectiveStartSec: round3(start),
+      effectiveDurationSec: dur !== null ? round3(dur) : null,
+      targetDurationSec: target !== null ? round3(target) : null,
+      trimMode: mode,
+      trimmed: false,
+    };
+  }
+
+  // Aligning to targetDurationSec with trimMode: head | center | tail
+  if (probed !== null) {
+    if (probed <= target + 0.001) {
+      return {
+        startSec: undefined,
+        durationSec: undefined,
+        effectiveStartSec: 0,
+        effectiveDurationSec: round3(probed),
+        targetDurationSec: round3(target),
+        trimMode: mode,
+        trimmed: false,
+      };
+    }
+    const excess = probed - target;
+    let start = 0;
+    if (mode === 'center') {
+      start = excess / 2;
+    } else if (mode === 'tail') {
+      start = excess;
+    }
+    const rStart = round3(Math.max(0, start));
+    const rDur = round3(target);
+    return {
+      startSec: rStart > 0 ? rStart : undefined,
+      durationSec: rDur,
+      effectiveStartSec: rStart,
+      effectiveDurationSec: rDur,
+      targetDurationSec: rDur,
+      trimMode: mode,
+      trimmed: true,
+    };
+  }
+
+  // Probed duration unavailable (e.g., dry-run / placeholder media)
+  const rDur = round3(target);
+  return {
+    startSec: undefined,
+    durationSec: rDur,
+    effectiveStartSec: 0,
+    effectiveDurationSec: rDur,
+    targetDurationSec: rDur,
+    trimMode: mode,
+    trimmed: true,
+  };
+}
 
 function toEvenInt(n, fallback) {
   const num = Number(n);
@@ -151,11 +378,17 @@ function extractClipSpecsFromTimeline(timeline) {
     } else if (item && typeof item === 'object') {
       const p = item.path || item.filePath || item.mediaPath || item.videoPath;
       if (typeof p === 'string' && p.trim()) {
-        out.push({
+        const entry = {
           path: p.trim(),
           startSec: Number.isFinite(Number(item.startSec)) ? Number(item.startSec) : undefined,
           durationSec: Number.isFinite(Number(item.durationSec)) ? Number(item.durationSec) : undefined,
-        });
+        };
+        const target = toPositiveNum(item.targetDurationSec ?? item.specDurationSec);
+        if (target !== null) entry.targetDurationSec = target;
+        if (typeof item.shotId === 'string' && item.shotId.trim()) entry.shotId = item.shotId.trim();
+        if (typeof item.nodeId === 'string' && item.nodeId.trim()) entry.nodeId = item.nodeId.trim();
+        if (typeof item.trimMode === 'string' && item.trimMode.trim()) entry.trimMode = item.trimMode.trim();
+        out.push(entry);
       }
     }
   }
@@ -190,15 +423,20 @@ function normalizeClipInput(clips) {
       if (typeof c === 'string') return { path: c.trim() };
       if (c && typeof c === 'object') {
         const p = String(c.path || c.filePath || c.mediaPath || '').trim();
-        return p
-          ? {
-              path: p,
-              startSec: c.startSec,
-              durationSec: c.durationSec,
-              hasAudio: typeof c.hasAudio === 'boolean' ? c.hasAudio : undefined,
-              probedDurationSec: Number.isFinite(Number(c.probedDurationSec)) ? Number(c.probedDurationSec) : undefined,
-            }
-          : null;
+        if (!p) return null;
+        const normalized = {
+          path: p,
+          startSec: c.startSec,
+          durationSec: c.durationSec,
+          hasAudio: typeof c.hasAudio === 'boolean' ? c.hasAudio : undefined,
+          probedDurationSec: Number.isFinite(Number(c.probedDurationSec)) ? Number(c.probedDurationSec) : undefined,
+        };
+        const target = toPositiveNum(c.targetDurationSec ?? c.specDurationSec);
+        if (target !== null) normalized.targetDurationSec = target;
+        if (typeof c.shotId === 'string' && c.shotId.trim()) normalized.shotId = c.shotId.trim();
+        if (typeof c.nodeId === 'string' && c.nodeId.trim()) normalized.nodeId = c.nodeId.trim();
+        if (typeof c.trimMode === 'string' && c.trimMode.trim()) normalized.trimMode = c.trimMode.trim();
+        return normalized;
       }
       return null;
     })
@@ -269,14 +507,32 @@ export function buildEpisodeStitchArgs(spec = {}) {
   }
   const subtitleMode = subtitlePath ? (rawSubMode === 'none' ? 'soft' : rawSubMode) : 'none';
 
+  const rawTrimMode = spec.trimMode;
+  const trimCheck = normalizeTrimMode(rawTrimMode);
+  if (!trimCheck.ok) return trimCheck;
+  const alignToSpec = spec.alignToSpec !== false;
+
   const args = ['-hide_banner', '-loglevel', 'error'];
 
   for (const clip of clips) {
-    if (Number.isFinite(Number(clip.startSec)) && Number(clip.startSec) > 0) {
-      args.push('-ss', String(Number(clip.startSec)));
+    let effStart = toNonNegativeNum(clip.startSec);
+    let effDur = toPositiveNum(clip.durationSec);
+    const hasExplicitTrim = effStart !== null || effDur !== null;
+    if (!hasExplicitTrim && alignToSpec && trimCheck.value !== 'none' && toPositiveNum(clip.targetDurationSec) !== null) {
+      const win = resolveClipTrimWindow({
+        targetDurationSec: clip.targetDurationSec,
+        probedDurationSec: clip.probedDurationSec,
+        trimMode: clip.trimMode || trimCheck.value,
+        alignToSpec,
+      });
+      effStart = win.startSec ?? null;
+      effDur = win.durationSec ?? null;
     }
-    if (Number.isFinite(Number(clip.durationSec)) && Number(clip.durationSec) > 0) {
-      args.push('-t', String(Number(clip.durationSec)));
+    if (effStart !== null && effStart > 0) {
+      args.push('-ss', formatSecArg(effStart));
+    }
+    if (effDur !== null && effDur > 0) {
+      args.push('-t', formatSecArg(effDur));
     }
     args.push('-i', clip.path);
   }
@@ -444,7 +700,7 @@ function isVideoTake(node, take, relPath) {
   return String(node?.type || '').toLowerCase() === 'video' && !['.png', '.jpg', '.jpeg', '.webp', '.wav', '.mp3'].includes(ext);
 }
 
-export function extractApprovedActiveTakeClips(project) {
+export function extractApprovedActiveTakeClips(project, opts = {}) {
   if (!project || typeof project !== 'object') return [];
   const nodes = Array.isArray(project.nodes) ? project.nodes : [];
   if (nodes.length === 0) return [];
@@ -471,7 +727,7 @@ export function extractApprovedActiveTakeClips(project) {
     }
   }
 
-  const out = [];
+  const approvedItems = [];
   for (const node of ordered) {
     const data = node.data || {};
     const status = String(data.agentStatus || '').toLowerCase();
@@ -489,12 +745,46 @@ export function extractApprovedActiveTakeClips(project) {
 
     const relPath = resolveTakeRelPath(activeTake);
     if (!relPath || !isVideoTake(node, activeTake, relPath)) continue;
-    out.push({ path: relPath });
+    approvedItems.push({ node, data, activeTake, relPath });
+  }
+
+  const specIndex = opts.spec ? buildSpecDurationIndex(opts.spec) : null;
+  const totalClips = approvedItems.length;
+  const out = [];
+  for (let i = 0; i < approvedItems.length; i += 1) {
+    const { node, data, activeTake, relPath } = approvedItems[i];
+    const explicitShotId = String(
+      data.shotId || data.specShotId || data.meta?.shotId || node.shotId || ''
+    ).trim();
+    const specShot = lookupSpecShot(specIndex, {
+      shotId: explicitShotId,
+      nodeId: node.id,
+      index: i,
+      totalClips,
+    });
+    const nodeDuration = toPositiveNum(
+      data.targetDurationSec ?? data.durationSec ?? data.duration ?? node.targetDurationSec ?? node.durationSec ?? node.duration
+    );
+    const takeTarget = toPositiveNum(activeTake.targetDurationSec);
+    const targetDurationSec = specShot?.durationSec ?? nodeDuration ?? takeTarget;
+    const explicitStart = toNonNegativeNum(data.startSec ?? data.trimStartSec ?? activeTake.startSec);
+    const explicitTrimDur = toPositiveNum(data.trimDurationSec);
+
+    const clip = {
+      path: relPath,
+      nodeId: node.id,
+    };
+    const resolvedShotId = explicitShotId || specShot?.shotId || '';
+    if (resolvedShotId) clip.shotId = resolvedShotId;
+    if (targetDurationSec !== null) clip.targetDurationSec = targetDurationSec;
+    if (explicitStart !== null) clip.startSec = explicitStart;
+    if (explicitTrimDur !== null) clip.durationSec = explicitTrimDur;
+    out.push(clip);
   }
   return out;
 }
 
-function loadClipsFromOptsOrTimeline(dataDir, projectId, opts = {}) {
+function loadClipsFromOptsOrTimeline(dataDir, projectId, opts = {}, spec = null) {
   const direct = normalizeClipInput(opts.clips);
   if (direct.length > 0) {
     return { ok: true, source: 'clips', clips: direct };
@@ -508,7 +798,7 @@ function loadClipsFromOptsOrTimeline(dataDir, projectId, opts = {}) {
     if (fs.existsSync(projectPath)) {
       try {
         const project = JSON.parse(fs.readFileSync(projectPath, 'utf-8'));
-        const autoClips = extractApprovedActiveTakeClips(project);
+        const autoClips = extractApprovedActiveTakeClips(project, { spec });
         if (autoClips.length > 0) {
           return { ok: true, source: 'project.json', clips: autoClips };
         }
@@ -530,6 +820,85 @@ function loadClipsFromOptsOrTimeline(dataDir, projectId, opts = {}) {
   }
 }
 
+function buildDurationReport({
+  alignToSpec,
+  trimMode,
+  maxDriftSec,
+  clipReports,
+  explicitEpisodeDuration,
+  actualSec = null,
+}) {
+  let hasAnyTarget = false;
+  let allHaveExpected = clipReports.length > 0;
+  let allHavePlanned = clipReports.length > 0;
+  let expectedSum = 0;
+  let plannedSum = 0;
+  let trimmedCount = 0;
+
+  for (const c of clipReports) {
+    if (c.trimmed) trimmedCount += 1;
+    if (c.targetDurationSec !== null) {
+      hasAnyTarget = true;
+      expectedSum += c.targetDurationSec;
+    } else if (c.sourceDurationSec !== null) {
+      expectedSum += c.sourceDurationSec;
+    } else {
+      allHaveExpected = false;
+    }
+    if (c.effectiveDurationSec !== null) {
+      plannedSum += c.effectiveDurationSec;
+    } else {
+      allHavePlanned = false;
+    }
+  }
+
+  const targetTotal = hasAnyTarget && allHaveExpected
+    ? round3(expectedSum)
+    : (explicitEpisodeDuration !== null ? round3(explicitEpisodeDuration) : null);
+
+  const plannedSec = allHavePlanned ? round3(plannedSum) : null;
+  const expectedSec = targetTotal !== null
+    ? targetTotal
+    : (allHaveExpected && clipReports.length > 0 ? round3(expectedSum) : plannedSec);
+
+  const finalActualSec = actualSec !== null ? round3(actualSec) : null;
+  const refActual = finalActualSec !== null ? finalActualSec : plannedSec;
+  const driftSec = (refActual !== null && expectedSec !== null)
+    ? round3(refActual - expectedSec)
+    : null;
+  const withinTolerance = driftSec !== null ? Math.abs(driftSec) <= maxDriftSec : null;
+
+  return {
+    targetDurationSec: targetTotal,
+    report: {
+      alignToSpec,
+      trimMode,
+      maxDriftSec,
+      expectedSec,
+      plannedSec,
+      actualSec: finalActualSec,
+      driftSec,
+      withinTolerance,
+      trimmedCount,
+      clips: clipReports.map((c) => ({
+        index: c.index,
+        path: c.path,
+        nodeId: c.nodeId || null,
+        shotId: c.shotId || null,
+        sourceDurationSec: c.sourceDurationSec,
+        targetDurationSec: c.targetDurationSec,
+        startSec: c.effectiveStartSec,
+        durationSec: c.effectiveDurationSec,
+        trimMode: c.trimMode,
+        trimmed: c.trimmed,
+        driftSec: (c.effectiveDurationSec !== null && c.targetDurationSec !== null)
+          ? round3(c.effectiveDurationSec - c.targetDurationSec)
+          : null,
+      })),
+    },
+  };
+}
+
 function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
   const rootInfo = resolveProjectRoot(dataDir, projectId);
   if (!rootInfo.ok) return { ok: false, status: 400, error: rootInfo.error };
@@ -537,22 +906,92 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
   const outCheck = safeOutputName(opts.outputName || opts.filename);
   if (!outCheck.ok) return { ok: false, status: 400, error: outCheck.error };
 
-  const clipSource = loadClipsFromOptsOrTimeline(dataDir, rootInfo.projectId, opts);
+  const trimCheck = normalizeTrimMode(opts.trimMode);
+  if (!trimCheck.ok) return trimCheck;
+  const trimMode = trimCheck.value;
+
+  const driftCheck = normalizeMaxDriftSec(opts.maxDriftSec);
+  if (!driftCheck.ok) return driftCheck;
+  const maxDriftSec = driftCheck.value;
+
+  const alignToSpec = opts.alignToSpec !== false;
+
+  const specLoaded = loadEpisodeSpecSafe(dataDir, rootInfo.projectId, opts);
+  if (!specLoaded.ok) return specLoaded;
+  const spec = specLoaded.spec;
+  const specIndex = spec ? buildSpecDurationIndex(spec) : null;
+
+  const clipSource = loadClipsFromOptsOrTimeline(dataDir, rootInfo.projectId, opts, spec);
   if (!clipSource.ok) return clipSource;
 
   const ffprobeBin = String(opts.ffprobeBin || process.env.FFPROBE_PATH || 'ffprobe');
   const resolvedClips = [];
-  for (const clip of clipSource.clips) {
+  const clipReports = [];
+  const totalClips = clipSource.clips.length;
+
+  for (let i = 0; i < totalClips; i += 1) {
+    const clip = clipSource.clips[i];
     const checked = resolveSafeProjectInput(dataDir, rootInfo.projectId, clip.path);
     if (!checked.ok) return checked;
     const probe = probeClipMediaSync(checked.path, ffprobeBin);
+
+    const specShot = lookupSpecShot(specIndex, {
+      shotId: clip.shotId || '',
+      nodeId: clip.nodeId || '',
+      index: i,
+      totalClips,
+    });
+
+    const explicitStart = toNonNegativeNum(clip.startSec);
+    const explicitDuration = toPositiveNum(clip.durationSec);
+    const clipTarget = toPositiveNum(clip.targetDurationSec);
+    const specTarget = specShot?.durationSec ?? null;
+    const hasSpecOverride = specTarget !== null;
+    const targetDurationSec = specTarget ?? clipTarget ?? explicitDuration;
+
+    let clipTrimMode = trimMode;
+    if (clip.trimMode) {
+      const cTrimCheck = normalizeTrimMode(clip.trimMode);
+      if (!cTrimCheck.ok) return cTrimCheck;
+      clipTrimMode = cTrimCheck.value;
+    }
+
+    const win = resolveClipTrimWindow({
+      startSec: clip.startSec,
+      durationSec: clip.durationSec,
+      targetDurationSec,
+      probedDurationSec: probe.durationSec,
+      trimMode: clipTrimMode,
+      alignToSpec,
+      hasExplicitStart: explicitStart !== null,
+      hasExplicitDuration: explicitDuration !== null,
+      hasSpecOverride,
+    });
+
     resolvedClips.push({
       path: checked.path,
       relativePath: checked.relativePath,
-      startSec: clip.startSec,
-      durationSec: clip.durationSec,
+      nodeId: clip.nodeId || null,
+      shotId: clip.shotId || specShot?.shotId || null,
+      startSec: win.startSec,
+      durationSec: win.durationSec,
+      targetDurationSec: win.targetDurationSec,
       hasAudio: probe.hasAudio,
       probedDurationSec: probe.durationSec,
+      trimMode: win.trimMode,
+    });
+
+    clipReports.push({
+      index: i,
+      path: checked.relativePath,
+      nodeId: clip.nodeId || null,
+      shotId: clip.shotId || specShot?.shotId || null,
+      sourceDurationSec: probe.durationSec !== null ? round3(probe.durationSec) : null,
+      targetDurationSec: win.targetDurationSec,
+      effectiveStartSec: win.effectiveStartSec,
+      effectiveDurationSec: win.effectiveDurationSec,
+      trimMode: win.trimMode,
+      trimmed: win.trimmed,
     });
   }
 
@@ -606,19 +1045,35 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
     durationSec: opts.durationSec,
     subtitlePath: resolvedSub?.path,
     subtitleMode: opts.subtitleMode,
+    alignToSpec,
+    trimMode,
   });
   if (!plan.ok) return plan;
+
+  const explicitEpisodeDuration = toPositiveNum(opts.durationSec);
+  const durationMeta = buildDurationReport({
+    alignToSpec,
+    trimMode,
+    maxDriftSec,
+    clipReports,
+    explicitEpisodeDuration,
+    actualSec: null,
+  });
 
   return {
     ok: true,
     projectId: rootInfo.projectId,
     source: clipSource.source,
+    specSource: specLoaded.source,
     exportsDir,
     outputPath,
     relativePath,
     resolvedClips,
     resolvedBgm,
     resolvedSub,
+    ffprobeBin,
+    targetDurationSec: durationMeta.targetDurationSec,
+    durationReport: durationMeta.report,
     plan,
   };
 }
@@ -634,6 +1089,7 @@ export function previewRenderPlan(dataDir, projectId = 'default', opts = {}) {
     status: 200,
     projectId: prep.projectId,
     source: prep.source,
+    specSource: prep.specSource,
     outputPath: prep.outputPath,
     relativePath: prep.relativePath,
     clipCount: prep.plan.clipCount,
@@ -643,6 +1099,8 @@ export function previewRenderPlan(dataDir, projectId = 'default', opts = {}) {
     height: prep.plan.height,
     fps: prep.plan.fps,
     hasAudio: prep.plan.hasAudio,
+    targetDurationSec: prep.targetDurationSec,
+    durationReport: prep.durationReport,
     ffmpegArgs: prep.plan.args,
   };
 }
@@ -708,11 +1166,79 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
     const sha256 = sha256File(tmpOutputPath);
     fs.renameSync(tmpOutputPath, prep.outputPath);
 
+    const outProbe = probeClipMediaSync(prep.outputPath, prep.ffprobeBin);
+    const actualSec = outProbe.durationSec !== null ? round3(outProbe.durationSec) : null;
+    const expectedSec = prep.durationReport.expectedSec;
+    const refActual = actualSec !== null ? actualSec : prep.durationReport.plannedSec;
+    const driftSec = (refActual !== null && expectedSec !== null)
+      ? round3(refActual - expectedSec)
+      : null;
+    const withinTolerance = driftSec !== null
+      ? Math.abs(driftSec) <= prep.durationReport.maxDriftSec
+      : null;
+    const durationReport = {
+      ...prep.durationReport,
+      actualSec,
+      driftSec,
+      withinTolerance,
+    };
+
+    const expectedAspectRatio = (opts.width && opts.height)
+      ? `${prep.plan.width}:${prep.plan.height}`
+      : prep.plan.aspectRatio;
+    const qcOverrides = opts.qc && typeof opts.qc === 'object' ? opts.qc : {};
+    let qc = null;
+    const warnings = [];
+    if (opts.runQc !== false && opts.qc !== false) {
+      try {
+        qc = await runEpisodeQc(dataDir, prep.projectId, {
+          filePath: prep.relativePath,
+          expectedDurationSec: prep.targetDurationSec ?? durationReport.expectedSec ?? undefined,
+          maxDurationDriftSec: durationReport.maxDriftSec,
+          expectedAspectRatio,
+          requireAudio: prep.plan.hasAudio,
+          ffprobeBin: prep.ffprobeBin,
+          ffmpegBin,
+          ...qcOverrides,
+        });
+        if (!qc || qc.ok === false) {
+          warnings.push({
+            code: qc?.error || 'QC_FAILED',
+            severity: 'warning',
+            message: qc?.detail || `Episode QC failed to execute (${qc?.error || 'unknown'})`,
+          });
+        } else if (Array.isArray(qc.issues) && qc.issues.length > 0) {
+          for (const issue of qc.issues) {
+            warnings.push({
+              code: issue.code || 'QC_ISSUE',
+              severity: issue.severity || 'warning',
+              message: issue.message || String(issue.code || 'QC issue'),
+              ...(issue.detail !== undefined ? { detail: issue.detail } : {}),
+            });
+          }
+        }
+      } catch (qcErr) {
+        qc = {
+          ok: false,
+          passed: false,
+          verdict: 'error',
+          error: 'QC_EXCEPTION',
+          detail: String(qcErr?.message || qcErr).slice(0, 500),
+        };
+        warnings.push({
+          code: 'QC_EXCEPTION',
+          severity: 'warning',
+          message: qc.detail,
+        });
+      }
+    }
+
     return {
       ok: true,
       status: 200,
       projectId: prep.projectId,
       source: prep.source,
+      specSource: prep.specSource,
       outputPath: prep.outputPath,
       relativePath: prep.relativePath,
       bytes: stat.size,
@@ -724,6 +1250,10 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
       height: prep.plan.height,
       fps: prep.plan.fps,
       hasAudio: prep.plan.hasAudio,
+      targetDurationSec: prep.targetDurationSec,
+      durationReport,
+      qc,
+      warnings,
       ffmpegArgs: prep.plan.args,
     };
   } catch (err) {

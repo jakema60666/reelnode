@@ -122,7 +122,7 @@ test('renderEpisodeMp4 burns subtitles safely from path with spaces, colons, quo
   assert.ok(res.bytes > 0);
 });
 
-test('studio-r18.js aligns /api/production/state keys and MCP exposes 38 matching schema/handler pairs', async () => {
+test('studio-r18.js aligns /api/production/state keys and MCP exposes 39 matching schema/handler pairs', async () => {
   const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'studio-r18.js'), 'utf-8');
   assert.ok(studioJs.includes('gRes.data.lockedAspectRatio'), 'studio-r18.js should read lockedAspectRatio');
   assert.ok(studioJs.includes('shot.drafts'), 'studio-r18.js should extract nested shot.drafts');
@@ -140,7 +140,7 @@ test('studio-r18.js aligns /api/production/state keys and MCP exposes 38 matchin
   const resp = JSON.parse(stdout.trim());
   const handlerNames = (resp?.result?.tools || []).map((t) => t.name).sort();
   const schemaNames = Object.keys(MCP_TOOL_SCHEMAS).sort();
-  assert.equal(handlerNames.length, 38);
+  assert.equal(handlerNames.length, 39);
   assert.deepEqual(handlerNames, schemaNames);
 });
 

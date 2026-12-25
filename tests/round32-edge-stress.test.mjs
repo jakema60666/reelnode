@@ -42,7 +42,7 @@ test('Round 32: doctor.mjs handles missing ffmpeg/ffprobe cleanly with actionabl
     assert.equal(res.status, 0);
     assert.match(res.stdout, /\[WARN\] FFmpeg & ffprobe toolchain: ffmpeg=missing, ffprobe=missing/);
     assert.match(res.stdout, /Install system ffmpeg/i);
-    assert.match(res.stdout, /MCP tool schemas \(38\)/);
+    assert.match(res.stdout, /MCP tool schemas \(39\)/);
   } finally {
     fs.rmSync(tmpBin, { recursive: true, force: true });
   }

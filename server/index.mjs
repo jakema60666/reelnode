@@ -106,6 +106,10 @@ import {
   createEpisodeRenderMcpHandlers,
 } from './episodeRenderer.mjs';
 import {
+  runEpisodeQc,
+  createEpisodeQcMcpHandlers,
+} from './episodeQc.mjs';
+import {
   getEpisodeSpec,
   saveEpisodeSpec,
   parseScriptToEpisodeSpec,
@@ -144,6 +148,7 @@ const mcpHandlers = {
   ...createOrchestratorMcpHandlers(config.dataDir),
   ...createTimelineMcpHandlers(config.dataDir),
   ...createEpisodeRenderMcpHandlers(config.dataDir),
+  ...createEpisodeQcMcpHandlers(config.dataDir),
   ...createEpisodeSpecMcpHandlers(config.dataDir),
   ...createH3McpHandlers(),
 };
@@ -685,6 +690,20 @@ const server = http.createServer(async (req, res) => {
       if (out.ok) {
         eventBus.emit(projectId, { op: 'render_episode_mp4', output: out.relativePath, bytes: out.bytes }, String(req.headers['x-client-id'] || 'renderer'));
       }
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/exports/qc' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const safeBody = { ...body };
+      delete safeBody.ffprobeBin;
+      delete safeBody.ffmpegBin;
+      const out = await runEpisodeQc(config.dataDir, projectId, safeBody);
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
