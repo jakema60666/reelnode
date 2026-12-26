@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   QUEUE_MODALITIES,
   DEFAULT_CONCURRENCY_CAP,
@@ -8,127 +9,742 @@ import {
   transitionQueueTask,
   summarizeQueue,
 } from '../src/core/yingceParity.js';
+import {
+  DEFAULT_LEASE_MS,
+  DEFAULT_MAX_ATTEMPTS,
+  FIXED_MODALITY_ENGINES,
+  getFixedEngine,
+  normalizeExecutorFields,
+  canClaimTask,
+  isLeaseExpired,
+  getRetryDecision,
+  computeCheckpointResume,
+} from '../src/core/executorProtocol.js';
 
 function queueFilePath(dataDir) {
   return path.resolve(dataDir, 'task-queue.json');
 }
 
-function readQueueTasks(dataDir) {
+function nowIso(nowInput) {
+  if (nowInput === undefined || nowInput === null || nowInput === '') {
+    return new Date().toISOString();
+  }
+  const d = new Date(nowInput);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : new Date().toISOString();
+}
+
+function nowMs(nowInput) {
+  return Date.parse(nowIso(nowInput));
+}
+
+function hydrateTask(task) {
+  if (!task || typeof task !== 'object') return task;
+  const execFields = normalizeExecutorFields(task);
+  return {
+    ...task,
+    ...execFields,
+  };
+}
+
+function readQueueState(dataDir) {
   const file = queueFilePath(dataDir);
-  if (!fs.existsSync(file)) return [];
+  if (!fs.existsSync(file)) return { tasks: [], executors: [] };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    return Array.isArray(parsed?.tasks) ? parsed.tasks : [];
+    const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks.map(hydrateTask) : [];
+    const executors = Array.isArray(parsed?.executors) ? parsed.executors : [];
+    return { tasks, executors };
   } catch {
-    return [];
+    return { tasks: [], executors: [] };
   }
 }
 
-function writeQueueTasksAtomic(dataDir, tasks) {
+function writeQueueStateAtomic(dataDir, state) {
   const file = queueFilePath(dataDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  const tasks = (state.tasks || []).map(hydrateTask);
+  const executors = Array.isArray(state.executors) ? state.executors : [];
   fs.writeFileSync(tmp, JSON.stringify({
-    version: '1.0',
+    version: '1.1',
     concurrencyCap: DEFAULT_CONCURRENCY_CAP,
+    fixedEngines: FIXED_MODALITY_ENGINES,
     updatedAt: new Date().toISOString(),
+    executors,
     tasks,
   }, null, 2) + '\n', 'utf-8');
   fs.renameSync(tmp, file);
 }
 
-function promoteQueuedTasks(tasks, caps = {}) {
+function promoteQueuedTasks(tasks, caps = {}, nowInput) {
+  const ts = nowMs(nowInput);
   for (const t of tasks) {
     if (t.status !== 'queued') continue;
+    if (t.phase === 'retry_wait' && t.nextRetryAt && Date.parse(t.nextRetryAt) > ts) continue;
     if (canStartNextTask(tasks, t.modality, caps)) {
-      const tr = transitionQueueTask(t, 'running', { progress: Math.max(10, Number(t.progress) || 0) });
-      if (tr.ok) Object.assign(t, tr.task);
+      const tr = transitionQueueTask(t, 'running', {
+        progress: Math.max(10, Number(t.progress) || 0),
+        phase: 'running',
+        nextRetryAt: '',
+      });
+      if (tr.ok) {
+        Object.assign(t, hydrateTask({
+          ...tr.task,
+          attempt: tr.task.attempts,
+        }));
+      }
     }
   }
   return tasks;
 }
 
+function mergeCheckpoint(existing, patchCheckpoint, lastCompletedStep, tsIso) {
+  const base = (existing && typeof existing === 'object')
+    ? { ...existing, data: existing.data && typeof existing.data === 'object' ? { ...existing.data } : {} }
+    : { step: 0, totalSteps: 3, lastCompletedStep: '', data: {}, updatedAt: tsIso };
+  if (patchCheckpoint && typeof patchCheckpoint === 'object') {
+    if (Number.isFinite(Number(patchCheckpoint.step))) {
+      base.step = Math.max(base.step, Math.floor(Number(patchCheckpoint.step)));
+    }
+    if (Number.isFinite(Number(patchCheckpoint.totalSteps))) {
+      base.totalSteps = Math.max(1, Math.floor(Number(patchCheckpoint.totalSteps)));
+    }
+    if (patchCheckpoint.lastCompletedStep !== undefined && String(patchCheckpoint.lastCompletedStep).trim()) {
+      base.lastCompletedStep = String(patchCheckpoint.lastCompletedStep).trim();
+    }
+    if (patchCheckpoint.data && typeof patchCheckpoint.data === 'object') {
+      base.data = { ...base.data, ...patchCheckpoint.data };
+    }
+  }
+  if (lastCompletedStep !== undefined && String(lastCompletedStep).trim()) {
+    base.lastCompletedStep = String(lastCompletedStep).trim();
+  }
+  base.updatedAt = tsIso;
+  return base;
+}
+
+function touchExecutor(executors, executorId, tsIso, extra = {}) {
+  const id = String(executorId || '').trim();
+  if (!id) return executors;
+  const idx = executors.findIndex((e) => e.executorId === id);
+  const base = {
+    executorId: id,
+    label: String(extra.label || (idx >= 0 ? executors[idx].label : id)),
+    kind: String(extra.kind || (idx >= 0 ? executors[idx].kind : 'worker')),
+    modalities: Array.isArray(extra.modalities) && extra.modalities.length
+      ? extra.modalities
+      : (idx >= 0 && Array.isArray(executors[idx].modalities) ? executors[idx].modalities : ['text', 'image', 'video', 'audio']),
+    lastHeartbeatAt: tsIso,
+    registeredAt: idx >= 0 ? executors[idx].registeredAt : tsIso,
+  };
+  if (idx >= 0) executors[idx] = { ...executors[idx], ...base };
+  else executors.push(base);
+  return executors;
+}
+
+export function listExecutors(dataDir) {
+  const { tasks, executors } = readQueueState(dataDir);
+  const enriched = executors.map((ex) => {
+    const activeTasks = tasks.filter((t) => t.executorId === ex.executorId && (t.status === 'running' || t.phase === 'claimed'));
+    return {
+      ...ex,
+      activeCount: activeTasks.length,
+      activeTaskIds: activeTasks.map((t) => t.id),
+    };
+  });
+  return {
+    ok: true,
+    fixedEngines: FIXED_MODALITY_ENGINES,
+    executors: enriched,
+    summary: summarizeQueue(tasks),
+  };
+}
+
+export function registerExecutor(dataDir, descriptor = {}) {
+  const executorId = String(descriptor.executorId || descriptor.id || '').trim();
+  if (!executorId) {
+    return { ok: false, status: 400, error: 'EXECUTOR_ID_REQUIRED' };
+  }
+  const state = readQueueState(dataDir);
+  const tsIso = nowIso(descriptor.now);
+  touchExecutor(state.executors, executorId, tsIso, descriptor);
+  writeQueueStateAtomic(dataDir, state);
+  const saved = state.executors.find((e) => e.executorId === executorId);
+  return {
+    ok: true,
+    status: 200,
+    executor: saved,
+    fixedEngines: FIXED_MODALITY_ENGINES,
+  };
+}
+
 export function listQueueTasks(dataDir, options = {}) {
-  const tasks = readQueueTasks(dataDir);
+  const { tasks, executors } = readQueueState(dataDir);
   const modality = String(options.modality || '').trim().toLowerCase();
   const filtered = modality ? tasks.filter((t) => t.modality === modality) : tasks;
   return {
     ok: true,
     modalities: QUEUE_MODALITIES,
+    fixedEngines: FIXED_MODALITY_ENGINES,
+    executors,
     summary: summarizeQueue(tasks, options.caps),
     tasks: filtered,
   };
 }
 
 export function enqueueQueueTask(dataDir, rawTask = {}, options = {}) {
-  const tasks = readQueueTasks(dataDir);
-  const task = createQueueTask({ ...rawTask, status: 'queued' });
-  tasks.unshift(task);
-  if (options.autoStart !== false) {
-    promoteQueuedTasks(tasks, options.caps);
+  const state = readQueueState(dataDir);
+  const baseTask = createQueueTask({ ...rawTask, status: 'queued' });
+  const engine = getFixedEngine(baseTask.modality);
+  const task = hydrateTask({
+    ...baseTask,
+    provider: engine.provider,
+    engineId: engine.engineId,
+    engineLabel: engine.label,
+    mode: engine.mode,
+    maxAttempts: Math.max(1, Number(rawTask.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS),
+    phase: 'queued',
+    checkpoint: rawTask.checkpoint || { step: 0, totalSteps: Number(rawTask.totalSteps) || 3, lastCompletedStep: '', data: {} },
+    idempotencyKey: String(rawTask.idempotencyKey || '').trim(),
+  });
+  state.tasks.unshift(task);
+  if (options.autoStart !== false && rawTask.autoStart !== false) {
+    promoteQueuedTasks(state.tasks, options.caps, options.now);
   }
-  writeQueueTasksAtomic(dataDir, tasks);
-  const saved = tasks.find((t) => t.id === task.id) || task;
+  writeQueueStateAtomic(dataDir, state);
+  const saved = state.tasks.find((t) => t.id === task.id) || task;
   return {
     ok: true,
     status: 201,
     task: saved,
-    summary: summarizeQueue(tasks, options.caps),
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function claimQueueTask(dataDir, options = {}) {
+  const executorId = String(options.executorId || '').trim();
+  if (!executorId) {
+    return { ok: false, status: 400, error: 'EXECUTOR_ID_REQUIRED' };
+  }
+  const leaseMs = Math.max(1000, Number(options.leaseMs ?? DEFAULT_LEASE_MS) || DEFAULT_LEASE_MS);
+  const tsIso = nowIso(options.now);
+  const ts = nowMs(options.now);
+  const state = readQueueState(dataDir);
+  const targetId = String(options.taskId || '').trim();
+  const filterModality = String(options.modality || '').trim().toLowerCase();
+  const allowedMods = Array.isArray(options.modalities) && options.modalities.length
+    ? new Set(options.modalities.map((m) => String(m).toLowerCase()))
+    : null;
+
+  let idx = -1;
+  let lastDenied = null;
+
+  if (targetId) {
+    idx = state.tasks.findIndex((t) => t.id === targetId);
+    if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${targetId}` };
+    const check = canClaimTask(state.tasks[idx], executorId, ts);
+    if (!check.ok) {
+      return {
+        ok: false,
+        status: check.reason === 'LEASE_HELD' ? 409 : 409,
+        error: check.reason,
+        holder: check.holder || '',
+        leaseExpiresAt: check.leaseExpiresAt || '',
+        nextRetryAt: check.nextRetryAt || '',
+        task: state.tasks[idx],
+      };
+    }
+  } else {
+    for (let i = 0; i < state.tasks.length; i += 1) {
+      const candidate = state.tasks[i];
+      if (filterModality && candidate.modality !== filterModality) continue;
+      if (allowedMods && !allowedMods.has(candidate.modality)) continue;
+      const check = canClaimTask(candidate, executorId, ts);
+      if (check.ok) {
+        idx = i;
+        break;
+      }
+      lastDenied = check;
+    }
+    if (idx < 0) {
+      return {
+        ok: true,
+        status: 200,
+        claimed: false,
+        task: null,
+        reason: lastDenied?.reason || 'NO_CLAIMABLE_TASK',
+        summary: summarizeQueue(state.tasks, options.caps),
+      };
+    }
+  }
+
+  const current = state.tasks[idx];
+  const engine = getFixedEngine(current.modality);
+  const leaseToken = `lease_${crypto.randomBytes(8).toString('hex')}`;
+  const leaseExpiresAt = new Date(ts + leaseMs).toISOString();
+  const isRenewal = (current.status === 'running' || current.phase === 'claimed') && current.executorId === executorId && !isLeaseExpired(current, ts);
+  const nextAttempts = isRenewal ? Math.max(1, Number(current.attempts) || 1) : (Number(current.attempts) || 0) + 1;
+  const resumeInfo = computeCheckpointResume(current);
+
+  const updated = hydrateTask({
+    ...current,
+    provider: engine.provider,
+    engineId: engine.engineId,
+    engineLabel: engine.label,
+    mode: engine.mode,
+    status: 'running',
+    phase: 'claimed',
+    executorId,
+    leaseToken,
+    leaseExpiresAt,
+    heartbeatAt: tsIso,
+    attempts: nextAttempts,
+    attempt: nextAttempts,
+    nextRetryAt: '',
+    failureKind: '',
+    failureLabel: '',
+    failureAction: '',
+    needsHuman: false,
+    retryable: false,
+    error: '',
+    updatedAt: tsIso,
+  });
+
+  state.tasks[idx] = updated;
+  touchExecutor(state.executors, executorId, tsIso, { modalities: options.modalities });
+  writeQueueStateAtomic(dataDir, state);
+
+  return {
+    ok: true,
+    status: 200,
+    claimed: true,
+    reclaimed: isLeaseExpired(current, ts),
+    leaseToken,
+    leaseExpiresAt,
+    resumeFrom: resumeInfo,
+    task: updated,
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function heartbeatQueueTask(dataDir, taskId, options = {}) {
+  const id = String(taskId || '').trim();
+  const executorId = String(options.executorId || '').trim();
+  const leaseToken = String(options.leaseToken || '').trim();
+  const leaseMs = Math.max(1000, Number(options.leaseMs ?? DEFAULT_LEASE_MS) || DEFAULT_LEASE_MS);
+  const tsIso = nowIso(options.now);
+  const ts = nowMs(options.now);
+
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+
+  if (current.status !== 'running' && current.phase !== 'claimed') {
+    return { ok: false, status: 409, error: `TASK_NOT_RUNNING:${current.status}` };
+  }
+  if (executorId && current.executorId && current.executorId !== executorId) {
+    return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
+  }
+  if (leaseToken && current.leaseToken && current.leaseToken !== leaseToken) {
+    return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
+  }
+
+  const checkpoint = mergeCheckpoint(current.checkpoint, options.checkpoint, options.lastCompletedStep, tsIso);
+  const progress = options.progress !== undefined
+    ? Math.max(0, Math.min(100, Number(options.progress)))
+    : Math.max(Number(current.progress) || 0, Math.round((checkpoint.step / checkpoint.totalSteps) * 100));
+  const leaseExpiresAt = new Date(ts + leaseMs).toISOString();
+
+  const updated = hydrateTask({
+    ...current,
+    status: 'running',
+    phase: 'running',
+    progress,
+    heartbeatAt: tsIso,
+    leaseExpiresAt,
+    checkpoint,
+    lastCompletedStep: checkpoint.lastCompletedStep,
+    updatedAt: tsIso,
+  });
+
+  state.tasks[idx] = updated;
+  if (executorId || current.executorId) {
+    touchExecutor(state.executors, executorId || current.executorId, tsIso);
+  }
+  writeQueueStateAtomic(dataDir, state);
+
+  return {
+    ok: true,
+    status: 200,
+    leaseExpiresAt,
+    task: updated,
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function completeQueueTask(dataDir, taskId, options = {}) {
+  const id = String(taskId || '').trim();
+  const executorId = String(options.executorId || '').trim();
+  const leaseToken = String(options.leaseToken || '').trim();
+  const idempotencyKey = String(options.idempotencyKey || '').trim();
+  const tsIso = nowIso(options.now);
+
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+
+  // Idempotent callback check
+  if (current.status === 'succeeded') {
+    if (!idempotencyKey || !current.idempotencyKey || current.idempotencyKey === idempotencyKey) {
+      return {
+        ok: true,
+        status: 200,
+        idempotent: true,
+        task: current,
+        summary: summarizeQueue(state.tasks, options.caps),
+      };
+    }
+    return { ok: false, status: 409, error: 'IDEMPOTENCY_KEY_CONFLICT', task: current };
+  }
+
+  if (current.status === 'running' || current.phase === 'claimed') {
+    if (executorId && current.executorId && current.executorId !== executorId) {
+      return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
+    }
+    if (leaseToken && current.leaseToken && current.leaseToken !== leaseToken) {
+      return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
+    }
+  } else if (current.status !== 'queued') {
+    return { ok: false, status: 409, error: `CANNOT_COMPLETE_FROM_STATUS:${current.status}` };
+  }
+
+  const checkpoint = mergeCheckpoint(
+    current.checkpoint,
+    options.checkpoint || { step: current.checkpoint?.totalSteps || 3 },
+    options.lastCompletedStep || 'completed',
+    tsIso,
+  );
+  const resultPayload = {
+    ...(options.result && typeof options.result === 'object' ? options.result : { output: options.result ?? null }),
+    completedAt: tsIso,
+    idempotencyKey: idempotencyKey || current.idempotencyKey || '',
+    provider: getFixedEngine(current.modality).provider,
+    engineId: getFixedEngine(current.modality).engineId,
+  };
+
+  const updated = hydrateTask({
+    ...current,
+    status: 'succeeded',
+    phase: 'completed',
+    progress: 100,
+    error: '',
+    failureKind: '',
+    failureLabel: '',
+    failureAction: '',
+    needsHuman: false,
+    retryable: false,
+    nextRetryAt: '',
+    leaseToken: '',
+    leaseExpiresAt: '',
+    heartbeatAt: tsIso,
+    checkpoint,
+    lastCompletedStep: checkpoint.lastCompletedStep,
+    idempotencyKey: idempotencyKey || current.idempotencyKey || '',
+    result: resultPayload,
+    updatedAt: tsIso,
+  });
+
+  state.tasks[idx] = updated;
+  writeQueueStateAtomic(dataDir, state);
+
+  return {
+    ok: true,
+    status: 200,
+    idempotent: false,
+    task: updated,
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function failQueueTask(dataDir, taskId, options = {}) {
+  const id = String(taskId || '').trim();
+  const executorId = String(options.executorId || '').trim();
+  const leaseToken = String(options.leaseToken || '').trim();
+  const tsIso = nowIso(options.now);
+
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+
+  if (current.status === 'succeeded') {
+    return { ok: false, status: 409, error: 'TASK_ALREADY_SUCCEEDED', task: current };
+  }
+  if (current.status === 'running' || current.phase === 'claimed') {
+    if (executorId && current.executorId && current.executorId !== executorId) {
+      return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
+    }
+    if (leaseToken && current.leaseToken && current.leaseToken !== leaseToken) {
+      return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
+    }
+  }
+
+  const effectiveAttempts = Math.max(1, Number(current.attempts) || 1);
+  const maxAttempts = Math.max(1, Number(options.maxAttempts ?? current.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS);
+  const decision = getRetryDecision(
+    {
+      kind: options.kind || options.failureKind,
+      code: options.code,
+      statusCode: options.statusCode,
+      message: options.error || options.message || '',
+    },
+    effectiveAttempts,
+    {
+      maxAttempts,
+      baseDelayMs: options.baseDelayMs,
+      maxDelayMs: options.maxDelayMs,
+      now: tsIso,
+    },
+  );
+
+  const checkpoint = mergeCheckpoint(current.checkpoint, options.checkpoint, options.lastCompletedStep, tsIso);
+
+  const updated = hydrateTask({
+    ...current,
+    status: decision.nextStatus,
+    phase: decision.nextPhase,
+    error: decision.message,
+    failureKind: decision.kind,
+    failureLabel: decision.label,
+    failureAction: decision.action,
+    retryable: decision.shouldAutoRetry,
+    needsHuman: decision.needsHuman,
+    attempts: effectiveAttempts,
+    attempt: effectiveAttempts,
+    maxAttempts,
+    nextRetryAt: decision.nextRetryAt,
+    leaseToken: '',
+    leaseExpiresAt: '',
+    checkpoint,
+    lastCompletedStep: checkpoint.lastCompletedStep,
+    updatedAt: tsIso,
+  });
+
+  state.tasks[idx] = updated;
+  writeQueueStateAtomic(dataDir, state);
+
+  return {
+    ok: true,
+    status: 200,
+    decision,
+    task: updated,
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function releaseQueueTaskLease(dataDir, taskId, options = {}) {
+  const id = String(taskId || '').trim();
+  const executorId = String(options.executorId || '').trim();
+  const tsIso = nowIso(options.now);
+
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+
+  if (current.status === 'succeeded' || current.status === 'cancelled') {
+    return { ok: false, status: 409, error: `TASK_TERMINAL:${current.status}` };
+  }
+  if (executorId && current.executorId && current.executorId !== executorId && !options.force) {
+    return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
+  }
+
+  const updated = hydrateTask({
+    ...current,
+    status: 'queued',
+    phase: 'queued',
+    executorId: '',
+    leaseToken: '',
+    leaseExpiresAt: '',
+    error: options.reason ? String(options.reason) : current.error,
+    updatedAt: tsIso,
+  });
+
+  state.tasks[idx] = updated;
+  writeQueueStateAtomic(dataDir, state);
+
+  return {
+    ok: true,
+    status: 200,
+    resumeFrom: computeCheckpointResume(updated),
+    task: updated,
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function resumeQueueTask(dataDir, taskId, options = {}) {
+  const id = String(taskId || '').trim();
+  const tsIso = nowIso(options.now);
+
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+
+  if (current.status === 'succeeded') {
+    return { ok: false, status: 409, error: 'TASK_ALREADY_SUCCEEDED', task: current };
+  }
+
+  const resumeInfo = computeCheckpointResume(current);
+  const engine = getFixedEngine(current.modality);
+  const progress = Math.max(
+    Number(current.progress) || 0,
+    Math.round((resumeInfo.completedStep / resumeInfo.totalSteps) * 100),
+  );
+
+  const updated = hydrateTask({
+    ...current,
+    provider: engine.provider,
+    engineId: engine.engineId,
+    engineLabel: engine.label,
+    mode: engine.mode,
+    status: 'queued',
+    phase: 'queued',
+    progress: current.status === 'cancelled' ? 0 : progress,
+    error: '',
+    failureKind: '',
+    failureLabel: '',
+    failureAction: '',
+    retryable: false,
+    needsHuman: false,
+    nextRetryAt: '',
+    executorId: '',
+    leaseToken: '',
+    leaseExpiresAt: '',
+    updatedAt: tsIso,
+  });
+
+  state.tasks[idx] = updated;
+  writeQueueStateAtomic(dataDir, state);
+
+  return {
+    ok: true,
+    status: 200,
+    resumeFrom: resumeInfo,
+    task: updated,
+    summary: summarizeQueue(state.tasks, options.caps),
+  };
+}
+
+export function reclaimExpiredLeases(dataDir, options = {}) {
+  const tsIso = nowIso(options.now);
+  const ts = nowMs(options.now);
+  const state = readQueueState(dataDir);
+  const reclaimedIds = [];
+
+  for (let i = 0; i < state.tasks.length; i += 1) {
+    const t = state.tasks[i];
+    if ((t.status === 'running' || t.phase === 'claimed') && isLeaseExpired(t, ts)) {
+      state.tasks[i] = hydrateTask({
+        ...t,
+        status: 'queued',
+        phase: 'queued',
+        executorId: '',
+        leaseToken: '',
+        leaseExpiresAt: '',
+        error: '租约超时，已自动回收等待续跑',
+        updatedAt: tsIso,
+      });
+      reclaimedIds.push(t.id);
+    }
+  }
+
+  if (reclaimedIds.length > 0) {
+    writeQueueStateAtomic(dataDir, state);
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    reclaimedCount: reclaimedIds.length,
+    reclaimedIds,
+    summary: summarizeQueue(state.tasks, options.caps),
   };
 }
 
 export function cancelQueueTask(dataDir, taskId, options = {}) {
   const id = String(taskId || '').trim();
-  const tasks = readQueueTasks(dataDir);
-  const idx = tasks.findIndex((t) => t.id === id);
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
-  const tr = transitionQueueTask(tasks[idx], 'cancelled', { error: options.reason || '用户已取消' });
+  const tr = transitionQueueTask(state.tasks[idx], 'cancelled', {
+    error: options.reason || '用户已取消',
+    phase: 'cancelled',
+    leaseToken: '',
+    leaseExpiresAt: '',
+    nextRetryAt: '',
+  });
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
-  tasks[idx] = tr.task;
-  promoteQueuedTasks(tasks, options.caps);
-  writeQueueTasksAtomic(dataDir, tasks);
+  state.tasks[idx] = hydrateTask(tr.task);
+  promoteQueuedTasks(state.tasks, options.caps, options.now);
+  writeQueueStateAtomic(dataDir, state);
   return {
     ok: true,
     status: 200,
-    task: tasks[idx],
-    summary: summarizeQueue(tasks, options.caps),
+    task: state.tasks[idx],
+    summary: summarizeQueue(state.tasks, options.caps),
   };
 }
 
 export function retryQueueTask(dataDir, taskId, options = {}) {
   const id = String(taskId || '').trim();
-  const tasks = readQueueTasks(dataDir);
-  const idx = tasks.findIndex((t) => t.id === id);
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
-  const tr = transitionQueueTask(tasks[idx], 'queued', { error: '', progress: 0 });
+  const tr = transitionQueueTask(state.tasks[idx], 'queued', {
+    error: '',
+    progress: 0,
+    phase: 'queued',
+    failureKind: '',
+    failureLabel: '',
+    failureAction: '',
+    needsHuman: false,
+    retryable: false,
+    nextRetryAt: '',
+    executorId: '',
+    leaseToken: '',
+    leaseExpiresAt: '',
+  });
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
-  tasks[idx] = tr.task;
+  state.tasks[idx] = hydrateTask(tr.task);
   if (options.autoStart !== false) {
-    promoteQueuedTasks(tasks, options.caps);
+    promoteQueuedTasks(state.tasks, options.caps, options.now);
   }
-  writeQueueTasksAtomic(dataDir, tasks);
+  writeQueueStateAtomic(dataDir, state);
   return {
     ok: true,
     status: 200,
-    task: tasks[idx],
-    summary: summarizeQueue(tasks, options.caps),
+    task: state.tasks[idx],
+    summary: summarizeQueue(state.tasks, options.caps),
   };
 }
 
 export function updateQueueTaskStatus(dataDir, taskId, nextStatus, patch = {}, options = {}) {
   const id = String(taskId || '').trim();
-  const tasks = readQueueTasks(dataDir);
-  const idx = tasks.findIndex((t) => t.id === id);
+  const state = readQueueState(dataDir);
+  const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
-  const tr = transitionQueueTask(tasks[idx], nextStatus, patch);
+  const tr = transitionQueueTask(state.tasks[idx], nextStatus, patch);
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
-  tasks[idx] = tr.task;
-  promoteQueuedTasks(tasks, options.caps);
-  writeQueueTasksAtomic(dataDir, tasks);
+  state.tasks[idx] = hydrateTask(tr.task);
+  promoteQueuedTasks(state.tasks, options.caps, options.now);
+  writeQueueStateAtomic(dataDir, state);
   return {
     ok: true,
     status: 200,
-    task: tasks[idx],
-    summary: summarizeQueue(tasks, options.caps),
+    task: state.tasks[idx],
+    summary: summarizeQueue(state.tasks, options.caps),
   };
 }

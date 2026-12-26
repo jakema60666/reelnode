@@ -212,7 +212,7 @@
   position: fixed;
   top: 52px;
   right: 12px;
-  width: min(400px, calc(100vw - 24px));
+  width: min(440px, calc(100vw - 24px));
   max-height: calc(100vh - 110px);
   display: none;
   flex-direction: column;
@@ -300,3 +300,89 @@
     min-width: 200px;
   }
 }
+
+/* P1 Executor Protocol badges & fixed engine bar */
+.exec-fixed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  flex-wrap: wrap;
+}
+.exec-engine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.2);
+  border: 1px solid rgba(129, 140, 248, 0.42);
+  color: #c7d2fe;
+}
+.exec-engine-chip.flow {
+  background: rgba(14, 165, 233, 0.2);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+.exec-fail-chip {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.2);
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+.exec-fail-chip.transient {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+}
+.exec-fail-chip.quota {
+  background: rgba(168, 85, 247, 0.2);
+  border-color: rgba(192, 132, 252, 0.5);
+  color: #e9d5ff;
+}
+.exec-human-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.25);
+  color: #fecaca;
+}
+.exec-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  font-size: 10px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+.exec-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.exec-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.q-status.claimed { background: rgba(129, 140, 248, 0.25); color: #c7d2fe; }
+.q-status.retry_wait { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.q-status.paused { background: rgba(168, 85, 247, 0.22); color: #e9d5ff; }
+.q-status.completed { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
