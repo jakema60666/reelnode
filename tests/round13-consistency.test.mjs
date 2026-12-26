@@ -192,10 +192,13 @@ test('turnaround sheet and scene 9-panel anchor grid presets include required an
   const turnaround = buildCharacterTurnaroundPreset(hero, { aspectRatio: '16:9', styleTail: 'flat neutral studio' });
   assert.equal(turnaround.ok, true);
   assert.match(turnaround.prompt, /\[IDENTITY_LOCK:lin_yue\]/);
-  assert.match(turnaround.prompt, /Front hero portrait/);
-  assert.match(turnaround.prompt, /Three-quarter view/);
-  assert.match(turnaround.prompt, /Side profile view/);
-  assert.match(turnaround.prompt, /Full-body standing outfit/);
+  assert.match(turnaround.prompt, /Single-image 4-view Character Turnaround Sheet/);
+  assert.match(turnaround.prompt, /front \(正面\)/);
+  assert.match(turnaround.prompt, /3\/4 three-quarter \(四分之三\)/);
+  assert.match(turnaround.prompt, /side profile \(侧面\)/);
+  assert.match(turnaround.prompt, /back \(背面\)/);
+  assert.match(turnaround.prompt, /Equal height and shared baseline/);
+  assert.match(turnaround.prompt, /solid neutral gray background/);
   assert.match(turnaround.prompt, /\(no subtitles\)/);
 
   const grid = buildSceneAnchorGridPreset(scene, { aspectRatio: '16:9' });
