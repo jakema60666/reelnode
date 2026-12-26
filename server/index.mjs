@@ -1899,6 +1899,43 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/api/projects' && req.method === 'GET') {
+    return sendJson(res, 200, { projects: store.list() });
+  }
+
+  if (url.pathname.startsWith('/api/projects/') && req.method === 'GET') {
+    const id = url.pathname.split('/')[3];
+    const proj = store.get(id);
+    const rev = Number(proj.revision || 0);
+    return sendJson(res, 200, proj, { ETag: `"rev-${rev}"` });
+  }
+
+  if (url.pathname.startsWith('/api/projects/') && req.method === 'PUT') {
+    try {
+      const id = url.pathname.split('/')[3];
+      const body = await readJsonBody(req);
+      const ifMatch = req.headers['if-match'];
+      let expectedRev = null;
+      if (typeof ifMatch === 'string' && ifMatch.trim()) {
+        const m = /rev-(\d+)/i.exec(ifMatch) || /(\d+)/.exec(ifMatch);
+        if (m) expectedRev = Number(m[1]);
+      } else if (body.expectedRevision !== undefined) {
+        expectedRev = Number(body.expectedRevision);
+      }
+      const outcome = await withProjectLock(lockDir, id, () =>
+        writeWithOptimisticLock(store, id, body, expectedRev)
+      );
+      if (!outcome.ok) {
+        return sendJson(res, outcome.status, outcome);
+      }
+      eventBus.emit(id, { op: 'put_project' }, String(req.headers['x-client-id'] || 'http'));
+      return sendJson(res, 200, outcome, { ETag: outcome.etag });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Server-side AI proxy with SSRF protection, redirect: 'manual', and strict key-host pinning
   if (url.pathname === '/api/ai/request' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
