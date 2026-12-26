@@ -201,7 +201,16 @@ function getReferenceDescription(node) {
   if (!node || !isReferenceNodeType(node.type)) return '';
   const d = node.data || {};
   const lc = d.lockChecklist || {};
-  if (node.type === 'character_card') return [lc.appearance, lc.outfit, lc.hair, d.lockNotes].filter(Boolean).join('；');
+  if (node.type === 'character_card') {
+    return [
+      lc.appearance,
+      lc.outfit,
+      lc.hair,
+      d.dubbingInstruction ? ('配音指令：' + d.dubbingInstruction) : '',
+      d.voiceSampleUrl ? ('声音样本：' + (d.voiceSampleLabel || '已上传音频')) : '',
+      d.lockNotes,
+    ].filter(Boolean).join('；');
+  }
   if (node.type === 'scene_card') {
     const aText = lc.anchors ? (Array.isArray(lc.anchors) ? lc.anchors.join('、') : lc.anchors) : '';
     return [
@@ -284,6 +293,9 @@ function resolveOrderedReferencesForNode(targetNodeId) {
       imageUrl: getReferenceImageUrl(refNode),
       locked: !(refNode.data && refNode.data.locked === false),
       stale: Boolean(refNode.data && refNode.data.stale),
+      voiceSampleUrl: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleUrl) || '') : '',
+      voiceSampleLabel: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleLabel) || '') : '',
+      dubbingInstruction: refNode.type === 'character_card' ? String((refNode.data && refNode.data.dubbingInstruction) || '') : '',
       source,
     };
     ordered.push(entry);
@@ -337,6 +349,9 @@ function createReferenceNodeData(type, overrides = {}) {
         includeFaceCloseUpRow: true,
         background: 'neutral_gray',
         imageUrl: '',
+        voiceSampleUrl: '',
+        voiceSampleLabel: '',
+        dubbingInstruction: '',
         passportId: '',
         seed: `char_${Date.now().toString(36)}`,
         lockChecklist: {
@@ -586,8 +601,17 @@ function buildCharacterCardBody(body, node) {
       <div class="field-label">发型</div>
       <input class="input" data-lc="hair" value="${escapeAttr(lc.hair || '')}" placeholder="发色、长度、刘海...">
     </div>
+    <div class="ref-voice-box">
+      <div class="field-label" style="margin:0;">
+        <span>声音样本</span>
+        <span class="voice-state-badge ${node.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${node.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
+      </div>
+      ${node.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(node.data.voiceSampleUrl)}"></audio></div>` : ''}
+      <input class="input" data-voice="dubbingInstruction" value="${escapeAttr(node.data.dubbingInstruction || '')}" placeholder="配音指令 / 声线说明（留空表示待填）">
+    </div>
     <div class="row">
       <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
+      <button class="btn btn-sm" data-act="save-lib">存入角色库</button>
     </div>
   `;
   attachRefImageHandlers(body.querySelector('.media-box'), node);
@@ -601,7 +625,18 @@ function buildCharacterCardBody(body, node) {
       markReferenceUpdated(node, `character_${inp.dataset.lc}_changed`, false);
     });
   });
+  const dubInp = body.querySelector('[data-voice="dubbingInstruction"]');
+  if (dubInp) {
+    dubInp.addEventListener('change', () => {
+      node.data.dubbingInstruction = dubInp.value.trim();
+      markReferenceUpdated(node, 'character_dubbing_changed', true);
+    });
+  }
   body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
+  const saveLibBtn = body.querySelector('[data-act=save-lib]');
+  if (saveLibBtn) saveLibBtn.addEventListener('click', () => {
+    if (typeof saveCanvasNodeToAssetLibrary === 'function') saveCanvasNodeToAssetLibrary(node.id);
+  });
 }
 
 function buildSceneCardBody(body, node) {
@@ -773,6 +808,16 @@ function renderReferenceInspectorSection(body, sel) {
         <input class="input" data-insp-lc="outfit" value="${escapeAttr(lc.outfit || '')}">
         <div class="field-label">发型锁定</div>
         <input class="input" data-insp-lc="hair" value="${escapeAttr(lc.hair || '')}">
+        <div class="field-label" style="margin-top:6px;">
+          <span>声音样本</span>
+          <span class="voice-state-badge ${sel.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${sel.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
+        </div>
+        <input class="input" id="inspVoiceSampleUrl" value="${escapeAttr(sel.data.voiceSampleUrl || '')}" placeholder="音频 URL（https://... 或本地 data:audio/...）">
+        <div class="field-label">声音样本标签</div>
+        <input class="input" id="inspVoiceSampleLabel" value="${escapeAttr(sel.data.voiceSampleLabel || '')}" placeholder="例如：林默-冷峻低音-5s">
+        ${sel.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(sel.data.voiceSampleUrl)}"></audio></div>` : ''}
+        <div class="field-label">配音指令 / 声线说明</div>
+        <textarea class="textarea" id="inspDubbingInstruction" rows="2" placeholder="语速、情绪、停顿、口音说明...">${escapeHtml(sel.data.dubbingInstruction || '')}</textarea>
       `;
     } else if (sel.type === 'scene_card') {
       const lc = sel.data.lockChecklist || {};
@@ -847,6 +892,21 @@ function renderReferenceInspectorSection(body, sel) {
         markReferenceUpdated(sel, `${sel.type}_${inp.dataset.inspLc}_edited`, true);
       });
     });
+    const vUrl = card.querySelector('#inspVoiceSampleUrl');
+    if (vUrl) vUrl.addEventListener('change', () => {
+      sel.data.voiceSampleUrl = vUrl.value.trim();
+      markReferenceUpdated(sel, 'character_voice_sample_edited', true);
+    });
+    const vLbl = card.querySelector('#inspVoiceSampleLabel');
+    if (vLbl) vLbl.addEventListener('change', () => {
+      sel.data.voiceSampleLabel = vLbl.value.trim();
+      markReferenceUpdated(sel, 'character_voice_label_edited', true);
+    });
+    const dIns = card.querySelector('#inspDubbingInstruction');
+    if (dIns) dIns.addEventListener('change', () => {
+      sel.data.dubbingInstruction = dIns.value.trim();
+      markReferenceUpdated(sel, 'character_dubbing_edited', true);
+    });
     const presetSel = card.querySelector('[data-insp-preset]');
     if (presetSel) presetSel.addEventListener('change', (e) => {
       sel.data.preset = e.target.value;
@@ -891,6 +951,7 @@ function renderReferenceInspectorSection(body, sel) {
           <span class="ref-slot-tag ${r.type === 'scene_card' ? 'scene' : ''}">${escapeHtml(r.kindLabel)} ${escapeHtml(r.slot)}</span>
         </div>
         <div class="ordered-ref-desc">${escapeHtml(r.description || r.title)}</div>
+        ${r.type === 'character_card' ? `<div class="ordered-ref-voice"><span class="voice-state-badge ${r.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${r.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>${r.dubbingInstruction ? `<span class="voice-dub-chip">配音：${escapeHtml(r.dubbingInstruction)}</span>` : ''}</div>` : ''}
       </div>
     </div>
   `).join('');
