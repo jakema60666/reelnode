@@ -1,8 +1,15 @@
 /**
- * Server-side multi-track timeline atomic persistence & FFmpeg export planner (Q1).
+ * Server-side multi-track timeline atomic persistence & FFmpeg export planner (Q1 + Smart Rough Cut).
  *
  * Reuses `buildEpisodeStitchArgs` and `extractApprovedActiveTakeClips` from
  * `server/episodeRenderer.mjs` without altering existing render behavior.
+ * When Smart Rough Cut metadata (`roughCutBgm`, `opts.roughCut`, or `timeline.roughCutMeta`)
+ * is active, emits explicit FFmpeg filter graphs with:
+ *   - trim / atrim / setpts / asetpts
+ *   - BGM loop (-stream_loop -1) or trim + afade in/out + volume
+ *   - deterministic voice ducking (volume=enable='between(t,...)' or sidechaincompress)
+ *   - loudnorm normalization
+ *   - soft / burn / none subtitles + .srt
  * Persists editor timeline state atomically to `<dataDir>/timeline/<projectId>.json`.
  */
 
@@ -11,6 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
+  ASPECT_PRESETS,
   buildEpisodeStitchArgs,
   extractApprovedActiveTakeClips,
 } from './episodeRenderer.mjs';
@@ -20,7 +28,10 @@ import {
   buildTimelineExportPlan,
   importSubtitlesIntoTimeline,
   initTimelineFromEpisodeSpec,
+  clamp,
+  round3,
 } from '../src/core/timelineEditor.js';
+import { dbToLinear, mergeIntervals } from '../src/core/smartRoughCut.js';
 
 const exportJobs = new Map();
 
@@ -45,6 +56,35 @@ function atomicWriteJson(filePath, data) {
   fs.renameSync(tmpPath, filePath);
 }
 
+function escapeFilterPath(filePath) {
+  const escaped = String(filePath)
+    .replace(/\\/g, '\\\\\\\\')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "'\\\\\\''")
+    .replace(/,/g, '\\,')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]');
+  return `'${escaped}'`;
+}
+
+function preserveTimelineExtras(raw, normalized) {
+  const out = { ...normalized };
+  if (raw && typeof raw === 'object') {
+    if (raw.roughCutMeta) out.roughCutMeta = raw.roughCutMeta;
+    if (raw.undoSnapshot) out.undoSnapshot = raw.undoSnapshot;
+    if (Array.isArray(raw.clips)) {
+      const metaById = new Map();
+      for (const c of raw.clips) {
+        if (c && c.id && c.roughCutBgm) metaById.set(String(c.id), c.roughCutBgm);
+      }
+      if (metaById.size > 0) {
+        out.clips = out.clips.map((c) => (metaById.has(c.id) ? { ...c, roughCutBgm: metaById.get(c.id) } : c));
+      }
+    }
+  }
+  return out;
+}
+
 export function loadTimelineEditorState(dataDir, projectId = 'default') {
   const loc = timelineEditorFileFor(dataDir, projectId);
   if (!fs.existsSync(loc.filePath)) {
@@ -59,13 +99,14 @@ export function loadTimelineEditorState(dataDir, projectId = 'default') {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const normalized = normalizeTimeline({ ...parsed, projectId: loc.projectId });
     return {
       ok: true,
       status: 200,
       exists: true,
       projectId: loc.projectId,
       path: loc.filePath,
-      timeline: normalizeTimeline({ ...parsed, projectId: loc.projectId }),
+      timeline: preserveTimelineExtras(parsed, normalized),
     };
   } catch (err) {
     return {
@@ -80,11 +121,12 @@ export function loadTimelineEditorState(dataDir, projectId = 'default') {
 
 export function saveTimelineEditorState(dataDir, projectId = 'default', timelineInput = {}) {
   const loc = timelineEditorFileFor(dataDir, projectId);
-  const timeline = normalizeTimeline({
+  const normalized = normalizeTimeline({
     ...timelineInput,
     projectId: loc.projectId,
     updatedAt: new Date().toISOString(),
   });
+  const timeline = preserveTimelineExtras(timelineInput, normalized);
   atomicWriteJson(loc.filePath, timeline);
   return {
     ok: true,
@@ -149,11 +191,287 @@ export function importSubtitlesToTimelineState(dataDir, projectId = 'default', o
   };
 }
 
+function resolveRoughCutExportConfig(timelineInput, plan, opts = {}) {
+  const rawBgmClip = (timelineInput?.clips || []).find((c) => c && c.roughCutBgm) || null;
+  const rcBgm = rawBgmClip?.roughCutBgm || timelineInput?.roughCutMeta?.bgm || null;
+  const optRc = opts.roughCut && typeof opts.roughCut === 'object' ? opts.roughCut : null;
+
+  const hasRoughCutSignals = Boolean(
+    opts.useRoughCutFilters === true ||
+    optRc ||
+    rcBgm ||
+    timelineInput?.roughCutMeta ||
+    opts.duckingEnabled !== undefined ||
+    opts.loudnormEnabled !== undefined ||
+    opts.fadeInSec !== undefined ||
+    opts.fadeOutSec !== undefined ||
+    opts.bgmMode !== undefined
+  );
+
+  if (!hasRoughCutSignals) return { enabled: false };
+
+  const totalDur = Math.max(0.1, Number(plan.totalDurationSec) || 4);
+  const bgmVolumeRaw = optRc?.bgmVolume ?? opts.bgmVolume ?? rcBgm?.volume ?? 0.28;
+  const bgmVolume = Number(bgmVolumeRaw);
+  if (!Number.isFinite(bgmVolume) || bgmVolume < 0 || bgmVolume > 2) {
+    return { ok: false, status: 400, error: 'INVALID_BGM_VOLUME', retryHint: 'bgmVolume 必须为 0 到 2 之间的数值。' };
+  }
+
+  const fadeInRaw = optRc?.fadeInSec ?? opts.fadeInSec ?? rcBgm?.fadeInSec ?? 0.8;
+  const fadeOutRaw = optRc?.fadeOutSec ?? opts.fadeOutSec ?? rcBgm?.fadeOutSec ?? 1.2;
+  const fadeInSec = round3(clamp(fadeInRaw, 0, totalDur / 2));
+  const fadeOutSec = round3(clamp(fadeOutRaw, 0, totalDur / 2));
+  const bgmMode = String(optRc?.bgmMode ?? opts.bgmMode ?? rcBgm?.bgmMode ?? rcBgm?.fitAction ?? 'auto').toLowerCase();
+  const fitAction = bgmMode === 'loop' || rcBgm?.fitAction === 'loop' ? 'loop' : 'trim';
+
+  const duckingEnabled = (optRc?.duckingEnabled ?? opts.duckingEnabled ?? rcBgm?.duckingEnabled) !== false;
+  const duckingMode = String(optRc?.duckingMode ?? opts.duckingMode ?? 'envelope').toLowerCase();
+  const duckingDb = round3(clamp(optRc?.duckingDb ?? opts.duckingDb ?? rcBgm?.duckingDb ?? -10, -30, 0));
+  const duckingLinear = dbToLinear(duckingDb);
+
+  const rawWindows = Array.isArray(optRc?.duckingWindows)
+    ? optRc.duckingWindows
+    : (Array.isArray(rcBgm?.duckingWindows) && rcBgm.duckingWindows.length > 0
+        ? rcBgm.duckingWindows
+        : plan.voiceClips.map((v) => ({ startSec: v.startSec, endSec: v.startSec + v.durationSec })));
+  const duckingWindows = duckingEnabled
+    ? mergeIntervals(rawWindows.map((w) => ({
+        startSec: Math.max(0, Number(w.startSec) || 0),
+        endSec: Math.min(totalDur, Number(w.endSec) || 0),
+      })))
+    : [];
+
+  const loudnormEnabled = (optRc?.loudnormEnabled ?? opts.loudnormEnabled ?? rcBgm?.loudnormEnabled) !== false;
+  const loudnormI = round3(clamp(optRc?.loudnormI ?? opts.loudnormI ?? rcBgm?.loudnormI ?? -16, -30, -5));
+  const loudnormTP = round3(clamp(optRc?.loudnormTP ?? opts.loudnormTP ?? rcBgm?.loudnormTP ?? -1.5, -9, 0));
+  const loudnormLRA = round3(clamp(optRc?.loudnormLRA ?? opts.loudnormLRA ?? rcBgm?.loudnormLRA ?? 11, 1, 20));
+
+  return {
+    ok: true,
+    enabled: true,
+    bgmVolume: round3(bgmVolume),
+    fadeInSec,
+    fadeOutSec,
+    fadeOutStartSec: round3(Math.max(0, totalDur - fadeOutSec)),
+    fitAction,
+    duckingEnabled,
+    duckingMode: duckingMode === 'sidechain' ? 'sidechain' : 'envelope',
+    duckingDb,
+    duckingLinear,
+    duckingWindows,
+    loudnormEnabled,
+    loudnormI,
+    loudnormTP,
+    loudnormLRA,
+  };
+}
+
+function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, includeClipAudio }) {
+  const aspectRatio = ASPECT_PRESETS[plan.aspectRatio] ? plan.aspectRatio : '9:16';
+  const preset = ASPECT_PRESETS[aspectRatio];
+  const width = preset.width;
+  const height = preset.height;
+  const fps = Math.min(120, Math.max(1, Math.round(Number(plan.fps) || 24)));
+  const totalDur = round3(Math.max(0.1, Number(plan.totalDurationSec) || 4));
+
+  const clips = plan.videoClips.length
+    ? plan.videoClips.map((c, idx) => ({
+        path: c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${idx + 1}.mp4`,
+        sourceInSec: round3(Math.max(0, Number(c.sourceInSec) || 0)),
+        sourceOutSec: round3(Math.max((Number(c.sourceInSec) || 0) + 0.1, Number(c.sourceOutSec) || (Number(c.sourceInSec) || 0) + (Number(c.durationSec) || 1))),
+        durationSec: round3(Math.max(0.1, Number(c.durationSec) || 1)),
+        hasAudio: Boolean(includeClipAudio),
+      }))
+    : [{ path: 'placeholder.mp4', sourceInSec: 0, sourceOutSec: totalDur, durationSec: totalDur, hasAudio: false }];
+
+  const hasBgm = Boolean(bgmPath);
+  const subtitleMode = plan.hasSubtitles ? plan.subtitleMode : 'none';
+  if (!['none', 'soft', 'burn'].includes(subtitleMode)) {
+    return { ok: false, status: 400, error: 'INVALID_SUBTITLE_MODE' };
+  }
+
+  const args = ['-hide_banner', '-loglevel', 'error'];
+  for (const clip of clips) {
+    args.push('-i', clip.path);
+  }
+
+  let nextIdx = clips.length;
+  let bgmInputIdx = -1;
+  if (hasBgm) {
+    if (rc.fitAction === 'loop') {
+      args.push('-stream_loop', '-1');
+    }
+    args.push('-i', bgmPath);
+    bgmInputIdx = nextIdx;
+    nextIdx += 1;
+  }
+
+  let subInputIdx = -1;
+  if (subtitleMode === 'soft') {
+    args.push('-i', srtPath);
+    subInputIdx = nextIdx;
+    nextIdx += 1;
+  }
+
+  const filterParts = [];
+  const concatInputs = [];
+  const anyClipAudio = clips.some((c) => c.hasAudio);
+
+  for (let i = 0; i < clips.length; i += 1) {
+    const c = clips[i];
+    // Explicit trim + setpts so cut ranges are exact on the FFmpeg filter graph
+    filterParts.push(
+      `[${i}:v]trim=start=${c.sourceInSec}:end=${c.sourceOutSec},setpts=PTS-STARTPTS,` +
+      `scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
+      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,fps=${fps},setsar=1,format=yuv420p[v${i}]`
+    );
+    if (anyClipAudio) {
+      if (c.hasAudio) {
+        filterParts.push(
+          `[${i}:a]atrim=start=${c.sourceInSec}:end=${c.sourceOutSec},asetpts=PTS-STARTPTS,` +
+          `aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
+        );
+      } else {
+        filterParts.push(`anullsrc=r=44100:cl=stereo:d=${c.durationSec.toFixed(3)}[a${i}]`);
+      }
+      concatInputs.push(`[v${i}][a${i}]`);
+    } else {
+      concatInputs.push(`[v${i}]`);
+    }
+  }
+
+  const vCatLabel = subtitleMode === 'burn' ? '[vcat]' : '[vout]';
+  if (anyClipAudio) {
+    const aCatLabel = hasBgm || rc.loudnormEnabled ? '[acat]' : '[aout]';
+    filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=1${vCatLabel}${aCatLabel}`);
+  } else {
+    filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=0${vCatLabel}`);
+  }
+
+  if (subtitleMode === 'burn') {
+    filterParts.push(`[vcat]subtitles=filename=${escapeFilterPath(srtPath)}[vout]`);
+  }
+
+  let hasAudio = false;
+  if (hasBgm) {
+    hasAudio = true;
+    const bgmChain = [
+      `[${bgmInputIdx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo`,
+      `atrim=start=0:end=${totalDur.toFixed(3)}`,
+      `asetpts=PTS-STARTPTS`,
+      `volume=${rc.bgmVolume.toFixed(3)}`,
+    ];
+    if (rc.fadeInSec > 0) {
+      bgmChain.push(`afade=t=in:st=0:d=${rc.fadeInSec.toFixed(3)}`);
+    }
+    if (rc.fadeOutSec > 0) {
+      bgmChain.push(`afade=t=out:st=${rc.fadeOutStartSec.toFixed(3)}:d=${rc.fadeOutSec.toFixed(3)}`);
+    }
+
+    // Deterministic volume envelope ducking (works reliably even without separate dialogue file)
+    if (rc.duckingEnabled && rc.duckingMode === 'envelope' && rc.duckingWindows.length > 0) {
+      for (const w of rc.duckingWindows) {
+        if (w.endSec > w.startSec) {
+          bgmChain.push(`volume=${rc.duckingLinear.toFixed(3)}:enable='between(t,${w.startSec.toFixed(3)},${w.endSec.toFixed(3)})'`);
+        }
+      }
+    }
+
+    if (anyClipAudio && rc.duckingEnabled && rc.duckingMode === 'sidechain') {
+      filterParts.push(`${bgmChain.join(',')}[bgm_raw]`);
+      filterParts.push(`[acat]asplit=2[voice_mix][voice_sc]`);
+      filterParts.push(`[bgm_raw][voice_sc]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=250[bgm_duck]`);
+      const mixOut = rc.loudnormEnabled ? '[amix]' : '[aout]';
+      filterParts.push(`[voice_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2${mixOut}`);
+    } else if (anyClipAudio) {
+      filterParts.push(`${bgmChain.join(',')}[bgm]`);
+      const mixOut = rc.loudnormEnabled ? '[amix]' : '[aout]';
+      filterParts.push(`[acat][bgm]amix=inputs=2:duration=first:dropout_transition=2${mixOut}`);
+    } else {
+      const outLabel = rc.loudnormEnabled ? '[amix]' : '[aout]';
+      filterParts.push(`${bgmChain.join(',')}${outLabel}`);
+    }
+
+    if (rc.loudnormEnabled) {
+      filterParts.push(`[amix]loudnorm=I=${rc.loudnormI}:TP=${rc.loudnormTP}:LRA=${rc.loudnormLRA}[aout]`);
+    }
+  } else if (anyClipAudio) {
+    hasAudio = true;
+    if (rc.loudnormEnabled) {
+      filterParts.push(`[acat]loudnorm=I=${rc.loudnormI}:TP=${rc.loudnormTP}:LRA=${rc.loudnormLRA}[aout]`);
+    }
+  }
+
+  args.push('-filter_complex', filterParts.join(';'));
+  args.push('-map', '[vout]');
+
+  if (hasAudio) {
+    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '128k', '-ac', '2');
+  }
+  if (subtitleMode === 'soft') {
+    args.push('-map', `${subInputIdx}:s`, '-c:s', 'mov_text');
+  }
+
+  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p');
+  args.push('-t', totalDur.toFixed(3));
+  args.push('-movflags', '+faststart', '-y', outputPath);
+
+  return {
+    ok: true,
+    args,
+    subtitleMode,
+    hasAudio,
+    roughCutApplied: true,
+  };
+}
+
 export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
+  const rawSubMode = String(opts.subtitleMode || 'soft').toLowerCase();
+  if (!['none', 'soft', 'burn'].includes(rawSubMode)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_SUBTITLE_MODE',
+      retryHint: 'subtitleMode 仅支持 soft / burn / none。',
+    };
+  }
+
   const plan = buildTimelineExportPlan(timelineInput, opts);
   const projectDir = opts.projectDir || path.resolve(opts.dataDir || '.', 'timeline', 'exports', sanitizeId(plan.projectId));
   const outputPath = opts.outputPath || path.join(projectDir, `${sanitizeId(plan.projectId)}_timeline.mp4`);
   const srtPath = opts.srtPath || path.join(projectDir, `${sanitizeId(plan.projectId)}_timeline.srt`);
+
+  const firstBgm = plan.bgmClips[0];
+  const bgmPath = opts.bgmPath
+    ? String(opts.bgmPath).trim()
+    : (firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:')
+        ? firstBgm.sourceRef
+        : undefined);
+
+  const rc = resolveRoughCutExportConfig(timelineInput, plan, opts);
+  if (rc.ok === false) return rc;
+
+  if (rc.enabled) {
+    const builtRc = buildRoughCutFfmpegArgs(plan, rc, {
+      outputPath,
+      srtPath,
+      bgmPath,
+      includeClipAudio: Boolean(opts.includeClipAudio),
+    });
+    if (!builtRc.ok) return builtRc;
+    return {
+      ok: true,
+      status: 200,
+      plan,
+      roughCutConfig: rc,
+      outputPath,
+      srtPath: plan.hasSubtitles ? srtPath : null,
+      subtitleMode: builtRc.subtitleMode,
+      args: builtRc.args,
+      command: `ffmpeg ${builtRc.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
+      reusedExtractApprovedHelper: typeof extractApprovedActiveTakeClips === 'function',
+    };
+  }
 
   const clipsForStitch = plan.videoClips.length
     ? plan.videoClips.map((c, idx) => ({
@@ -163,11 +481,6 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
         hasAudio: Boolean(opts.includeClipAudio),
       }))
     : [{ path: 'placeholder.mp4', startSec: 0, durationSec: Math.max(1, plan.totalDurationSec || 4), hasAudio: false }];
-
-  const firstBgm = plan.bgmClips[0];
-  const bgmPath = firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:')
-    ? firstBgm.sourceRef
-    : undefined;
 
   const stitch = buildEpisodeStitchArgs({
     clips: clipsForStitch,
@@ -208,7 +521,7 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
 export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}) {
   const safeId = sanitizeId(projectId);
   const loaded = opts.timeline
-    ? { ok: true, projectId: safeId, timeline: normalizeTimeline({ ...opts.timeline, projectId: safeId }) }
+    ? { ok: true, projectId: safeId, timeline: preserveTimelineExtras(opts.timeline, normalizeTimeline({ ...opts.timeline, projectId: safeId })) }
     : loadTimelineEditorState(dataDir, safeId);
 
   if (!loaded.ok) return loaded;
@@ -239,6 +552,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
     srtPreview: built.plan.srtContent.slice(0, 4000),
     command: built.command,
     args: built.args,
+    roughCutConfig: built.roughCutConfig || null,
     dryRun: opts.execute !== true,
     error: null,
     retryHint: null,
@@ -262,11 +576,26 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
       return { ok: true, status: 202, job };
     }
 
+    // Strict check for missing explicit BGM file
+    const firstBgm = built.plan.bgmClips[0];
+    const bgmRef = opts.bgmPath
+      ? String(opts.bgmPath).trim()
+      : (firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:') ? firstBgm.sourceRef : '');
+    if (bgmRef && !fs.existsSync(bgmRef)) {
+      job.status = 'failed';
+      job.progress = 0;
+      job.error = `MISSING_BGM_INPUT: ${bgmRef}`;
+      job.retryHint = 'BGM 文件不存在或路径无效，请修复后重试导出（禁止静默忽略错误）。';
+      exportJobs.set(jobId, job);
+      return { ok: true, status: 202, job };
+    }
+
     job.status = 'running';
     job.progress = 15;
     exportJobs.set(jobId, job);
 
-    const proc = spawn('ffmpeg', built.args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const ffmpegBin = String(opts.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+    const proc = spawn(ffmpegBin, built.args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderrBuf = '';
     proc.stderr.on('data', (chunk) => {
       stderrBuf += String(chunk);
