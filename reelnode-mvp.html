@@ -71,6 +71,23 @@
         <span class="palette-dot" style="background:var(--accent-rose)"></span>
         <span>合成</span>
       </button>
+      <div class="palette-sep"></div>
+      <button class="palette-btn" data-add="character_card" title="添加角色卡（外观/服装/发型锁定）">
+        <span class="palette-dot" style="background:#f472b6"></span>
+        <span>角色卡</span>
+      </button>
+      <button class="palette-btn" data-add="scene_card" title="添加场景卡（布局/光影/色调锁定）">
+        <span class="palette-dot" style="background:#38bdf8"></span>
+        <span>场景卡</span>
+      </button>
+      <button class="palette-btn" data-add="turnaround_4" title="添加四视图/环绕矩阵节点 (0°/90°/180°/270°)">
+        <span class="palette-dot" style="background:#a78bfa"></span>
+        <span>四视图</span>
+      </button>
+      <button class="palette-btn" data-add="anchor_grid" title="添加角色三视图 / 场景9宫格锚点节点">
+        <span class="palette-dot" style="background:#2dd4bf"></span>
+        <span>锚点格</span>
+      </button>
     </aside>
 
     <!-- Infinite Canvas -->
@@ -105,8 +122,11 @@
         <canvas id="minimapCanvas" width="340" height="220"></canvas>
       </div>
     </main>
-    <!-- Collapsible Right Inspector Panel -->
+    <!-- Mobile Inspector Backdrop -->
+    <div class="insp-backdrop" id="inspBackdrop"></div>
+    <!-- Collapsible Right Inspector Panel (Bottom Drawer on Mobile) -->
     <aside class="inspector" id="inspectorPanel">
+      <div class="insp-drawer-handle" id="inspDrawerHandle" title="点击收起"></div>
       <div class="insp-tabs">
         <button class="insp-tab active" data-tab="props">属性</button>
         <button class="insp-tab" data-tab="vault">主体库</button>
@@ -318,10 +338,21 @@
   </div>
 </div>
 
+<!-- Mobile Bottom Toolbar (shown <= 768px) -->
+<nav class="mobile-bottom-bar" id="mobileBottomBar" aria-label="移动端快捷工具栏">
+  <button class="mob-btn" data-mob-add="script" type="button">分镜</button>
+  <button class="mob-btn" data-mob-add="character_card" type="button">角色卡</button>
+  <button class="mob-btn" data-mob-add="scene_card" type="button">场景卡</button>
+  <button class="mob-btn" data-mob-add="turnaround_4" type="button">四视图</button>
+  <button class="mob-btn" data-mob-add="anchor_grid" type="button">锚点格</button>
+  <button class="mob-btn mob-btn-primary" id="btnMobInspector" type="button">属性</button>
+</nav>
+
 <!-- Toast container -->
 <div class="toast-wrap" id="toastWrap"></div>
 
   <script src="./mvp-core.js"></script>
+  <script src="./mvp-reference.js"></script>
   <script src="./mvp-render.js"></script>
   <script src="./mvp-nodes.js"></script>
   <script src="./mvp-inspector.js"></script>

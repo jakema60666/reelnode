@@ -10,7 +10,11 @@ const NODE_META = {
   image:   { label: '图像节点', color: '#6366f1', width: 276 },
   video:   { label: '视频节点', color: '#06b6d4', width: 280 },
   audio:   { label: '音频节点', color: '#10b981', width: 268 },
-  compose: { label: '视频合成', color: '#f43f5e', width: 290 },
+  compose:        { label: '视频合成', color: '#f43f5e', width: 290 },
+  character_card: { label: '角色卡', color: '#f472b6', width: 272 },
+  scene_card:     { label: '场景卡', color: '#38bdf8', width: 280 },
+  turnaround_4:   { label: '四视图', color: '#a78bfa', width: 320 },
+  anchor_grid:    { label: '锚点格', color: '#2dd4bf', width: 340 },
 };
 
 const SHOT_SIZES = ['ECU', 'CU', 'MCU', 'MS', 'LS'];
@@ -180,6 +184,7 @@ function saveLocal() {
       viewport: state.viewport,
       snapToGrid: state.snapToGrid,
       nextId: state.nextId,
+      referenceMeta: typeof buildReferenceMetaForSave === 'function' ? buildReferenceMetaForSave() : undefined,
     }));
     const ind = document.getElementById('saveIndicator');
     if (ind) {
