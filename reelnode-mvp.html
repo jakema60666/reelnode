@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="./mvp-turnaround-backfill.css" />
   <link rel="stylesheet" href="./mvp-asset-sync.css" />
   <link rel="stylesheet" href="./mvp-chapter-pipeline.css" />
+  <link rel="stylesheet" href="./mvp-director-stage.css" />
 </head>
 <body>
 <div id="app">
@@ -47,6 +48,7 @@
       <button class="btn" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）">声音链路</button>
       <button class="btn" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）">四视图回填</button>
       <button class="btn" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）">章节流水线</button>
+      <button class="btn" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）">3D 导演台</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -453,6 +455,17 @@
   </div>
 </div>
 
+<!-- P6: Lightweight 3D Director Stage Modal -->
+<div class="modal-backdrop" id="directorStageModal">
+  <div class="modal ds-modal">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">3D 导演台摆场走位关键帧预演回写（透视 / 俯视 / 侧视 / 机位）</span>
+      <button class="node-icon-btn" id="btnCloseDirectorStage" type="button">✕</button>
+    </div>
+    <div class="modal-body ds-modal-body" id="directorStageBody"></div>
+  </div>
+</div>
+
 <div class="toast-wrap" id="toastWrap"></div>
 
   <script src="./mvp-core.js"></script>
@@ -470,5 +483,6 @@
   <script src="./mvp-turnaround-backfill.js"></script>
   <script src="./mvp-asset-sync.js"></script>
   <script src="./mvp-chapter-pipeline.js"></script>
+  <script src="./mvp-director-stage.js"></script>
 </body>
 </html>
