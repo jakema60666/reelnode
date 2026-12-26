@@ -69,6 +69,12 @@ import {
   rollbackMulticamGrid,
 } from './multicamGrid.mjs';
 import {
+  getLightingCatalogResponse,
+  getShotLightingPresets,
+  applyShotLightingPreset,
+  clearShotLightingPreset,
+} from './lightingPresets.mjs';
+import {
   getChapterPipelineStatus,
   transitionChapterPipeline,
   blockChapterPipeline,
@@ -1161,6 +1167,39 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
       const out = rollbackMulticamGrid(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Q3: Visual lighting presets routes (24 key lights + 9 rim lights, atomic persistence)
+  if (url.pathname === '/api/lighting-presets/catalog' && req.method === 'GET') {
+    return sendJson(res, 200, getLightingCatalogResponse());
+  }
+
+  if (url.pathname === '/api/lighting-presets/shots' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const shotId = url.searchParams.get('shotId') || '';
+    return sendJson(res, 200, getShotLightingPresets(config.dataDir, projectId, shotId));
+  }
+
+  if (url.pathname === '/api/lighting-presets/apply' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = applyShotLightingPreset(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/lighting-presets/clear' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = clearShotLightingPreset(config.dataDir, projectId, body);
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
