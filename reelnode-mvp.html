@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./mvp-styles.css" />
   <link rel="stylesheet" href="./studio-r18.css" />
   <link rel="stylesheet" href="./mvp-yingce-parity.css" />
+  <link rel="stylesheet" href="./mvp-huobao-prompt.css" />
 </head>
 <body>
 <div id="app">
@@ -38,6 +39,7 @@
         <button class="btn" id="btnAiMenu" title="一键 AI 操作菜单（订阅制本地规划 / 入队）">AI 操作 ▾</button>
       </div>
       <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列">队列<span id="queueBadge" class="yp-badge">0</span></button>
+      <button class="btn" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验">分段提示词</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -399,6 +401,17 @@
   <div class="queue-drawer-body" id="queueDrawerBody"></div>
 </aside>
 
+<!-- huobao-drama Timed Segment Dual Prompt Modal -->
+<div class="modal-backdrop" id="huobaoPromptModal">
+  <div class="modal hb-modal">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">时间分段双提示词生成器 &amp; 合规校验（huobao-drama）</span>
+      <button class="node-icon-btn" id="btnCloseHuobaoPrompt" type="button">✕</button>
+    </div>
+    <div class="modal-body hb-modal-body" id="huobaoPromptBody"></div>
+  </div>
+</div>
+
 <!-- Toast container -->
 <div class="toast-wrap" id="toastWrap"></div>
 
@@ -412,5 +425,6 @@
   <script src="./mvp-events.js"></script>
   <script src="./studio-r18.js"></script>
   <script src="./mvp-yingce-parity.js"></script>
+  <script src="./mvp-huobao-prompt.js"></script>
 </body>
 </html>

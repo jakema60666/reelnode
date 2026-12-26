@@ -230,6 +230,7 @@ function renderInspector() {
     </div>` : ''}
   `;
   if (typeof renderReferenceInspectorSection === 'function') renderReferenceInspectorSection(body, sel);
+  if (typeof renderHuobaoInspectorSection === 'function') renderHuobaoInspectorSection(body, sel);
   body.querySelector('#camBody').addEventListener('change', (e) => { cameraConfig.body = e.target.value; renderInspector(); });
   body.querySelector('#camLens').addEventListener('change', (e) => { cameraConfig.lens = e.target.value; renderInspector(); });
   body.querySelector('#btnTakePrev').addEventListener('click', () => {
