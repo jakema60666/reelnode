@@ -1,0 +1,302 @@
+/* ReelNode - Yingce Parity Suite Styles */
+
+/* Feature #1: Voice sample & dubbing instruction badges */
+.ref-voice-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.voice-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.voice-state-badge.has-audio {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  color: #6ee7b7;
+}
+.voice-state-badge.no-audio {
+  background: rgba(100, 116, 139, 0.2);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #94a3b8;
+}
+.voice-preview-row audio {
+  width: 100%;
+  height: 28px;
+}
+.ordered-ref-voice,
+.shot-voice-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  align-items: center;
+}
+.voice-dub-chip {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(244, 114, 182, 0.14);
+  border: 1px solid rgba(244, 114, 182, 0.35);
+  color: #fbcfe8;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Feature #3: AI 操作 Dropdown */
+.ai-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.ai-menu-dropdown {
+  position: fixed;
+  min-width: 228px;
+  background: #0f172a;
+  border: 1px solid rgba(139, 92, 246, 0.5);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+  padding: 6px;
+  z-index: 1200;
+  display: none;
+  flex-direction: column;
+  gap: 3px;
+}
+.ai-menu-dropdown.open {
+  display: flex;
+}
+.ai-menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #f1f5f9;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+}
+.ai-menu-item:hover {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(139, 92, 246, 0.4);
+}
+.ai-menu-item small {
+  color: #94a3b8;
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+/* Feature #4: Marquee Box Selection */
+.marquee-box {
+  position: absolute;
+  pointer-events: none;
+  border: 1.5px dashed #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border-radius: 3px;
+  z-index: 900;
+  display: none;
+}
+.canvas-viewport.box-select-mode {
+  cursor: crosshair;
+}
+#minimap {
+  cursor: grab;
+  user-select: none;
+}
+#minimap.dragging {
+  cursor: grabbing;
+}
+
+/* Feature #2 & #5: Asset Library & Unified Queue Modals/Panels */
+.yp-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.25);
+  color: #7dd3fc;
+}
+.yp-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.yp-tab {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.65);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.yp-tab.active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #e0f2fe;
+}
+.yp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.yp-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+.yp-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.yp-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+.yp-card-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.yp-card-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.yp-empty {
+  text-align: center;
+  color: #64748b;
+  font-size: 12px;
+  padding: 20px 10px;
+  border: 1px dashed rgba(148, 163, 184, 0.25);
+  border-radius: 8px;
+}
+
+/* Unified Queue Drawer */
+.queue-drawer {
+  position: fixed;
+  top: 52px;
+  right: 12px;
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(100vh - 110px);
+  display: none;
+  flex-direction: column;
+  background: rgba(9, 13, 24, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.62);
+  z-index: 1150;
+  overflow: hidden;
+}
+.queue-drawer.open {
+  display: flex;
+}
+.queue-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+.queue-drawer-body {
+  padding: 10px 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.queue-cap-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #94a3b8;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.7);
+}
+.q-status {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.q-status.queued { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+.q-status.running { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+.q-status.succeeded { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.q-status.failed { background: rgba(244, 63, 94, 0.22); color: #fda4af; }
+.q-status.cancelled { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.q-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.8);
+  overflow: hidden;
+  margin-top: 3px;
+}
+.q-progress > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.2s ease;
+}
+
+.yp-warn-banner {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 768px) {
+  .queue-drawer {
+    top: 56px;
+    right: 8px;
+    left: 8px;
+    width: auto;
+    max-height: calc(100vh - 140px);
+  }
+  .ai-menu-dropdown {
+    min-width: 200px;
+  }
+}

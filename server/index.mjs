@@ -16,6 +16,17 @@ import {
   shouldAttachGeminiKey,
 } from './securityR2.mjs';
 import { writeWithOptimisticLock, withProjectLock } from './concurrency.mjs';
+import {
+  listAssetLibrary,
+  upsertAssetLibraryItem,
+  removeAssetLibraryItem,
+} from './assetLibrary.mjs';
+import {
+  listQueueTasks,
+  enqueueQueueTask,
+  cancelQueueTask,
+  retryQueueTask,
+} from './taskQueue.mjs';
 import { GraphEventBus } from './events.mjs';
 import { buildAudioFilterComplex } from './audioGraph.mjs';
 import {
@@ -702,6 +713,72 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
+  }
+
+  // Cross-project Asset Library (角色库 / 场景库 / 风格板)
+  if (url.pathname === '/api/asset-library' && req.method === 'GET') {
+    const category = url.searchParams.get('category') || '';
+    return sendJson(res, 200, listAssetLibrary(config.dataDir, category));
+  }
+  if (url.pathname === '/api/asset-library' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = upsertAssetLibraryItem(config.dataDir, body);
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  if (url.pathname === '/api/asset-library/remove' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = removeAssetLibraryItem(config.dataDir, body.id, {
+        nodes: Array.isArray(body.nodes) ? body.nodes : [],
+        force: Boolean(body.force),
+      });
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  const libDelMatch = url.pathname.match(/^\/api\/asset-library\/([^/]+)$/);
+  if (libDelMatch && req.method === 'DELETE') {
+    const itemId = decodeURIComponent(libDelMatch[1]);
+    const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+    const out = removeAssetLibraryItem(config.dataDir, itemId, { force });
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
+  // Unified 4-modality Generation Task Queue (文本 / 图片 / 视频 / 音频)
+  if (url.pathname === '/api/queue' && req.method === 'GET') {
+    const modality = url.searchParams.get('modality') || '';
+    return sendJson(res, 200, listQueueTasks(config.dataDir, { modality }));
+  }
+  if (url.pathname === '/api/queue' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = enqueueQueueTask(config.dataDir, body, { autoStart: body.autoStart !== false });
+      return sendJson(res, out.status || 201, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  const qCancelMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/cancel$/);
+  if (qCancelMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qCancelMatch[1]);
+    let reason = '用户已取消';
+    try {
+      const body = await readJsonBody(req);
+      if (body && body.reason) reason = String(body.reason);
+    } catch { /* optional body */ }
+    const out = cancelQueueTask(config.dataDir, taskId, { reason });
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+  const qRetryMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/retry$/);
+  if (qRetryMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qRetryMatch[1]);
+    const out = retryQueueTask(config.dataDir, taskId, { autoStart: true });
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
   }
 
   if (url.pathname === '/api/exports/editing-package' && req.method === 'POST') {
