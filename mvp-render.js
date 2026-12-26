@@ -21,6 +21,7 @@ function screenToWorld(cx, cy) {
 
 // Render All
 function renderAll() {
+  if (typeof renderSwimlanes === 'function') renderSwimlanes();
   renderGroups();
   renderNodes();
   renderEdges();
@@ -91,8 +92,9 @@ function renderEdges() {
     const p2 = getPortPosition(e.to, 'in');
     const fromNode = state.nodes.find(n => n.id === e.from);
     const color = fromNode ? NODE_META[fromNode.type].color : '#6366f1';
-    const dx = Math.max(60, Math.abs(p2.x - p1.x) * 0.5);
-    const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+    const d = typeof buildBezierEdgePath === 'function'
+      ? buildBezierEdgePath(p1, p2)
+      : `M ${p1.x} ${p1.y} C ${p1.x + Math.max(64, Math.abs(p2.x - p1.x) * 0.5)} ${p1.y}, ${p2.x - Math.max(64, Math.abs(p2.x - p1.x) * 0.5)} ${p2.y}, ${p2.x} ${p2.y}`;
 
     const path = document.createElementNS(ns, 'path');
     path.setAttribute('d', d);

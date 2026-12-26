@@ -176,7 +176,7 @@ function bindEvents() {
   vp.addEventListener('wheel', (e) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.09 : 0.92;
-    const newZoom = Math.min(2, Math.max(0.35, state.viewport.zoom * factor));
+    const newZoom = Math.min(2, Math.max(0.12, state.viewport.zoom * factor));
     const rect = vp.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -196,8 +196,12 @@ function bindEvents() {
     toast(state.snapToGrid ? '已开启网格吸附' : '已关闭网格吸附');
   });
   document.getElementById('btnFit').addEventListener('click', () => {
-    state.viewport = { x: 18, y: 14, zoom: 0.50 };
-    applyViewport(); saveLocal();
+    if (typeof fitCanvasView === 'function') {
+      fitCanvasView();
+    } else {
+      state.viewport = { x: 18, y: 14, zoom: 0.50 };
+      applyViewport(); saveLocal();
+    }
   });
   window.flyToNode = function flyToNode(idOrType) {
     const node = state.nodes.find(n => n.id === idOrType) || state.nodes.find(n => n.type === idOrType);
@@ -230,7 +234,7 @@ function bindEvents() {
     state.viewport.zoom = Math.min(2, state.viewport.zoom * 1.15); applyViewport();
   });
   document.getElementById('btnZoomOut').addEventListener('click', () => {
-    state.viewport.zoom = Math.max(0.35, state.viewport.zoom * 0.85); applyViewport();
+    state.viewport.zoom = Math.max(0.12, state.viewport.zoom * 0.85); applyViewport();
   });
   document.getElementById('btnExportCsv').addEventListener('click', exportCsv);
   document.getElementById('btnExportJson').addEventListener('click', exportJson);
@@ -498,13 +502,18 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
 function init() {
   if (!loadLocal()) buildDemoProject();
   updateModeBadge();
-  applyViewport();
-  renderAll();
+  if (typeof applySwimlaneLayout === 'function') {
+    applySwimlaneLayout({ recordHistory: false, silent: true });
+  } else {
+    applyViewport();
+    renderAll();
+  }
   if (state.nodes.some(n => n.id === 'n_img_1')) selectedIds = new Set(['n_img_1']);
   bindEvents();
   renderActivityLogs();
   computeProjectCost();
   renderAll();
+  if (typeof fitCanvasView === 'function') fitCanvasView();
 }
 
 

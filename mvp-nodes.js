@@ -295,10 +295,18 @@ function deleteNode(id) {
 
 function addNode(type) {
   pushHistory();
-  const rect = document.getElementById('viewport').getBoundingClientRect();
-  const center = screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
-  const x = snapVal(center.x - NODE_META[type].width / 2 + (Math.random() - 0.5) * 40);
-  const y = snapVal(center.y - 90 + (Math.random() - 0.5) * 40);
+  let x = 32;
+  let y = 96;
+  if (typeof findNextFreeSwimlaneSlot === 'function') {
+    const slot = findNextFreeSwimlaneSlot(type, state.nodes);
+    x = slot.x;
+    y = slot.y;
+  } else {
+    const rect = document.getElementById('viewport').getBoundingClientRect();
+    const center = screenToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    x = snapVal(center.x - NODE_META[type].width / 2);
+    y = snapVal(center.y - 90);
+  }
   const id = uid(`n_${type}`);
   const baseData = {
     script: { shots: [{ num: '01', size: 'MS', move: 'push', duration: 3, imgPrompt: '请输入镜头画面提示词', vidPrompt: '', sfx: '环境音' }] },
@@ -320,7 +328,8 @@ function addNode(type) {
 }
 
 function snapVal(v) {
-  return state.snapToGrid ? Math.round(v / 24) * 24 : Math.round(v);
+  const g = typeof SWIMLANE_GRID_SIZE === 'number' ? SWIMLANE_GRID_SIZE : 16;
+  return state.snapToGrid ? Math.round(v / g) * g : Math.round(v);
 }
 
 // Grouping (Ctrl/Cmd+G)
