@@ -14,6 +14,7 @@ import {
 import { buildCharacterTurnaroundPreset } from '../server/consistencyEngine.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEMO_TERMS = ['铁楼梯', '霓虹灯牌墙', '积水井盖', '卷帘门', '窄巷', '雨夜'];
 
 test('r37: buildSceneSheetPrompt includes all 8 location-bible elements and honors custom anchors/timeOfDay', () => {
   const customScene = {
@@ -43,34 +44,59 @@ test('r37: buildSceneSheetPrompt includes all 8 location-bible elements and hono
   assert.ok(prompt.includes('机位高度焦段'), 'missing 机位高度焦段');
   assert.ok(prompt.includes('反打方向说明'), 'missing 反打方向说明');
   assert.ok(prompt.includes('无字无水印'), 'missing 无字无水印');
-
-  // Empty anchors falls back to 4 sensible defaults
-  const fallbackPrompt = buildSceneSheetPrompt({
-    title: '空场景',
-    data: { lockChecklist: { anchors: '', timeOfDay: '清晨' } },
-  });
-  assert.ok(fallbackPrompt.includes('一致性锚点物（4 个）'));
-  assert.ok(fallbackPrompt.includes('清晨'));
 });
 
-test('r37: scene_card lockChecklist stores anchors & timeOfDay and propagates to description and EpisodeSpec', () => {
-  const data = createReferenceNodeData('scene_card');
-  assert.ok(data.lockChecklist.timeOfDay, 'default timeOfDay missing');
-  assert.ok(normalizeSceneAnchorsList(data.lockChecklist.anchors).length >= 3, 'default anchors must have 3-5 items');
+test('r37: blank/new scene_card uses 待填 with zero demo rain-alley pollution', () => {
+  const blankData = createReferenceNodeData('scene_card');
+  assert.equal(blankData.lockChecklist.layout, '');
+  assert.equal(blankData.lockChecklist.lighting, '');
+  assert.equal(blankData.lockChecklist.colorTone, '');
+  assert.equal(blankData.lockChecklist.timeOfDay, '');
+  assert.equal(blankData.lockChecklist.anchors, '');
+
+  const blankPrompt = buildSceneSheetPrompt({ title: '新场景卡', data: blankData });
+  assert.ok(blankPrompt.includes('空间布局：待填'), 'blank layout must be 待填');
+  assert.ok(blankPrompt.includes('时段（timeOfDay）：待填'), 'blank timeOfDay must be 待填');
+  assert.ok(blankPrompt.includes('光源方向与时段阴影：待填'), 'blank lighting must be 待填');
+  assert.ok(blankPrompt.includes('材质色板：待填'), 'blank colorTone must be 待填');
+  assert.ok(blankPrompt.includes('补充说明：待填'), 'blank lockNotes must be 待填');
+  assert.ok(blankPrompt.includes('一致性锚点物：待填'), 'blank anchors must be 待填');
+  assert.ok(!blankPrompt.includes('一致性锚点物（4 个）'), 'must not fabricate fake anchor count');
+  for (const term of DEMO_TERMS) {
+    assert.ok(!blankPrompt.includes(term), `demo rain-alley term leaked into blank scene prompt: ${term}`);
+  }
+
+  // Partial fill: only timeOfDay provided, anchors still empty -> no fake anchors
+  const partialPrompt = buildSceneSheetPrompt({
+    title: '清晨车站',
+    data: { lockChecklist: { anchors: '', timeOfDay: '清晨' } },
+  });
+  assert.ok(partialPrompt.includes('清晨'));
+  assert.ok(partialPrompt.includes('一致性锚点物：待填'));
+  assert.ok(!partialPrompt.includes('一致性锚点物（4 个）'));
+  for (const term of DEMO_TERMS) {
+    assert.ok(!partialPrompt.includes(term), `demo term leaked into partial scene prompt: ${term}`);
+  }
+});
+
+test('r37: scene_card explicit anchors & timeOfDay propagate to description and EpisodeSpec', () => {
+  const data = createReferenceNodeData('scene_card', {
+    slotTag: '宴会厅',
+    lockChecklist: {
+      layout: '拱顶大厅',
+      lighting: '西侧斜射暖金光',
+      colorTone: '胡桃木与香槟金',
+      timeOfDay: '黄昏',
+      anchors: '水晶吊灯、弧形楼梯、落地彩窗',
+    },
+  });
+  assert.equal(normalizeSceneAnchorsList(data.lockChecklist.anchors).length, 3);
 
   const node = {
-    id: 'n_scene_1',
+    id: 'n_scene_custom',
     type: 'scene_card',
-    title: '雨夜巷口 · 场景卡',
-    data: {
-      ...data,
-      slotTag: '雨夜巷口',
-      lockChecklist: {
-        ...data.lockChecklist,
-        timeOfDay: '黄昏',
-        anchors: '水晶吊灯、弧形楼梯、落地彩窗',
-      },
-    },
+    title: '黄昏宴会厅 · 场景卡',
+    data,
   };
 
   const desc = getReferenceDescription(node);
@@ -78,7 +104,7 @@ test('r37: scene_card lockChecklist stores anchors & timeOfDay and propagates to
   assert.ok(desc.includes('锚点物：水晶吊灯、弧形楼梯、落地彩窗'));
 
   const ep = syncReferenceNodesToEpisodeSpec([node], [], null);
-  const sceneSpec = ep.scenes.find((s) => s.id === 'n_scene_1');
+  const sceneSpec = ep.scenes.find((s) => s.id === 'n_scene_custom');
   assert.ok(sceneSpec);
   assert.equal(sceneSpec.timeOfDay, '黄昏');
   assert.deepEqual(sceneSpec.anchors, ['水晶吊灯', '弧形楼梯', '落地彩窗']);

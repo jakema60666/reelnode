@@ -170,26 +170,27 @@ function buildSceneSheetPrompt(node) {
   const title = (node && node.title) || '场景';
   const d = (node && node.data) || {};
   const lc = d.lockChecklist || {};
-  const rawAnchors = normalizeSceneAnchorsList(lc.anchors != null ? lc.anchors : d.anchors);
-  const anchorsList = rawAnchors.length >= 3
-    ? rawAnchors.slice(0, 5)
-    : ['左侧铁楼梯', '右侧霓虹灯牌墙', '积水井盖', '街角卷帘门'];
-  const timeOfDay = String(lc.timeOfDay || d.timeOfDay || '雨夜').trim();
-  const lighting = String(lc.lighting || '低照度侧逆光，湿润地面镜面反光').trim();
-  const layout = String(lc.layout || '纵深构图，前中后景建筑透视清晰').trim();
-  const colorTone = String(lc.colorTone || '青蓝冷调为主，玫红与琥珀高光点缀').trim();
+  const anchorsList = normalizeSceneAnchorsList(lc.anchors != null ? lc.anchors : d.anchors);
+  const timeOfDay = String(lc.timeOfDay || d.timeOfDay || '').trim() || '待填';
+  const lighting = String(lc.lighting || '').trim() || '待填';
+  const layout = String(lc.layout || '').trim() || '待填';
+  const colorTone = String(lc.colorTone || '').trim() || '待填';
+  const lockNotes = String(d.lockNotes || '').trim() || '待填';
   const details = [
     '空间布局：' + layout,
     '时段（timeOfDay）：' + timeOfDay,
     '光源方向与时段阴影：' + lighting,
     '材质色板：' + colorTone,
-    d.lockNotes ? '补充说明：' + d.lockNotes : '',
-  ].filter(Boolean).join('；');
+    '补充说明：' + lockNotes,
+  ].join('；');
+  const anchorsLine = anchorsList.length > 0
+    ? '一致性锚点物（' + anchorsList.length + ' 个）：' + anchorsList.join('、') + '（全镜头固定位置与造型）。'
+    : '一致性锚点物：待填（请填写 3-5 个固定锚点物，全镜头固定位置与造型）。';
   return [
     '【单图场景设定表 / Location Bible】' + title,
     '场景类型：空镜无人（empty shot, strictly no people, no characters, no hands），wide master 全景建立镜头（single-image scene setting sheet, geometry & spatial depth locked）。',
     '场景锁定要素：' + details,
-    '一致性锚点物（' + anchorsList.length + ' 个）：' + anchorsList.join('、') + '（全镜头固定位置与造型）。',
+    anchorsLine,
     '机位高度焦段：眼平/微仰机位（eye-level / slight low angle），24mm-35mm wide lens，保留完整地平线与空间比例。',
     '反打方向说明：reverse-angle / counter-shot 切换至对立轴线时，锚点物左右镜像关系与主光源方向、时段（' + timeOfDay + '）阴影逻辑必须保持物理一致。',
     '输出规范：支持 ' + timeOfDay + ' 及昼夜时段光影变体推导；无字无水印（no text, no labels, no watermark）。',
@@ -356,11 +357,11 @@ function createReferenceNodeData(type, overrides = {}) {
         passportId: '',
         seed: `scene_${Date.now().toString(36)}`,
         lockChecklist: {
-          layout: '窄巷纵深构图，左侧铁楼梯，右侧霓虹灯牌墙',
-          lighting: '雨夜低照度侧逆光，湿润柏油路镜面反光',
-          colorTone: '青蓝冷调为主，玫红与琥珀高光点缀',
-          timeOfDay: '雨夜',
-          anchors: '左侧铁楼梯、右侧霓虹灯牌墙、积水井盖、街角卷帘门',
+          layout: '',
+          lighting: '',
+          colorTone: '',
+          timeOfDay: '',
+          anchors: '',
         },
         lockNotes: '',
         stale: false,
@@ -604,7 +605,7 @@ function buildCharacterCardBody(body, node) {
 }
 
 function buildSceneCardBody(body, node) {
-  if (!node.data.lockChecklist) node.data.lockChecklist = { layout: '', lighting: '', colorTone: '' };
+  if (!node.data.lockChecklist) node.data.lockChecklist = { layout: '', lighting: '', colorTone: '', timeOfDay: '', anchors: '' };
   const lc = node.data.lockChecklist;
   const locked = node.data.locked !== false;
   const slot = getReferenceSlotBadge(node);
@@ -947,7 +948,8 @@ function computePinchZoom(startDist, currentDist, startZoom, minZoom = 0.35, max
   if (!Number.isFinite(d0) || d0 <= 0 || !Number.isFinite(d1) || d1 <= 0) {
     return Math.min(maxZoom, Math.max(minZoom, z0));
   }
-  return Number(Math.min(maxZoom, Math.max(minZoom, z0 * (d1 / d0))).toFixed(4));
+  const scaled = z0 * (d1 / d0);
+  return Number(Math.min(maxZoom, Math.max(minZoom, scaled)).toFixed(4));
 }
 
 function computePinchPan(startMid, currentMid, startViewport, startZoom, nextZoom) {
