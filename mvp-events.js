@@ -50,6 +50,128 @@ function bindEvents() {
     }
   });
 
+  // Mobile Touch Gestures: single-finger pan/drag, tap -> bottom drawer, two-finger pinch-to-zoom
+  let touchPinch = null;
+  vp.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      interaction = null;
+      const t1 = e.touches[0], t2 = e.touches[1];
+      touchPinch = {
+        startDist: typeof getTouchDistance === 'function' ? getTouchDistance(t1, t2) : 1,
+        startMid: typeof getTouchMidpoint === 'function' ? getTouchMidpoint(t1, t2) : { x: 0, y: 0 },
+        startZoom: state.viewport.zoom,
+        startViewport: { x: state.viewport.x, y: state.viewport.y },
+      };
+      return;
+    }
+    if (e.touches.length === 1 && (e.target === vp || e.target.id === 'gridLayer' || e.target.id === 'edgesLayer')) {
+      const t = e.touches[0];
+      selectedIds.clear();
+      document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      interaction = { type: 'pan', startX: t.clientX, startY: t.clientY, vx: state.viewport.x, vy: state.viewport.y, isTouch: true };
+      vp.classList.add('panning');
+    }
+  }, { passive: false });
+
+  window.addEventListener('touchmove', (e) => {
+    if (touchPinch && e.touches.length === 2) {
+      e.preventDefault();
+      const t1 = e.touches[0], t2 = e.touches[1];
+      const curDist = typeof getTouchDistance === 'function' ? getTouchDistance(t1, t2) : touchPinch.startDist;
+      const curMid = typeof getTouchMidpoint === 'function' ? getTouchMidpoint(t1, t2) : touchPinch.startMid;
+      const nextZoom = typeof computePinchZoom === 'function'
+        ? computePinchZoom(touchPinch.startDist, curDist, touchPinch.startZoom, 0.35, 2)
+        : state.viewport.zoom;
+      const rect = vp.getBoundingClientRect();
+      const nextVp = typeof computePinchPan === 'function'
+        ? computePinchPan(
+            { x: touchPinch.startMid.x - rect.left, y: touchPinch.startMid.y - rect.top },
+            { x: curMid.x - rect.left, y: curMid.y - rect.top },
+            touchPinch.startViewport,
+            touchPinch.startZoom,
+            nextZoom
+          )
+        : { x: state.viewport.x, y: state.viewport.y, zoom: nextZoom };
+      state.viewport.x = nextVp.x;
+      state.viewport.y = nextVp.y;
+      state.viewport.zoom = nextVp.zoom;
+      applyViewport();
+      return;
+    }
+    if (!interaction || !interaction.isTouch || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (interaction.type === 'pan') {
+      e.preventDefault();
+      state.viewport.x = interaction.vx + (t.clientX - interaction.startX);
+      state.viewport.y = interaction.vy + (t.clientY - interaction.startY);
+      applyViewport();
+    } else if (interaction.type === 'drag') {
+      e.preventDefault();
+      const dx = (t.clientX - interaction.startX) / state.viewport.zoom;
+      const dy = (t.clientY - interaction.startY) / state.viewport.zoom;
+      if (!interaction.moved && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+        pushHistory(); interaction.moved = true;
+      }
+      if (interaction.moved) {
+        Object.entries(interaction.startPositions).forEach(([id, pos]) => {
+          const n = state.nodes.find(x => x.id === id);
+          if (!n) return;
+          n.x = snapVal(pos.x + dx);
+          n.y = snapVal(pos.y + dy);
+          const dom = document.getElementById(`node-${id}`);
+          if (dom) { dom.style.left = `${n.x}px`; dom.style.top = `${n.y}px`; }
+        });
+        renderEdges(); renderGroups(); renderMinimap();
+      }
+    }
+  }, { passive: false });
+
+  const endTouch = () => {
+    if (touchPinch) { touchPinch = null; saveLocal(); }
+    if (interaction && interaction.isTouch) {
+      if (interaction.type === 'drag' && interaction.moved) {
+        saveLocal();
+      } else if (interaction.type === 'drag' && !interaction.moved && interaction.tappedNodeId) {
+        renderInspector();
+        if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobileInspectorDrawer === 'function') {
+          openMobileInspectorDrawer();
+        }
+      }
+      interaction = null;
+      vp.classList.remove('panning');
+    }
+  };
+  window.addEventListener('touchend', endTouch);
+  window.addEventListener('touchcancel', endTouch);
+
+  // Mobile bottom toolbar & inspector drawer backdrop
+  const inspBackdrop = document.getElementById('inspBackdrop');
+  if (inspBackdrop) inspBackdrop.addEventListener('click', () => {
+    if (typeof closeMobileInspectorDrawer === 'function') closeMobileInspectorDrawer();
+  });
+  const inspHandle = document.getElementById('inspDrawerHandle');
+  if (inspHandle) inspHandle.addEventListener('click', () => {
+    if (typeof closeMobileInspectorDrawer === 'function') closeMobileInspectorDrawer();
+  });
+  document.querySelectorAll('[data-mob-add]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      addNode(btn.dataset.mobAdd);
+      if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobileInspectorDrawer === 'function') {
+        openMobileInspectorDrawer();
+      }
+    });
+  });
+  const btnMobInsp = document.getElementById('btnMobInspector');
+  if (btnMobInsp) btnMobInsp.addEventListener('click', () => {
+    const panel = document.getElementById('inspectorPanel');
+    if (panel && panel.classList.contains('mobile-open')) {
+      if (typeof closeMobileInspectorDrawer === 'function') closeMobileInspectorDrawer();
+    } else if (typeof openMobileInspectorDrawer === 'function') {
+      openMobileInspectorDrawer();
+    }
+  });
+
   // Wheel Zoom
   vp.addEventListener('wheel', (e) => {
     e.preventDefault();
