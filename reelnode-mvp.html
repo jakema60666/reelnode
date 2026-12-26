@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="./mvp-chapter-pipeline.css" />
   <link rel="stylesheet" href="./mvp-director-stage.css" />
   <link rel="stylesheet" href="./mvp-timeline-editor.css" />
+  <link rel="stylesheet" href="./mvp-multicam-grid.css" />
 </head>
 <body>
 <div id="app">
@@ -51,6 +52,7 @@
       <button class="btn" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）">章节流水线</button>
       <button class="btn" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）">3D 导演台</button>
       <button class="btn" id="btnTimelineEditor" title="Q1 多轨时间线剪辑工作台（视频/配音/BGM/字幕轨 + FFmpeg 导出）">时间线</button>
+      <button class="btn" id="btnMulticamGrid" title="Q2 多机位九宫格（3×3 生成 / 单格裁切 / 首帧回填 / 单格重绘 / 历史回退）">九宫格</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -460,6 +462,9 @@
 <!-- Q1: Multi-Track Timeline Editor Modal -->
 <div class="modal-backdrop" id="timelineEditorModal"></div>
 
+<!-- Q2: 3x3 Multicam Grid Workbench Modal -->
+<div class="modal-backdrop" id="multicamGridModal"></div>
+
 <!-- P6: Lightweight 3D Director Stage Modal -->
 <div class="modal-backdrop" id="directorStageModal">
   <div class="modal ds-modal">
@@ -490,5 +495,6 @@
   <script src="./mvp-chapter-pipeline.js"></script>
   <script src="./mvp-director-stage.js"></script>
   <script src="./mvp-timeline-editor.js"></script>
+  <script src="./mvp-multicam-grid.js"></script>
 </body>
 </html>
