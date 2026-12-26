@@ -446,11 +446,10 @@ export function buildCharacterTurnaroundPreset(characterPassport, { aspectRatio 
 
   const prompt = [
     identityBlock,
-    'Character Turnaround Anchor Sheet, clean 4-panel layout on a plain neutral mid-gray background:',
-    'Panel 1: Front hero portrait (head & shoulders, neutral expression).',
-    'Panel 2: Three-quarter view (head & torso, consistent facial structure).',
-    'Panel 3: Side profile view (exact jawline, nose, hair silhouette, marks).',
-    'Panel 4: Full-body standing outfit reference (head to shoes, exact wardrobe & palette).',
+    'Single-image 4-view Character Turnaround Sheet (horizontal layout, one image, solid neutral gray background):',
+    '4 horizontal turnaround views arranged side-by-side: front (正面), 3/4 three-quarter (四分之三), side profile (侧面), back (背面).',
+    'Equal height and shared baseline across all 4 views; same character and same outfit throughout.',
+    'Optional face close-up row beneath the full-body turnaround strip for expression consistency.',
     'Even flat studio lighting, zero dramatic shadows, no text labels, no watermarks.',
     `[TECH_LOCK] ${tail}`,
   ].filter(Boolean).join('\n\n');

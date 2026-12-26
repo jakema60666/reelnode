@@ -251,12 +251,14 @@ function renderNodes() {
       });
       el.appendChild(staleBar);
     }
-    if (typeof collectReferenceSlotsForNode === 'function' && (node.type === 'script' || node.type === 'image' || node.type === 'video')) {
-      const refSlots = collectReferenceSlotsForNode(node.id);
-      if (refSlots.length > 0) {
+    if ((node.type === 'script' || node.type === 'image' || node.type === 'video')) {
+      const orderedRefs = typeof resolveOrderedReferencesForNode === 'function'
+        ? resolveOrderedReferencesForNode(node.id)
+        : (typeof collectReferenceSlotsForNode === 'function' ? collectReferenceSlotsForNode(node.id).map((rs, i) => Object.assign({ tag: '[图' + (i + 1) + ']', kindLabel: '', description: rs.title }, rs)) : []);
+      if (orderedRefs.length > 0) {
         const slotBar = document.createElement('div');
         slotBar.className = 'ref-slot-bar';
-        slotBar.innerHTML = refSlots.map(rs => `<span class="ref-slot-tag" title="${escapeAttr(rs.title)}">${escapeHtml(rs.slot)}</span>`).join('');
+        slotBar.innerHTML = orderedRefs.map(rs => `<span class="ref-slot-tag ${rs.type === 'scene_card' ? 'scene' : ''}" data-ref-tag="${escapeAttr(rs.tag || '')}" title="${escapeAttr((rs.title || '') + (rs.description ? '：' + rs.description : ''))}"><strong>${escapeHtml(rs.tag || '')}</strong> ${escapeHtml(rs.kindLabel ? rs.kindLabel + ' ' : '')}${escapeHtml(rs.slot)}</span>`).join('');
         el.appendChild(slotBar);
       }
     }

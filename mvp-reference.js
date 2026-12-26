@@ -59,6 +59,238 @@ const ANCHOR_GRID_PRESETS = {
 function isReferenceNodeType(type) {
   return REFERENCE_NODE_TYPES.includes(String(type || ''));
 }
+function escapeSvgXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildCharacterSheetSvgDataUri(title = '角色卡', opts = {}) {
+  const includeFaceRow = opts.includeFaceRow !== false;
+  const accent = opts.accent || '#f472b6';
+  const safeTitle = escapeSvgXml(title);
+  const views = ['正面', '四分之三', '侧面', '背面'];
+  const panelW = 148;
+  const gap = 10;
+  const startX = 16;
+  const mainY = 42;
+  const mainH = includeFaceRow ? 186 : 244;
+  const baselineY = mainY + mainH - 18;
+  const panels = views.map((label, idx) => {
+    const x = startX + idx * (panelW + gap);
+    const cx = x + panelW / 2;
+    const headRx = idx === 2 ? 12 : 14;
+    const bodyW = idx === 2 ? 22 : (idx === 1 ? 30 : 34);
+    return '<rect x="' + x + '" y="' + mainY + '" width="' + panelW + '" height="' + mainH + '" rx="4" fill="#7a808a" stroke="#5f6670" stroke-width="1"/>'
+      + '<ellipse cx="' + cx + '" cy="' + (mainY + 42) + '" rx="' + headRx + '" ry="17" fill="#3a3f47"/>'
+      + '<rect x="' + (cx - bodyW / 2) + '" y="' + (mainY + 61) + '" width="' + bodyW + '" height="58" rx="8" fill="#2d323b"/>'
+      + '<line x1="' + (cx - bodyW * 0.28) + '" y1="' + (mainY + 119) + '" x2="' + (cx - bodyW * 0.24) + '" y2="' + baselineY + '" stroke="#2d323b" stroke-width="8" stroke-linecap="round"/>'
+      + '<line x1="' + (cx + bodyW * 0.28) + '" y1="' + (mainY + 119) + '" x2="' + (cx + bodyW * 0.24) + '" y2="' + baselineY + '" stroke="#2d323b" stroke-width="8" stroke-linecap="round"/>'
+      + '<text x="' + cx + '" y="' + (mainY + mainH - 5) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#f3f4f6" font-family="sans-serif">' + label + '</text>';
+  }).join('');
+  const faceRow = includeFaceRow
+    ? '<rect x="16" y="238" width="622" height="58" rx="4" fill="#707680" stroke="#5a616b" stroke-width="1"/>'
+      + '<text x="28" y="255" font-size="10" fill="#e5e7eb" font-family="sans-serif">面部特写行（可选）：中性 / 专注 / 警惕</text>'
+      + '<circle cx="140" cy="274" r="14" fill="#3a3f47"/>'
+      + '<circle cx="327" cy="274" r="14" fill="#3a3f47"/>'
+      + '<circle cx="514" cy="274" r="14" fill="#3a3f47"/>'
+    : '';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="654" height="312" viewBox="0 0 654 312">'
+    + '<rect width="654" height="312" fill="#80858f"/>'
+    + '<rect x="0" y="0" width="654" height="30" fill="#2b303a"/>'
+    + '<circle cx="18" cy="15" r="5" fill="' + accent + '"/>'
+    + '<text x="30" y="20" font-size="12" font-weight="700" fill="#f8fafc" font-family="sans-serif">' + safeTitle + ' · 单图4视图设定表（等高 · 同基线 · 灰底）</text>'
+    + panels
+    + '<line x1="16" y1="' + baselineY + '" x2="638" y2="' + baselineY + '" stroke="#fde047" stroke-width="1.2" stroke-dasharray="6 4" opacity="0.8"/>'
+    + '<text x="634" y="' + (baselineY - 4) + '" text-anchor="end" font-size="9" fill="#fef08a" font-family="monospace">baseline</text>'
+    + faceRow
+    + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function buildSceneSheetSvgDataUri(title = '场景卡', opts = {}) {
+  const subtitle = opts.subtitle || '空间布局 · 光影方向 · 色调氛围';
+  const accent = opts.accent || '#38bdf8';
+  const safeTitle = escapeSvgXml(title);
+  const safeSub = escapeSvgXml(subtitle);
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">'
+    + '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0%" stop-color="#0f172a"/><stop offset="55%" stop-color="#164e63"/><stop offset="100%" stop-color="#082f49"/>'
+    + '</linearGradient></defs>'
+    + '<rect width="640" height="360" fill="url(#sky)"/>'
+    + '<rect x="0" y="0" width="640" height="34" fill="rgba(15,23,42,0.88)"/>'
+    + '<circle cx="18" cy="17" r="5" fill="' + accent + '"/>'
+    + '<text x="30" y="22" font-size="12" font-weight="700" fill="#f8fafc" font-family="sans-serif">' + safeTitle + ' · 单图场景设定表</text>'
+    + '<polygon points="0,360 190,115 270,115 120,360" fill="#1e293b" opacity="0.85"/>'
+    + '<polygon points="640,360 450,115 370,115 520,360" fill="#0f172a" opacity="0.9"/>'
+    + '<line x1="320" y1="120" x2="120" y2="360" stroke="#38bdf8" stroke-width="1" opacity="0.35"/>'
+    + '<line x1="320" y1="120" x2="520" y2="360" stroke="#f472b6" stroke-width="1" opacity="0.35"/>'
+    + '<rect x="445" y="135" width="46" height="90" rx="3" fill="rgba(244,114,182,0.32)" stroke="#f472b6" stroke-width="1.5"/>'
+    + '<rect x="135" y="145" width="54" height="72" rx="3" fill="rgba(56,189,248,0.28)" stroke="#38bdf8" stroke-width="1.5"/>'
+    + '<rect x="20" y="294" width="600" height="46" rx="6" fill="rgba(15,23,42,0.72)" stroke="rgba(56,189,248,0.35)"/>'
+    + '<text x="320" y="322" text-anchor="middle" font-size="13" font-weight="600" fill="#e0f2fe" font-family="sans-serif">' + safeSub + '</text>'
+    + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function buildCharacterSheetPrompt(node, opts = {}) {
+  const title = (node && node.title) || '角色';
+  const d = (node && node.data) || {};
+  const lc = d.lockChecklist || {};
+  const includeFaceRow = opts.includeFaceRow !== false;
+  const details = [
+    lc.appearance ? '外观五官：' + lc.appearance : '',
+    lc.outfit ? '服装配色：' + lc.outfit : '',
+    lc.hair ? '发型：' + lc.hair : '',
+    d.lockNotes ? '补充说明：' + d.lockNotes : '',
+  ].filter(Boolean).join('；');
+  return [
+    '【单图四视图角色设定表】' + title,
+    details ? '角色锁定特征：' + details : '',
+    '版式要求：single image containing 4 horizontal turnaround views (front, 3/4, side, back / 正面、四分之三、侧面、背面) arranged side-by-side horizontally in one image.',
+    '一致性要求：equal height and shared baseline (等高、同一基线), same character and same outfit (同一角色、同一服装造型).',
+    '背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, no text labels, no watermarks' + (includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : '') + '.',
+  ].filter(Boolean).join('\n');
+}
+
+function buildSceneSheetPrompt(node) {
+  const title = (node && node.title) || '场景';
+  const d = (node && node.data) || {};
+  const lc = d.lockChecklist || {};
+  const details = [
+    lc.layout ? '空间布局：' + lc.layout : '',
+    lc.lighting ? '光影方向：' + lc.lighting : '',
+    lc.colorTone ? '色调氛围：' + lc.colorTone : '',
+    d.lockNotes ? '补充说明：' + d.lockNotes : '',
+  ].filter(Boolean).join('；');
+  return [
+    '【单图场景设定表】' + title,
+    details ? '场景锁定要素：' + details : '',
+    '版式要求：single-image scene setting sheet with locked spatial layout, consistent lighting direction, and color grading.',
+  ].filter(Boolean).join('\n');
+}
+
+function getReferenceDescription(node) {
+  if (!node || !isReferenceNodeType(node.type)) return '';
+  const d = node.data || {};
+  const lc = d.lockChecklist || {};
+  if (node.type === 'character_card') return [lc.appearance, lc.outfit, lc.hair, d.lockNotes].filter(Boolean).join('；');
+  if (node.type === 'scene_card') return [lc.layout, lc.lighting, lc.colorTone, d.lockNotes].filter(Boolean).join('；');
+  return d.lockNotes || node.title || '';
+}
+
+function getNodePromptText(node) {
+  if (!node || !node.data) return '';
+  const parts = [];
+  if (node.data.prompt) parts.push(String(node.data.prompt));
+  if (node.data.storyPrompt) parts.push(String(node.data.storyPrompt));
+  if (node.data.caption) parts.push(String(node.data.caption));
+  if (Array.isArray(node.data.shots)) {
+    node.data.shots.forEach((sh) => {
+      if (sh && sh.imgPrompt) parts.push(String(sh.imgPrompt));
+      if (sh && sh.vidPrompt) parts.push(String(sh.vidPrompt));
+    });
+  }
+  return parts.join('\n');
+}
+
+function getReferenceMatchNames(node) {
+  const names = [];
+  const rawSlot = String((node && node.data && node.data.slotTag) || '').trim().replace(/^@+/, '');
+  if (rawSlot) names.push(rawSlot);
+  const title = String((node && node.title) || '').trim();
+  if (title) {
+    names.push(title);
+    const shortTitle = title.split(/[·|\-（(]/)[0].trim();
+    if (shortTitle && shortTitle !== title) names.push(shortTitle);
+  }
+  if (node && node.id) names.push(String(node.id));
+  return Array.from(new Set(names.filter(Boolean)));
+}
+
+function getReferenceImageUrl(refNode) {
+  if (!refNode) return '';
+  if (typeof mediaCache !== 'undefined' && mediaCache[refNode.id] && mediaCache[refNode.id].imgUrl) {
+    return mediaCache[refNode.id].imgUrl;
+  }
+  if (refNode.data && refNode.data.imageUrl) return refNode.data.imageUrl;
+  if (refNode.type === 'character_card') return buildCharacterSheetSvgDataUri(refNode.title || '角色卡');
+  if (refNode.type === 'scene_card') return buildSceneSheetSvgDataUri(refNode.title || '场景卡');
+  return '';
+}
+
+function resolveOrderedReferencesForNode(targetNodeId) {
+  const target = state.nodes.find((n) => n.id === targetNodeId);
+  if (!target) return [];
+  const refNodes = state.nodes.filter((n) => isReferenceNodeType(n.type) && n.id !== targetNodeId);
+  const promptText = getNodePromptText(target);
+  const ordered = [];
+  const byId = new Map();
+
+  const appendRef = (refNode, source) => {
+    if (!refNode) return;
+    if (byId.has(refNode.id)) {
+      const ex = byId.get(refNode.id);
+      if (ex.source !== source && ex.source !== 'mention+edge') ex.source = 'mention+edge';
+      return;
+    }
+    const idx = ordered.length + 1;
+    const entry = {
+      index: idx,
+      tag: '[图' + idx + ']',
+      nodeId: refNode.id,
+      type: refNode.type,
+      kindLabel: DEFAULT_SLOT_TAGS[refNode.type] || '参考',
+      title: refNode.title || refNode.id,
+      slot: getReferenceSlotBadge(refNode),
+      description: getReferenceDescription(refNode),
+      imageUrl: getReferenceImageUrl(refNode),
+      locked: !(refNode.data && refNode.data.locked === false),
+      stale: Boolean(refNode.data && refNode.data.stale),
+      source,
+    };
+    ordered.push(entry);
+    byId.set(refNode.id, entry);
+  };
+
+  if (promptText) {
+    const re = /@([^\s@，。、；：！？,.;:!?\(\)（）\[\]]+)/g;
+    let m;
+    while ((m = re.exec(promptText)) !== null) {
+      const token = m[1].trim();
+      if (!token) continue;
+      const found = refNodes.find((rn) => getReferenceMatchNames(rn).includes(token));
+      if (found) appendRef(found, 'mention');
+    }
+  }
+
+  state.edges.forEach((e) => {
+    if (e.to !== targetNodeId) return;
+    const src = state.nodes.find((n) => n.id === e.from);
+    if (!src || !isReferenceNodeType(src.type)) return;
+    appendRef(src, 'edge');
+  });
+
+  return ordered;
+}
+
+function assembleOrderedReferencePayloadForNode(targetNodeId) {
+  const target = state.nodes.find((n) => n.id === targetNodeId);
+  const references = resolveOrderedReferencesForNode(targetNodeId);
+  const referenceImages = references.map((r) => r.imageUrl).filter(Boolean);
+  const referenceListText = references
+    .map((r) => r.tag + ' ' + r.kindLabel + ' ' + r.slot + (r.description ? '：' + r.description : ''))
+    .join('\n');
+  const basePrompt = getNodePromptText(target).trim();
+  const promptWithRefs = referenceListText
+    ? referenceListText + (basePrompt ? '\n\n' + basePrompt : '')
+    : basePrompt;
+  return { targetNodeId, references, referenceImages, referenceListText, promptWithRefs };
+}
+
 
 function createReferenceNodeData(type, overrides = {}) {
   const base = (() => {
@@ -66,6 +298,10 @@ function createReferenceNodeData(type, overrides = {}) {
       return {
         slotTag: DEFAULT_SLOT_TAGS.character_card,
         locked: true,
+        sheetLayout: 'horizontal_4view',
+        views: ['正面', '四分之三', '侧面', '背面'],
+        includeFaceCloseUpRow: true,
+        background: 'neutral_gray',
         imageUrl: '',
         passportId: '',
         seed: `char_${Date.now().toString(36)}`,
@@ -82,6 +318,7 @@ function createReferenceNodeData(type, overrides = {}) {
       return {
         slotTag: DEFAULT_SLOT_TAGS.scene_card,
         locked: true,
+        sheetLayout: 'single_scene_sheet',
         imageUrl: '',
         passportId: '',
         seed: `scene_${Date.now().toString(36)}`,
@@ -220,8 +457,9 @@ function buildReferenceMetaForSave() {
   const staleNodes = [];
   state.nodes.forEach((n) => {
     const slots = collectReferenceSlotsForNode(n.id);
-    if (slots.length > 0) {
-      referenceLinks.push({ targetNodeId: n.id, slots });
+    const orderedPayload = assembleOrderedReferencePayloadForNode(n.id);
+    if (slots.length > 0 || orderedPayload.references.length > 0) {
+      referenceLinks.push({ targetNodeId: n.id, slots, orderedReferences: orderedPayload.references, referenceImages: orderedPayload.referenceImages, referenceListText: orderedPayload.referenceListText });
     }
     if (n.data && n.data.stale) {
       staleNodes.push({
@@ -284,14 +522,15 @@ function buildCharacterCardBody(body, node) {
   const slot = getReferenceSlotBadge(node);
   const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || node.data.imageUrl
-    || generateDemoFrame(node.data.seed || node.id, node.title, '3:4', 'CHARACTER SHEET');
+    || buildCharacterSheetSvgDataUri(node.title);
 
   body.innerHTML = `
-    <div class="media-box r-3-4 ref-card-preview" title="点击或拖拽上传角色设定图">
+    <div class="media-box r-16-9 ref-card-preview ref-sheet-4view" title="单图4视图角色设定表（正面/四分之三/侧面/背面，点击或拖拽替换）">
       <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
-      <span class="media-overlay-tag">${escapeHtml(slot)}</span>
+      <span class="media-overlay-tag">${escapeHtml(slot)} · 单图4视图</span>
       <input type="file" accept="image/*" style="display:none">
     </div>
+    <div class="ref-sheet-caption">单图4视图：正面 / 四分之三 / 侧面 / 背面（等高·同基线·灰底）</div>
     <div class="ref-lock-row">
       <label class="ref-lock-toggle">
         <input type="checkbox" data-k="locked" ${locked ? 'checked' : ''}>
@@ -336,12 +575,12 @@ function buildSceneCardBody(body, node) {
   const slot = getReferenceSlotBadge(node);
   const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || node.data.imageUrl
-    || generateDemoFrame(node.data.seed || node.id, node.title, '16:9', 'SCENE ANCHOR');
+    || buildSceneSheetSvgDataUri(node.title);
 
   body.innerHTML = `
-    <div class="media-box r-16-9 ref-card-preview" title="点击或拖拽上传场景参考图">
+    <div class="media-box r-16-9 ref-card-preview ref-sheet-scene" title="单图场景设定表（点击或拖拽替换）">
       <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
-      <span class="media-overlay-tag">${escapeHtml(slot)}</span>
+      <span class="media-overlay-tag">${escapeHtml(slot)} · 单图场景表</span>
       <input type="file" accept="image/*" style="display:none">
     </div>
     <div class="ref-lock-row">
@@ -539,6 +778,7 @@ function renderReferenceInspectorSection(body, sel) {
       </div>
       <div class="row" style="margin-top:4px;">
         <button class="btn btn-sm btn-primary" id="inspMarkStale">传播 STALE</button>
+        <button class="btn btn-sm" id="inspCopySheetPrompt">复制设定表提示词</button>
         <button class="btn btn-sm" id="inspSyncBackend">同步后端</button>
       </div>
     `;
@@ -577,19 +817,38 @@ function renderReferenceInspectorSection(body, sel) {
       renderNodes(); renderInspector();
       toast(`已标记 ${r.updatedCount} 个下游节点为 STALE`);
     });
+    const copyPromptBtn = card.querySelector('#inspCopySheetPrompt');
+    if (copyPromptBtn) copyPromptBtn.addEventListener('click', () => {
+      const txt = sel.type === 'character_card' ? buildCharacterSheetPrompt(sel) : (sel.type === 'scene_card' ? buildSceneSheetPrompt(sel) : sel.title);
+      if (typeof copyText === 'function') copyText(txt);
+      toast('已复制单图设定表生成提示词');
+    });
     card.querySelector('#inspSyncBackend').addEventListener('click', () => syncReferenceNodesToBackend(sel.id));
     return;
   }
 
-  // For storyboard / image / video nodes: show linked @引用槽位 & STALE status
-  const refSlots = collectReferenceSlotsForNode(sel.id);
+  // For storyboard / image / video nodes: show ordered [图1]/[图2] @name references & STALE status
+  const orderedRefs = resolveOrderedReferencesForNode(sel.id);
   const isStale = Boolean(sel.data && sel.data.stale);
-  if (refSlots.length === 0 && !isStale) return;
+  if (orderedRefs.length === 0 && !isStale) return;
+
+  const refItemsHtml = orderedRefs.map((r) => `
+    <div class="ordered-ref-item" data-ref-node="${escapeAttr(r.nodeId)}">
+      ${r.imageUrl ? `<img class="ordered-ref-thumb" src="${r.imageUrl}" alt="${escapeAttr(r.title)}">` : ''}
+      <div class="ordered-ref-meta">
+        <div class="ordered-ref-head">
+          <span class="ordered-ref-idx">${escapeHtml(r.tag)}</span>
+          <span class="ref-slot-tag ${r.type === 'scene_card' ? 'scene' : ''}">${escapeHtml(r.kindLabel)} ${escapeHtml(r.slot)}</span>
+        </div>
+        <div class="ordered-ref-desc">${escapeHtml(r.description || r.title)}</div>
+      </div>
+    </div>
+  `).join('');
 
   card.innerHTML = `
-    <div class="insp-title"><span>上游 @引用槽位</span>${isStale ? '<span class="stale-badge">STALE</span>' : '<span class="node-badge">已同步</span>'}</div>
+    <div class="insp-title"><span>有序 @引用列表（与模型载荷一致）</span>${isStale ? '<span class="stale-badge">STALE</span>' : '<span class="node-badge">' + orderedRefs.length + ' 图已装配</span>'}</div>
     ${isStale ? `<div class="stale-banner">⚠ 上游参考已变更（${escapeHtml(sel.data.staleReason || 'reference_updated')}），建议重新生成</div>` : ''}
-    <div class="ref-slot-bar">${refSlots.map((s) => `<span class="ref-slot-tag">${escapeHtml(s.slot)} · ${escapeHtml(s.title)}</span>`).join('') || '<span style="font-size:10.5px;color:var(--text-muted);">无直接引用槽位</span>'}</div>
+    <div class="ordered-ref-list">${refItemsHtml || '<span style="font-size:10.5px;color:var(--text-muted);">无直接引用槽位</span>'}</div>
     ${isStale ? '<button class="btn btn-sm" id="inspClearStale">清除 STALE 标记</button>' : ''}
   `;
   body.prepend(card);
