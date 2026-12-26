@@ -34,47 +34,72 @@
       <span id="costPill" class="cost-pill" title="点击查看成本明细与预算">预估 $0.00</span>
     </div>
 
-    <div class="toolbar-group">
-      <button class="btn btn-icon" id="btnUndo" title="撤销 (Ctrl/Cmd+Z)">↶</button>
-      <button class="btn btn-icon" id="btnRedo" title="重做 (Ctrl/Cmd+Shift+Z)">↷</button>
-      <div class="divider"></div>
-      <button class="btn" id="btnGroup" title="将选中节点编组 (Ctrl/Cmd+G)">编组</button>
-      <button class="btn" id="btnBoxSelect" title="框选模式（或按住 Shift 拖拽空白处框选多节点）">框选</button>
-      <button class="btn active" id="btnSnap" title="网格吸附">吸附</button>
-      <button class="btn" id="btnAutoLayout" title="泳道分层自动排版 (LR) 并自适应视图">排版</button>
-      <button class="btn" id="btnFit" title="适应视图">居中</button>
-      <button class="btn" id="btnLocateChar" data-locate-type="character_card" title="定位并聚焦角色卡">定位角色</button>
-      <button class="btn" id="btnLocateScene" data-locate-type="scene_card" title="定位并聚焦场景卡">定位场景</button>
-      <button class="btn" id="btnAssetLibrary" title="跨项目资产库（角色库 / 场景库 / 风格板）">资产库</button>
-      <div class="ai-menu-wrap">
-        <button class="btn" id="btnAiMenu" title="一键 AI 操作菜单（订阅制本地规划 / 入队）">AI 操作 ▾</button>
+    <div class="toolbar-group" role="toolbar" aria-label="画布工具栏">
+      <!-- 分组 1：历史与画布编辑 -->
+      <div class="tb-group" data-group="edit" aria-label="编辑与排版">
+        <button class="btn btn-icon" id="btnUndo" title="撤销 (Ctrl/Cmd+Z)" aria-label="撤销"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+        <button class="btn btn-icon" id="btnRedo" title="重做 (Ctrl/Cmd+Shift+Z)" aria-label="重做"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+        <button class="btn btn-icon" id="btnGroup" title="将选中节点编组 (Ctrl/Cmd+G)" aria-label="编组"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+        <button class="btn btn-icon" id="btnBoxSelect" title="框选模式（或按住 Shift 拖拽空白处框选多节点）" aria-label="框选"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3a2 2 0 0 0-2 2v2m0 10v2a2 2 0 0 0 2 2h2m10 0h2a2 2 0 0 0 2-2v-2m0-10V5a2 2 0 0 0-2-2h-2"/><path d="M9 3h6M9 21h6M3 9v6M21 9v6" stroke-dasharray="2 2"/></svg></button>
+        <button class="btn btn-icon active" id="btnSnap" title="网格吸附" aria-label="网格吸附"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg></button>
+        <button class="btn btn-icon" id="btnAutoLayout" title="泳道分层自动排版 (LR) 并自适应视图" aria-label="自动排版"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="6" height="6" rx="1"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/><path d="M9 7h6M12 7v10h3"/></svg></button>
+        <button class="btn btn-icon" id="btnFit" title="适应视图" aria-label="适应视图"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
       </div>
-      <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列">队列<span id="queueBadge" class="yp-badge">0</span></button>
-      <button class="btn" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验">分段提示词</button>
-      <button class="btn" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）">声音链路</button>
-      <button class="btn" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）">四视图回填</button>
-      <button class="btn" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）">章节流水线</button>
-      <button class="btn" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）">3D 导演台</button>
-      <button class="btn" id="btnTimelineEditor" title="Q1 多轨时间线剪辑工作台（视频/配音/BGM/字幕轨 + FFmpeg 导出）">时间线</button>
-      <button class="btn" id="btnMulticamGrid" title="Q2 多机位九宫格（3×3 生成 / 单格裁切 / 首帧回填 / 单格重绘 / 历史回退）">九宫格</button>
-      <button class="btn" id="btnLightingPresets" title="Q3 灯光预设选择器（24 主光位 + 9 轮廓光可视化方位图 / 提示词拼接 / 持久化）">灯光预设</button>
-      <button class="btn" id="btnCharacterWardrobe" title="Q4 角色造型室（多套造型 / 版本管理与回退 / 不可变签名特征清单 / 应用到分镜）">造型室</button>
-      <div class="dv-view-switch" role="tablist" aria-label="视图切换">
-        <button type="button" class="dv-switch-btn is-active" id="btnViewCanvas" role="tab" aria-selected="true" title="自由画布与节点连线视图">画布视图</button>
-        <button type="button" class="dv-switch-btn" id="btnViewStoryboard" role="tab" aria-selected="false" title="按镜序排列的故事板视图">故事板视图</button>
+
+      <div class="divider" aria-hidden="true"></div>
+
+      <!-- 分组 2：定位与视图切换 -->
+      <div class="tb-group" data-group="view" aria-label="视图与定位">
+        <button class="btn btn-icon" id="btnLocateChar" data-locate-type="character_card" title="定位并聚焦角色卡" aria-label="定位角色"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></button>
+        <button class="btn btn-icon" id="btnLocateScene" data-locate-type="scene_card" title="定位并聚焦场景卡" aria-label="定位场景"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 16 5-5 4 4 3-3 6 6"/><circle cx="8.5" cy="9" r="1.5"/></svg></button>
+        <div class="dv-view-switch" role="tablist" aria-label="视图切换">
+          <button type="button" class="dv-switch-btn is-active" id="btnViewCanvas" role="tab" aria-selected="true" title="自由画布与节点连线视图"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a2 2 0 0 1 2 2V14"/></svg><span>画布</span></button>
+          <button type="button" class="dv-switch-btn" id="btnViewStoryboard" role="tab" aria-selected="false" title="按镜序排列的故事板视图"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg><span>故事板</span></button>
+        </div>
       </div>
-      <button class="btn" id="btnStylePacks" title="Q5 风格预设包（8 套内置成套风格 / 自定义保存 / 幂等 [[STYLE_PACK]] 提示词拼接）">风格包</button>
-      <div class="divider"></div>
-      <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
-      <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
-      <button class="btn" id="btnExportCsv" title="导出分镜表为 CSV">导出 CSV</button>
-      <button class="btn" id="btnExportJson" title="保存项目为 JSON">导出 JSON</button>
-      <button class="btn" id="btnImportJson" title="从 JSON 加载项目">导入 JSON</button>
-      <input type="file" id="jsonFileInput" accept=".json" style="display:none">
-      <button class="btn" id="btnResetDemo" title="恢复示例工程">重置示例</button>
-      <button class="btn" id="btnLogs" title="打开活动与错误日志">日志</button>
-      <button class="btn" id="btnToggleInsp" title="展开/收起右侧检查器">属性</button>
-      <button class="btn" id="btnSettings" title="可选备选方案：仅在需要直连 API 时配置">API 备选</button>
+
+      <div class="divider" aria-hidden="true"></div>
+
+      <!-- 分组 3：核心制作工具 -->
+      <div class="tb-group" data-group="tools" aria-label="核心制作工具">
+        <div class="ai-menu-wrap">
+          <button class="btn" id="btnAiMenu" title="一键 AI 操作菜单（订阅制本地规划 / 入队）" aria-label="AI 操作"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.8L18.5 9.5l-4.7 1.7L12 16l-1.8-4.8L5.5 9.5l4.7-1.7L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg><span>AI</span></button>
+        </div>
+        <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列" aria-label="生成队列"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span id="queueBadge" class="yp-badge">0</span></button>
+        <button class="btn btn-icon" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验" aria-label="分段提示词"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 3 3-3 3"/></svg></button>
+        <button class="btn btn-icon" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）" aria-label="声音链路"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
+        <button class="btn btn-icon" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）" aria-label="四视图回填"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg></button>
+        <button class="btn btn-icon" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）" aria-label="章节流水线"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h4l2 6h4l2 6h4"/><circle cx="4" cy="6" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="18" r="2"/></svg></button>
+        <button class="btn btn-icon" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）" aria-label="3D 导演台"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></button>
+        <button class="btn btn-icon" id="btnTimelineEditor" title="Q1 多轨时间线剪辑工作台（视频/配音/BGM/字幕轨 + FFmpeg 导出）" aria-label="时间线"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="12" height="4" rx="1"/><rect x="7" y="16" width="14" height="4" rx="1"/></svg></button>
+        <button class="btn btn-icon" id="btnMulticamGrid" title="Q2 多机位九宫格（3×3 生成 / 单格裁切 / 首帧回填 / 单格重绘 / 历史回退）" aria-label="九宫格"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/></svg></button>
+        <button class="btn btn-icon" id="btnLightingPresets" title="Q3 灯光预设选择器（24 主光位 + 9 轮廓光可视化方位图 / 提示词拼接 / 持久化）" aria-label="灯光预设"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+        <button class="btn btn-icon" id="btnCharacterWardrobe" title="Q4 角色造型室（多套造型 / 版本管理与回退 / 不可变签名特征清单 / 应用到分镜）" aria-label="造型室"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg></button>
+        <button class="btn btn-icon" id="btnStylePacks" title="Q5 风格预设包（8 套内置成套风格 / 自定义保存 / 幂等 [[STYLE_PACK]] 提示词拼接）" aria-label="风格包"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a10 10 0 1 0 10 10c0-1.1-.9-2-2-2h-1.5a2 2 0 0 1 0-4H20"/><circle cx="7.5" cy="10.5" r="1.2"/><circle cx="11.5" cy="7.5" r="1.2"/><circle cx="7.5" cy="15" r="1.2"/></svg></button>
+      </div>
+
+      <div class="divider" aria-hidden="true"></div>
+
+      <!-- 分组 4：资产与配置 -->
+      <div class="tb-group" data-group="assets" aria-label="资产与配置">
+        <button class="btn btn-icon" id="btnAssetLibrary" title="跨项目资产库（角色库 / 场景库 / 风格板）" aria-label="资产库"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></button>
+        <button class="btn btn-icon" id="btnLogs" title="打开活动与错误日志" aria-label="日志"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l6-6-6-6M12 19h8"/></svg></button>
+        <button class="btn btn-icon" id="btnToggleInsp" title="展开/收起右侧检查器" aria-label="属性面板"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></button>
+        <button class="btn btn-icon" id="btnSettings" title="可选备选方案：仅在需要直连 API 时配置" aria-label="API 设置"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+      </div>
+
+      <div class="divider" aria-hidden="true"></div>
+
+      <!-- 分组 5：生成与导出 -->
+      <div class="tb-group" data-group="export" aria-label="生成与导出">
+        <button class="btn btn-primary" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成" aria-label="批量生成"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg><span>批量</span></button>
+        <button class="btn btn-icon" id="btnContactSheet" title="导出 4K 联系表 PNG" aria-label="导出联系表"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg></button>
+        <button class="btn btn-icon" id="btnExportCsv" title="导出分镜表为 CSV" aria-label="导出 CSV"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></button>
+        <button class="btn btn-icon" id="btnExportJson" title="保存项目为 JSON" aria-label="导出 JSON"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
+        <button class="btn btn-icon" id="btnImportJson" title="从 JSON 加载项目" aria-label="导入 JSON"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></button>
+        <input type="file" id="jsonFileInput" accept=".json" style="display:none">
+        <button class="btn btn-icon" id="btnResetDemo" title="恢复示例工程" aria-label="重置示例"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
+      </div>
     </div>
   </header>
 
