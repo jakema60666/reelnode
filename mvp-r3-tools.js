@@ -319,19 +319,12 @@ function duplicateSelected() {
 }
 
 function autoLayoutLR() {
+  if (typeof applySwimlaneLayout === 'function') {
+    applySwimlaneLayout({ recordHistory: true, silent: false });
+    return;
+  }
   pushHistory();
-  const cols = { text: 0, script: 0, image: 1, video: 2, audio: 2, compose: 3 };
-  const colY = [24, 24, 24, 180];
-  state.nodes.forEach(n => {
-    const c = cols[n.type] ?? 1;
-    n.x = 24 + c * 360 + (c >= 1 && state.nodes.some(x => x.type === 'script') ? 260 : 0);
-    n.y = colY[c];
-    colY[c] += (n.type === 'script' ? 300 : n.type === 'video' ? 350 : 270);
-  });
-  state.viewport = { x: 24, y: 18, zoom: 0.56 };
   applyViewport(); saveLocal(); renderAll();
-  logActivity('已完成 DAG 分层自动排版 (LR)');
-  toast('已完成自动排版');
 }
 
 function runBatchTopo() {
