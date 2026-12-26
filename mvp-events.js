@@ -199,6 +199,33 @@ function bindEvents() {
     state.viewport = { x: 18, y: 14, zoom: 0.50 };
     applyViewport(); saveLocal();
   });
+  window.flyToNode = function flyToNode(idOrType) {
+    const node = state.nodes.find(n => n.id === idOrType) || state.nodes.find(n => n.type === idOrType);
+    if (!node) { toast('画布上暂未找到对应参考节点'); return null; }
+    const vpEl = document.getElementById('viewport');
+    const vw = vpEl ? vpEl.clientWidth : 1200;
+    const vh = vpEl ? vpEl.clientHeight : 700;
+    const domEl = document.getElementById('node-' + node.id);
+    const nw = domEl ? domEl.offsetWidth : ((NODE_META[node.type] && NODE_META[node.type].width) || 280);
+    const nh = domEl ? domEl.offsetHeight : 240;
+    const zoom = 1.0;
+    state.viewport = {
+      x: Math.round(vw / 2 - (node.x + nw / 2) * zoom),
+      y: Math.round(vh / 2 - (node.y + nh / 2) * zoom),
+      zoom,
+    };
+    selectedIds = new Set([node.id]);
+    applyViewport();
+    renderNodes();
+    renderInspector();
+    saveLocal();
+    toast('已定位至「' + node.title + '」');
+    return node;
+  };
+  const btnLocChar = document.getElementById('btnLocateChar');
+  if (btnLocChar) btnLocChar.addEventListener('click', () => window.flyToNode('character_card'));
+  const btnLocScene = document.getElementById('btnLocateScene');
+  if (btnLocScene) btnLocScene.addEventListener('click', () => window.flyToNode('scene_card'));
   document.getElementById('btnZoomIn').addEventListener('click', () => {
     state.viewport.zoom = Math.min(2, state.viewport.zoom * 1.15); applyViewport();
   });
