@@ -67,6 +67,12 @@ import {
   rollbackChapterPipeline,
   resetChapterPipelineStore,
 } from './chapterPipeline.mjs';
+import {
+  loadDirectorStageScene,
+  saveDirectorStageScene,
+  upsertDirectorStageKeyframes,
+  writebackDirectorStage,
+} from './directorStage3d.mjs';
 import { buildAudioFilterComplex } from './audioGraph.mjs';
 import {
   WEB_BRIDGE_REGISTRY,
@@ -1224,6 +1230,42 @@ const server = http.createServer(async (req, res) => {
         resetChapterPipelineStore(config.dataDir, projectId, body)
       );
       return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // P6: Lightweight 3D Director Stage blocking, keyframes, preview, and writeback
+  if (url.pathname === '/api/director-stage/scene' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    return sendJson(res, 200, { ok: true, scene: loadDirectorStageScene(config.dataDir, projectId) });
+  }
+
+  if (url.pathname === '/api/director-stage/scene' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = body.projectId || url.searchParams.get('projectId') || 'default';
+      return sendJson(res, 200, saveDirectorStageScene(config.dataDir, projectId, body));
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/director-stage/keyframes' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = body.projectId || url.searchParams.get('projectId') || 'default';
+      return sendJson(res, 200, upsertDirectorStageKeyframes(config.dataDir, projectId, body));
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/director-stage/writeback' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = body.projectId || url.searchParams.get('projectId') || 'default';
+      return sendJson(res, 200, writebackDirectorStage(config.dataDir, projectId, body));
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
