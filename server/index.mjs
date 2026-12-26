@@ -75,6 +75,15 @@ import {
   clearShotLightingPreset,
 } from './lightingPresets.mjs';
 import {
+  getWardrobeStateResponse,
+  updateCharacterTraits,
+  createCharacterOutfit,
+  saveCharacterOutfitVersion,
+  rollbackCharacterOutfitVersion,
+  setActiveCharacterOutfit,
+  applyWardrobeShotBinding,
+} from './characterWardrobe.mjs';
+import {
   getChapterPipelineStatus,
   transitionChapterPipeline,
   blockChapterPipeline,
@@ -1200,6 +1209,80 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
       const out = clearShotLightingPreset(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Q4: Character Wardrobe routes (immutable signature traits, multi-outfits, versioning, shot binding)
+  if (url.pathname === '/api/wardrobe/state' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const characterId = url.searchParams.get('characterId') || '';
+    const seedDemo = url.searchParams.get('seedDemo') === '1' || url.searchParams.get('seedDemo') === 'true';
+    return sendJson(res, 200, getWardrobeStateResponse(config.dataDir, projectId, characterId, { seedDemo }));
+  }
+
+  if (url.pathname === '/api/wardrobe/traits' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = updateCharacterTraits(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/wardrobe/outfits' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = createCharacterOutfit(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/wardrobe/outfits/version' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = saveCharacterOutfitVersion(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/wardrobe/outfits/rollback' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = rollbackCharacterOutfitVersion(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/wardrobe/outfits/active' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = setActiveCharacterOutfit(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/wardrobe/apply-shot' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = applyWardrobeShotBinding(config.dataDir, projectId, body);
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
