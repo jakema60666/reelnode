@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="./mvp-director-stage.css" />
   <link rel="stylesheet" href="./mvp-timeline-editor.css" />
   <link rel="stylesheet" href="./mvp-multicam-grid.css" />
+  <link rel="stylesheet" href="./mvp-lighting-presets.css" />
 </head>
 <body>
 <div id="app">
@@ -53,6 +54,7 @@
       <button class="btn" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）">3D 导演台</button>
       <button class="btn" id="btnTimelineEditor" title="Q1 多轨时间线剪辑工作台（视频/配音/BGM/字幕轨 + FFmpeg 导出）">时间线</button>
       <button class="btn" id="btnMulticamGrid" title="Q2 多机位九宫格（3×3 生成 / 单格裁切 / 首帧回填 / 单格重绘 / 历史回退）">九宫格</button>
+      <button class="btn" id="btnLightingPresets" title="Q3 灯光预设选择器（24 主光位 + 9 轮廓光可视化方位图 / 提示词拼接 / 持久化）">灯光预设</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -465,6 +467,9 @@
 <!-- Q2: 3x3 Multicam Grid Workbench Modal -->
 <div class="modal-backdrop" id="multicamGridModal"></div>
 
+<!-- Q3: Visual Lighting Preset Picker Modal -->
+<div class="modal-backdrop" id="lightingPresetsModal"></div>
+
 <!-- P6: Lightweight 3D Director Stage Modal -->
 <div class="modal-backdrop" id="directorStageModal">
   <div class="modal ds-modal">
@@ -496,5 +501,6 @@
   <script src="./mvp-director-stage.js"></script>
   <script src="./mvp-timeline-editor.js"></script>
   <script src="./mvp-multicam-grid.js"></script>
+  <script src="./mvp-lighting-presets.js"></script>
 </body>
 </html>
