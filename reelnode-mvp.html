@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="./studio-r18.css" />
   <link rel="stylesheet" href="./mvp-yingce-parity.css" />
   <link rel="stylesheet" href="./mvp-huobao-prompt.css" />
+  <link rel="stylesheet" href="./mvp-voice-pipeline.css" />
 </head>
 <body>
 <div id="app">
@@ -40,6 +41,7 @@
       </div>
       <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列">队列<span id="queueBadge" class="yp-badge">0</span></button>
       <button class="btn" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验">分段提示词</button>
+      <button class="btn" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）">声音链路</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -412,6 +414,17 @@
   </div>
 </div>
 
+<!-- P2: Voice Pipeline & Dubbing QC Modal -->
+<div class="modal-backdrop" id="voicePipelineModal">
+  <div class="modal vp-modal">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">声音链路 &amp; 配音 QC（样本 / 指令 / 情绪标注 / 逐镜配音）</span>
+      <button class="node-icon-btn" id="btnCloseVoicePipeline" type="button">✕</button>
+    </div>
+    <div class="modal-body vp-modal-body" id="voicePipelineBody"></div>
+  </div>
+</div>
+
 <!-- Toast container -->
 <div class="toast-wrap" id="toastWrap"></div>
 
@@ -426,5 +439,6 @@
   <script src="./studio-r18.js"></script>
   <script src="./mvp-yingce-parity.js"></script>
   <script src="./mvp-huobao-prompt.js"></script>
+  <script src="./mvp-voice-pipeline.js"></script>
 </body>
 </html>

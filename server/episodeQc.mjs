@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { assertSafeSegment } from './securityR2.mjs';
+import { runVoiceQc } from '../src/core/voicePipeline.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -571,6 +572,8 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
     issues,
   };
 }
+
+export { runVoiceQc };
 
 export const EPISODE_QC_TOOL_SCHEMA = Object.freeze({
   type: 'object',

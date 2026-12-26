@@ -37,6 +37,13 @@ import {
   retryQueueTask,
 } from './taskQueue.mjs';
 import { GraphEventBus } from './events.mjs';
+import {
+  loadVoicePipelineState,
+  saveVoicePipelineState,
+  validateVoiceSample,
+  syncVoiceBetweenCanvasAndSpec,
+  runVoiceQc,
+} from './voicePipeline.mjs';
 import { buildAudioFilterComplex } from './audioGraph.mjs';
 import {
   WEB_BRIDGE_REGISTRY,
@@ -923,6 +930,60 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+
+  // P2: Voice pipeline routes (samples, dubbing instructions, emotion markup, per-shot dubbing, QC)
+  if (url.pathname === '/api/voice-pipeline' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    return sendJson(res, 200, { ok: true, ...loadVoicePipelineState(config.dataDir, projectId) });
+  }
+
+  if (url.pathname === '/api/voice-pipeline/validate-sample' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const validation = validateVoiceSample(body);
+      return sendJson(res, 200, validation);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/voice-pipeline/sync' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const synced = syncVoiceBetweenCanvasAndSpec(body.nodes || [], body.episodeSpec || {});
+      const saved = await withProjectLock(lockDir, projectId, () =>
+        saveVoicePipelineState(config.dataDir, projectId, {
+          characters: synced.episodeSpec.characters || [],
+          shots: synced.episodeSpec.shots || [],
+          toleranceSec: body.toleranceSec,
+          toleranceRatio: body.toleranceRatio,
+        })
+      );
+      return sendJson(res, 200, { ok: true, syncedCharacters: synced.syncedCharacters, syncedShots: synced.syncedShots, nodes: synced.nodes, episodeSpec: synced.episodeSpec, qc: saved.qc });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/voice-pipeline/qc' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const source = (Array.isArray(body.characters) || Array.isArray(body.shots))
+        ? body
+        : loadVoicePipelineState(config.dataDir, projectId);
+      const qc = runVoiceQc({
+        characters: source.characters || [],
+        shots: source.shots || [],
+        toleranceSec: body.toleranceSec,
+        toleranceRatio: body.toleranceRatio,
+      });
+      return sendJson(res, 200, { ok: true, qc });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
 
   // Round 22: Canonical episode-spec.json IR & field-level semantic STALE diff
   if (url.pathname === '/api/episode-spec' && req.method === 'GET') {
