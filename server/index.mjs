@@ -22,8 +22,17 @@ import {
   removeAssetLibraryItem,
 } from './assetLibrary.mjs';
 import {
+  listExecutors,
+  registerExecutor,
   listQueueTasks,
   enqueueQueueTask,
+  claimQueueTask,
+  heartbeatQueueTask,
+  completeQueueTask,
+  failQueueTask,
+  releaseQueueTaskLease,
+  resumeQueueTask,
+  reclaimExpiredLeases,
   cancelQueueTask,
   retryQueueTask,
 } from './taskQueue.mjs';
@@ -778,6 +787,84 @@ const server = http.createServer(async (req, res) => {
   if (qRetryMatch && req.method === 'POST') {
     const taskId = decodeURIComponent(qRetryMatch[1]);
     const out = retryQueueTask(config.dataDir, taskId, { autoStart: true });
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
+  // P1 Executor Protocol endpoints (fixed engine mapping: image=Gemini, video=Flow)
+  if (url.pathname === '/api/executors' && req.method === 'GET') {
+    return sendJson(res, 200, listExecutors(config.dataDir));
+  }
+  if (url.pathname === '/api/executors/register' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = registerExecutor(config.dataDir, body || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  if (url.pathname === '/api/queue/claim' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = claimQueueTask(config.dataDir, body || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  if (url.pathname === '/api/queue/reclaim-expired' && req.method === 'POST') {
+    let body = {};
+    try { body = await readJsonBody(req); } catch { /* optional body */ }
+    const out = reclaimExpiredLeases(config.dataDir, body || {});
+    return sendJson(res, out.status || 200, out);
+  }
+  const qHeartbeatMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/heartbeat$/);
+  if (qHeartbeatMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qHeartbeatMatch[1]);
+    try {
+      const body = await readJsonBody(req);
+      const out = heartbeatQueueTask(config.dataDir, taskId, body || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  const qCompleteMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/complete$/);
+  if (qCompleteMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qCompleteMatch[1]);
+    try {
+      const body = await readJsonBody(req);
+      const out = completeQueueTask(config.dataDir, taskId, body || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  const qFailMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/fail$/);
+  if (qFailMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qFailMatch[1]);
+    try {
+      const body = await readJsonBody(req);
+      const out = failQueueTask(config.dataDir, taskId, body || {});
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  const qReleaseMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/release$/);
+  if (qReleaseMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qReleaseMatch[1]);
+    let body = {};
+    try { body = await readJsonBody(req); } catch { /* optional body */ }
+    const out = releaseQueueTaskLease(config.dataDir, taskId, body || {});
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+  const qResumeMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/resume$/);
+  if (qResumeMatch && req.method === 'POST') {
+    const taskId = decodeURIComponent(qResumeMatch[1]);
+    let body = {};
+    try { body = await readJsonBody(req); } catch { /* optional body */ }
+    const out = resumeQueueTask(config.dataDir, taskId, body || {});
     return sendJson(res, out.status || (out.ok ? 200 : 400), out);
   }
 
