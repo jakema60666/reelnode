@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="./mvp-multicam-grid.css" />
   <link rel="stylesheet" href="./mvp-lighting-presets.css" />
   <link rel="stylesheet" href="./mvp-character-wardrobe.css" />
+  <link rel="stylesheet" href="./mvp-dual-view-style.css" />
 </head>
 <body>
 <div id="app">
@@ -57,6 +58,11 @@
       <button class="btn" id="btnMulticamGrid" title="Q2 多机位九宫格（3×3 生成 / 单格裁切 / 首帧回填 / 单格重绘 / 历史回退）">九宫格</button>
       <button class="btn" id="btnLightingPresets" title="Q3 灯光预设选择器（24 主光位 + 9 轮廓光可视化方位图 / 提示词拼接 / 持久化）">灯光预设</button>
       <button class="btn" id="btnCharacterWardrobe" title="Q4 角色造型室（多套造型 / 版本管理与回退 / 不可变签名特征清单 / 应用到分镜）">造型室</button>
+      <div class="dv-view-switch" role="tablist" aria-label="视图切换">
+        <button type="button" class="dv-switch-btn is-active" id="btnViewCanvas" role="tab" aria-selected="true" title="自由画布与节点连线视图">画布视图</button>
+        <button type="button" class="dv-switch-btn" id="btnViewStoryboard" role="tab" aria-selected="false" title="按镜序排列的故事板视图">故事板视图</button>
+      </div>
+      <button class="btn" id="btnStylePacks" title="Q5 风格预设包（8 套内置成套风格 / 自定义保存 / 幂等 [[STYLE_PACK]] 提示词拼接）">风格包</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -146,6 +152,9 @@
         </div>
         <div class="hud-pill" id="statsLabel">0 节点 · 0 连线</div>
       </div>
+
+      <!-- Q5: Storyboard Grid View (same-source overlay, preserves canvas DOM & coordinates) -->
+      <div class="dv-storyboard-view" id="storyboardView" hidden></div>
 
       <!-- Minimap -->
       <div class="minimap" id="minimap" title="点击或拖动导航画布">
@@ -475,6 +484,9 @@
 <!-- Q4: Character Wardrobe Workbench Modal -->
 <div class="modal-backdrop" id="characterWardrobeModal"></div>
 
+<!-- Q5: Style Preset Packs Modal -->
+<div class="modal-backdrop" id="stylePacksModal"></div>
+
 <!-- P6: Lightweight 3D Director Stage Modal -->
 <div class="modal-backdrop" id="directorStageModal">
   <div class="modal ds-modal">
@@ -508,5 +520,6 @@
   <script src="./mvp-multicam-grid.js"></script>
   <script src="./mvp-lighting-presets.js"></script>
   <script src="./mvp-character-wardrobe.js"></script>
+  <script src="./mvp-dual-view-style.js"></script>
 </body>
 </html>
