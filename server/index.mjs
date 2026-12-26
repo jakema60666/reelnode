@@ -20,6 +20,11 @@ import {
   listAssetLibrary,
   upsertAssetLibraryItem,
   removeAssetLibraryItem,
+  pullAssetLibrarySync,
+  pushAssetLibrarySync,
+  resolveAssetLibraryConflict,
+  exportAssetLibrarySnapshot,
+  importAssetLibrarySnapshot,
 } from './assetLibrary.mjs';
 import {
   listExecutors,
@@ -741,15 +746,77 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Cross-project Asset Library (角色库 / 场景库 / 风格板)
+  // Cross-project Asset Library (角色库 / 场景库 / 风格板) + P5 Cross-Device Sync
+  if (url.pathname === '/api/asset-library/sync' && req.method === 'GET') {
+    const sinceRaw = url.searchParams.get('since') ?? url.searchParams.get('sinceRevision') ?? '0';
+    const category = url.searchParams.get('category') || '';
+    const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || '';
+    return sendJson(res, 200, pullAssetLibrarySync(config.dataDir, {
+      sinceRevision: Number(sinceRaw) || 0,
+      category,
+      deviceId: String(deviceId || ''),
+    }));
+  }
+  if (url.pathname === '/api/asset-library/sync/push' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = pushAssetLibrarySync(config.dataDir, {
+        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'unknown-device',
+        baseRevision: body.baseRevision,
+        changes: Array.isArray(body.changes) ? body.changes : [],
+      });
+      return sendJson(res, out.status || (out.ok ? 200 : 409), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  if (url.pathname === '/api/asset-library/sync/resolve' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = resolveAssetLibraryConflict(config.dataDir, {
+        ...body,
+        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'server',
+      });
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  if (url.pathname === '/api/asset-library/snapshot' && req.method === 'GET') {
+    const includeDeleted = url.searchParams.get('includeDeleted') === '1' || url.searchParams.get('includeDeleted') === 'true';
+    const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || 'server';
+    return sendJson(res, 200, exportAssetLibrarySnapshot(config.dataDir, {
+      includeDeleted,
+      deviceId: String(deviceId || 'server'),
+    }));
+  }
+  if (url.pathname === '/api/asset-library/snapshot/import' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const snapshot = body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : body;
+      const out = importAssetLibrarySnapshot(config.dataDir, snapshot, {
+        mode: body.mode === 'replace' ? 'replace' : 'merge',
+        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'snapshot-import',
+      });
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
   if (url.pathname === '/api/asset-library' && req.method === 'GET') {
     const category = url.searchParams.get('category') || '';
-    return sendJson(res, 200, listAssetLibrary(config.dataDir, category));
+    const includeDeleted = url.searchParams.get('includeDeleted') === '1' || url.searchParams.get('includeDeleted') === 'true';
+    return sendJson(res, 200, listAssetLibrary(config.dataDir, category, { includeDeleted }));
   }
   if (url.pathname === '/api/asset-library' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = upsertAssetLibraryItem(config.dataDir, body);
+      const out = upsertAssetLibraryItem(config.dataDir, body, {
+        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || body.updatedByDevice || 'server',
+        expectedRevision: body.expectedRevision,
+        expectedVersion: body.expectedVersion,
+        force: Boolean(body.force),
+      });
       return sendJson(res, out.status || (out.ok ? 201 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -761,6 +828,7 @@ const server = http.createServer(async (req, res) => {
       const out = removeAssetLibraryItem(config.dataDir, body.id, {
         nodes: Array.isArray(body.nodes) ? body.nodes : [],
         force: Boolean(body.force),
+        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'server',
       });
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
@@ -771,7 +839,8 @@ const server = http.createServer(async (req, res) => {
   if (libDelMatch && req.method === 'DELETE') {
     const itemId = decodeURIComponent(libDelMatch[1]);
     const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-    const out = removeAssetLibraryItem(config.dataDir, itemId, { force });
+    const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || 'server';
+    const out = removeAssetLibraryItem(config.dataDir, itemId, { force, deviceId: String(deviceId || 'server') });
     return sendJson(res, out.status || (out.ok ? 200 : 400), out);
   }
 
