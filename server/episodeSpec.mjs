@@ -735,7 +735,7 @@ export function validateEpisodeSpec(spec, opts = {}) {
     const mergedVp = mergeVoicePerformanceObjects(dialogueVp, flatVp, nestedVp);
     const voicePerformance = hasExplicitVoiceSpec || hasAnyVoicePerformanceValue(mergedVp) ? mergedVp : null;
 
-    return {
+    const outShot = {
       shotId,
       sceneId,
       order,
@@ -751,6 +751,16 @@ export function validateEpisodeSpec(spec, opts = {}) {
       sceneRef,
       _hasExplicitVoiceSpec: hasExplicitVoiceSpec,
     };
+    if (sh.bgmPrompt !== undefined) outShot.bgmPrompt = cleanStr(sh.bgmPrompt);
+    if (sh.sfx !== undefined) outShot.sfx = cleanStr(sh.sfx);
+    if (sh.emotionBeat !== undefined) outShot.emotionBeat = sh.emotionBeat;
+    if (sh.image_prompt !== undefined || sh.imagePrompt !== undefined) {
+      outShot.image_prompt = cleanStr(sh.image_prompt ?? sh.imagePrompt);
+    }
+    if (sh.video_prompt !== undefined || sh.videoPrompt !== undefined) {
+      outShot.video_prompt = cleanStr(sh.video_prompt ?? sh.videoPrompt);
+    }
+    return outShot;
   }).filter(Boolean);
 
   if (errors.length > 0) {
