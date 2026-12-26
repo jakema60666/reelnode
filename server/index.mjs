@@ -44,6 +44,16 @@ import {
   syncVoiceBetweenCanvasAndSpec,
   runVoiceQc,
 } from './voicePipeline.mjs';
+import {
+  getTurnaroundStatus,
+  enqueueTurnaround,
+  dispatchTurnaround,
+  backfillTurnaround,
+  verifyTurnaround,
+  rejectTurnaround,
+  rollbackTurnaround,
+  checkTurnaroundStale,
+} from './turnaroundBackfill.mjs';
 import { buildAudioFilterComplex } from './audioGraph.mjs';
 import {
   WEB_BRIDGE_REGISTRY,
@@ -980,6 +990,90 @@ const server = http.createServer(async (req, res) => {
         toleranceRatio: body.toleranceRatio,
       });
       return sendJson(res, 200, { ok: true, qc });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // P3: Four-view turnaround image generation & backfill protocol routes
+  if (url.pathname === '/api/turnaround/status' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const characterId = url.searchParams.get('characterId') || '';
+    return sendJson(res, 200, getTurnaroundStatus(config.dataDir, projectId, characterId));
+  }
+
+  if (url.pathname === '/api/turnaround/enqueue' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => enqueueTurnaround(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/turnaround/dispatch' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => dispatchTurnaround(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/turnaround/backfill' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => backfillTurnaround(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/turnaround/verify' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => verifyTurnaround(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/turnaround/reject' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => rejectTurnaround(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/turnaround/rollback' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => rollbackTurnaround(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/turnaround/check-stale' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () => checkTurnaroundStale(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
