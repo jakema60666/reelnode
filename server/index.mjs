@@ -60,6 +60,15 @@ import {
   checkTurnaroundStale,
 } from './turnaroundBackfill.mjs';
 import {
+  getMulticamGridStatus,
+  enqueueMulticamGrid,
+  backfillMulticamGrid,
+  selectMulticamFirstFrame,
+  regenerateMulticamCell,
+  rollbackMulticamCell,
+  rollbackMulticamGrid,
+} from './multicamGrid.mjs';
+import {
   getChapterPipelineStatus,
   transitionChapterPipeline,
   blockChapterPipeline,
@@ -1082,6 +1091,79 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, qc });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Q2: 3x3 Multicam grid protocol routes (fixed Gemini image engine, atomic persistence)
+  if (url.pathname === '/api/multicam-grid/status' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const shotId = url.searchParams.get('shotId') || '';
+    return sendJson(res, 200, getMulticamGridStatus(config.dataDir, projectId, shotId));
+  }
+
+  if (url.pathname === '/api/multicam-grid/enqueue' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = enqueueMulticamGrid(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/multicam-grid/backfill-grid' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = backfillMulticamGrid(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/multicam-grid/select-first-frame' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = selectMulticamFirstFrame(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/multicam-grid/regenerate-cell' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = regenerateMulticamCell(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/multicam-grid/rollback-cell' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = rollbackMulticamCell(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/multicam-grid/rollback-grid' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = rollbackMulticamGrid(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
     }
   }
 
