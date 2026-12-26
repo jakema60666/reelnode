@@ -403,6 +403,8 @@ function buildDemoProject() {
           layout: '窄巷纵深构图，左侧铁楼梯，右侧霓虹灯牌墙',
           lighting: '雨夜低照度侧逆光，湿润柏油路镜面反光',
           colorTone: '青蓝冷调为主，玫红与琥珀高光点缀',
+          timeOfDay: '雨夜',
+          anchors: '左侧铁楼梯、右侧霓虹灯牌墙、积水井盖、街角卷帘门',
         },
         lockNotes: '单图场景设定表，锁定空间透视与主光方向',
         stale: false,
