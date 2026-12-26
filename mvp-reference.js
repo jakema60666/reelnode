@@ -152,24 +152,47 @@ function buildCharacterSheetPrompt(node, opts = {}) {
     details ? '角色锁定特征：' + details : '',
     '版式要求：single image containing 4 horizontal turnaround views (front, 3/4, side, back / 正面、四分之三、侧面、背面) arranged side-by-side horizontally in one image.',
     '一致性要求：equal height and shared baseline (等高、同一基线), same character and same outfit (同一角色、同一服装造型).',
-    '背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, no text labels, no watermarks' + (includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : '') + '.',
+    '背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, 无字无水印（no text labels, no watermarks）' + (includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : '') + '.',
   ].filter(Boolean).join('\n');
+}
+
+function normalizeSceneAnchorsList(rawAnchors) {
+  if (Array.isArray(rawAnchors)) {
+    return rawAnchors.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  if (typeof rawAnchors === 'string') {
+    return rawAnchors.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean);
+  }
+  return [];
 }
 
 function buildSceneSheetPrompt(node) {
   const title = (node && node.title) || '场景';
   const d = (node && node.data) || {};
   const lc = d.lockChecklist || {};
+  const rawAnchors = normalizeSceneAnchorsList(lc.anchors != null ? lc.anchors : d.anchors);
+  const anchorsList = rawAnchors.length >= 3
+    ? rawAnchors.slice(0, 5)
+    : ['左侧铁楼梯', '右侧霓虹灯牌墙', '积水井盖', '街角卷帘门'];
+  const timeOfDay = String(lc.timeOfDay || d.timeOfDay || '雨夜').trim();
+  const lighting = String(lc.lighting || '低照度侧逆光，湿润地面镜面反光').trim();
+  const layout = String(lc.layout || '纵深构图，前中后景建筑透视清晰').trim();
+  const colorTone = String(lc.colorTone || '青蓝冷调为主，玫红与琥珀高光点缀').trim();
   const details = [
-    lc.layout ? '空间布局：' + lc.layout : '',
-    lc.lighting ? '光影方向：' + lc.lighting : '',
-    lc.colorTone ? '色调氛围：' + lc.colorTone : '',
+    '空间布局：' + layout,
+    '时段（timeOfDay）：' + timeOfDay,
+    '光源方向与时段阴影：' + lighting,
+    '材质色板：' + colorTone,
     d.lockNotes ? '补充说明：' + d.lockNotes : '',
   ].filter(Boolean).join('；');
   return [
-    '【单图场景设定表】' + title,
-    details ? '场景锁定要素：' + details : '',
-    '版式要求：single-image scene setting sheet with locked spatial layout, consistent lighting direction, and color grading.',
+    '【单图场景设定表 / Location Bible】' + title,
+    '场景类型：空镜无人（empty shot, strictly no people, no characters, no hands），wide master 全景建立镜头（single-image scene setting sheet, geometry & spatial depth locked）。',
+    '场景锁定要素：' + details,
+    '一致性锚点物（' + anchorsList.length + ' 个）：' + anchorsList.join('、') + '（全镜头固定位置与造型）。',
+    '机位高度焦段：眼平/微仰机位（eye-level / slight low angle），24mm-35mm wide lens，保留完整地平线与空间比例。',
+    '反打方向说明：reverse-angle / counter-shot 切换至对立轴线时，锚点物左右镜像关系与主光源方向、时段（' + timeOfDay + '）阴影逻辑必须保持物理一致。',
+    '输出规范：支持 ' + timeOfDay + ' 及昼夜时段光影变体推导；无字无水印（no text, no labels, no watermark）。',
   ].filter(Boolean).join('\n');
 }
 
@@ -178,7 +201,17 @@ function getReferenceDescription(node) {
   const d = node.data || {};
   const lc = d.lockChecklist || {};
   if (node.type === 'character_card') return [lc.appearance, lc.outfit, lc.hair, d.lockNotes].filter(Boolean).join('；');
-  if (node.type === 'scene_card') return [lc.layout, lc.lighting, lc.colorTone, d.lockNotes].filter(Boolean).join('；');
+  if (node.type === 'scene_card') {
+    const aText = lc.anchors ? (Array.isArray(lc.anchors) ? lc.anchors.join('、') : lc.anchors) : '';
+    return [
+      lc.timeOfDay ? '时段：' + lc.timeOfDay : '',
+      lc.layout,
+      lc.lighting,
+      lc.colorTone,
+      aText ? '锚点物：' + aText : '',
+      d.lockNotes,
+    ].filter(Boolean).join('；');
+  }
   return d.lockNotes || node.title || '';
 }
 
@@ -326,6 +359,8 @@ function createReferenceNodeData(type, overrides = {}) {
           layout: '窄巷纵深构图，左侧铁楼梯，右侧霓虹灯牌墙',
           lighting: '雨夜低照度侧逆光，湿润柏油路镜面反光',
           colorTone: '青蓝冷调为主，玫红与琥珀高光点缀',
+          timeOfDay: '雨夜',
+          anchors: '左侧铁楼梯、右侧霓虹灯牌墙、积水井盖、街角卷帘门',
         },
         lockNotes: '',
         stale: false,
@@ -599,8 +634,16 @@ function buildSceneCardBody(body, node) {
       <input class="input" data-lc="lighting" value="${escapeAttr(lc.lighting || '')}" placeholder="主光方向、时段、反射...">
     </div>
     <div class="ref-field">
-      <div class="field-label">色调氛围</div>
-      <input class="input" data-lc="colorTone" value="${escapeAttr(lc.colorTone || '')}" placeholder="主色、辅色、对比度...">
+      <div class="field-label">材质色板 / 色调</div>
+      <input class="input" data-lc="colorTone" value="${escapeAttr(lc.colorTone || '')}" placeholder="材质与主辅色板...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">时段 (timeOfDay)</div>
+      <input class="input" data-lc="timeOfDay" value="${escapeAttr(lc.timeOfDay || '')}" placeholder="雨夜 / 黄昏 / 清晨 / 正午...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">锚点物 (3-5个)</div>
+      <input class="input" data-lc="anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="铁楼梯、灯牌墙、井盖、卷帘门...">
     </div>
     <div class="row">
       <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
@@ -737,8 +780,12 @@ function renderReferenceInspectorSection(body, sel) {
         <input class="input" data-insp-lc="layout" value="${escapeAttr(lc.layout || '')}">
         <div class="field-label">光影方向</div>
         <input class="input" data-insp-lc="lighting" value="${escapeAttr(lc.lighting || '')}">
-        <div class="field-label">色调氛围</div>
+        <div class="field-label">材质色板 / 色调</div>
         <input class="input" data-insp-lc="colorTone" value="${escapeAttr(lc.colorTone || '')}">
+        <div class="field-label">时段 (timeOfDay)</div>
+        <input class="input" data-insp-lc="timeOfDay" value="${escapeAttr(lc.timeOfDay || '')}" placeholder="雨夜 / 黄昏 / 清晨 / 正午">
+        <div class="field-label">锚点物 (3-5个)</div>
+        <input class="input" data-insp-lc="anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="用顿号或逗号分隔 3-5 个锚点物">
       `;
     } else if (sel.type === 'turnaround_4') {
       const pk = sel.data.preset || 'turnaround4';
@@ -820,6 +867,8 @@ function renderReferenceInspectorSection(body, sel) {
     const copyPromptBtn = card.querySelector('#inspCopySheetPrompt');
     if (copyPromptBtn) copyPromptBtn.addEventListener('click', () => {
       const txt = sel.type === 'character_card' ? buildCharacterSheetPrompt(sel) : (sel.type === 'scene_card' ? buildSceneSheetPrompt(sel) : sel.title);
+      copyPromptBtn.dataset.lastPrompt = txt;
+      window.__lastCopiedSheetPrompt = txt;
       if (typeof copyText === 'function') copyText(txt);
       toast('已复制单图设定表生成提示词');
     });
