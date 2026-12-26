@@ -363,63 +363,110 @@ function hashStr(str) {
 
 // Default Rich Demo Project
 function buildDemoProject() {
+  const charSheetUrl = typeof buildCharacterSheetSvgDataUri === 'function'
+    ? buildCharacterSheetSvgDataUri('林默 · 角色卡')
+    : '';
+  const sceneSheetUrl = typeof buildSceneSheetSvgDataUri === 'function'
+    ? buildSceneSheetSvgDataUri('雨夜巷口 · 场景卡', { subtitle: '窄巷纵深 · 湿润柏油反光 · 青蓝玫红霓虹' })
+    : '';
+
   state.nodes = [
     {
-      id: 'n_text_1', type: 'text', x: 24, y: 24, title: '视觉风格提示词',
+      id: 'n_char_1', type: 'character_card', x: 24, y: 24, title: '林默 · 角色卡',
+      data: {
+        slotTag: '林默',
+        locked: true,
+        sheetLayout: 'horizontal_4view',
+        views: ['正面', '四分之三', '侧面', '背面'],
+        includeFaceCloseUpRow: true,
+        background: 'neutral_gray',
+        seed: 'char_linmo',
+        imageUrl: charSheetUrl,
+        lockChecklist: {
+          appearance: '鹅蛋脸，冷峻眼神，左眉尾细小疤痕',
+          outfit: '黑色透明雨衣，深灰机能高领内搭',
+          hair: '齐耳利落短发，微湿碎发贴额',
+        },
+        lockNotes: '单图4视图设定表：正面 / 四分之三 / 侧面 / 背面（等高·同基线·灰底）',
+        stale: false,
+      }
+    },
+    {
+      id: 'n_scene_1', type: 'scene_card', x: 24, y: 420, title: '雨夜巷口 · 场景卡',
+      data: {
+        slotTag: '雨夜巷口',
+        locked: true,
+        sheetLayout: 'single_scene_sheet',
+        seed: 'scene_rain_alley',
+        imageUrl: sceneSheetUrl,
+        lockChecklist: {
+          layout: '窄巷纵深构图，左侧铁楼梯，右侧霓虹灯牌墙',
+          lighting: '雨夜低照度侧逆光，湿润柏油路镜面反光',
+          colorTone: '青蓝冷调为主，玫红与琥珀高光点缀',
+        },
+        lockNotes: '单图场景设定表，锁定空间透视与主光方向',
+        stale: false,
+      }
+    },
+    {
+      id: 'n_text_1', type: 'text', x: 348, y: 24, title: '视觉风格提示词',
       data: {
         prompt: '赛博朋克雨夜都市，潮湿柏油路倒映青蓝与玫红霓虹，变形宽银幕镜头，浅景深光斑，高对比电影调色。',
         style: '赛博朋克电影感',
       }
     },
     {
-      id: 'n_script_1', type: 'script', x: 24, y: 360, title: '剧本分镜表 ·《雨夜追击》',
+      id: 'n_script_1', type: 'script', x: 348, y: 360, title: '剧本分镜表 ·《雨夜追击》',
       data: {
         shots: [
-          { num: '01', size: 'LS', move: 'push', duration: 3, imgPrompt: '高空俯拍霓虹雨夜高架桥，车流光轨', vidPrompt: '镜头缓慢推向雨夜中的黑色摩托', sfx: '远雷轰鸣 / 雨声' },
-          { num: '02', size: 'MCU', move: 'tracking', duration: 4, imgPrompt: '穿透明雨衣的女主角在巷口疾奔回头', vidPrompt: '手持跟随奔跑，霓虹反光掠过脸颊', sfx: '急促喘息 / 脚步溅水' },
-          { num: '03', size: 'CU', move: 'orbit', duration: 3, imgPrompt: '特写手中发光数据芯片，水珠滑落', vidPrompt: '微距环绕芯片，警笛红蓝光闪烁', sfx: '电子提示音「加密已解除」' },
+          { num: '01', size: 'LS', move: 'push', duration: 3, imgPrompt: '@雨夜巷口 高空俯拍霓虹雨夜高架桥与巷口，车流光轨', vidPrompt: '镜头缓慢推向雨夜中的黑色摩托', sfx: '远雷轰鸣 / 雨声' },
+          { num: '02', size: 'MCU', move: 'tracking', duration: 4, imgPrompt: '@林默 在 @雨夜巷口 疾奔回头，霓虹反光掠过脸颊', vidPrompt: '手持跟随奔跑，霓虹反光掠过脸颊', sfx: '急促喘息 / 脚步溅水' },
+          { num: '03', size: 'CU', move: 'orbit', duration: 3, imgPrompt: '@林默 特写手中发光数据芯片，水珠滑落', vidPrompt: '微距环绕芯片，警笛红蓝光闪烁', sfx: '电子提示音「加密已解除」' },
         ]
       }
     },
     {
-      id: 'n_img_1', type: 'image', x: 348, y: 24, title: '分镜01 关键帧',
+      id: 'n_img_1', type: 'image', x: 672, y: 24, title: '分镜01 关键帧',
       data: {
-        ratio: '16:9', lens: '35mm · f/1.8', prompt: '高空俯拍霓虹雨夜高架桥，车流光轨',
+        ratio: '16:9', lens: '35mm · f/1.8', prompt: '@雨夜巷口 高空俯拍霓虹雨夜高架桥与窄巷入口，车流光轨',
         generated: true, seed: 'shot_01_city'
       }
     },
     {
-      id: 'n_img_2', type: 'image', x: 672, y: 24, title: '分镜02 关键帧',
+      id: 'n_img_2', type: 'image', x: 996, y: 24, title: '分镜02 关键帧',
       data: {
-        ratio: '16:9', lens: '50mm · f/1.4', prompt: '穿透明雨衣的女主角在巷口疾奔回头',
+        ratio: '16:9', lens: '50mm · f/1.4', prompt: '@林默 穿透明雨衣在 @雨夜巷口 疾奔回头，霓虹反光掠过脸颊',
         generated: true, seed: 'shot_02_run'
       }
     },
     {
-      id: 'n_vid_1', type: 'video', x: 696, y: 360, title: '分镜01 视频',
+      id: 'n_vid_1', type: 'video', x: 1020, y: 360, title: '分镜01 视频',
       data: {
         move: 'push', duration: 3, generated: true, seed: 'shot_01_city', caption: '镜头 01 · 雨夜高架推进'
       }
     },
     {
-      id: 'n_vid_2', type: 'video', x: 1020, y: 24, title: '分镜02 视频',
+      id: 'n_vid_2', type: 'video', x: 1344, y: 24, title: '分镜02 视频',
       data: {
         move: 'tracking', duration: 4, generated: true, seed: 'shot_02_run', caption: '镜头 02 · 巷口霓虹跟拍'
       }
     },
     {
-      id: 'n_audio_1', type: 'audio', x: 1020, y: 516, title: '环境音 / BGM 配乐',
+      id: 'n_audio_1', type: 'audio', x: 1344, y: 516, title: '环境音 / BGM 配乐',
       data: {
         mode: 'BGM', text: '低沉合成器脉冲 + 雨夜氛围环境音', duration: 7
       }
     },
     {
-      id: 'n_compose_1', type: 'compose', x: 1356, y: 180, title: '成片时间轴合成',
+      id: 'n_compose_1', type: 'compose', x: 1680, y: 180, title: '成片时间轴合成',
       data: { resolution: '1920×1080 · 24fps', note: '已自动汇集相连的视频与音频节点' }
     },
   ];
 
   state.edges = [
+    { id: 'e_ref_char_img2', from: 'n_char_1', to: 'n_img_2' },
+    { id: 'e_ref_scene_img1', from: 'n_scene_1', to: 'n_img_1' },
+    { id: 'e_ref_scene_img2', from: 'n_scene_1', to: 'n_img_2' },
     { id: 'e_1', from: 'n_text_1', to: 'n_img_1' },
     { id: 'e_2', from: 'n_script_1', to: 'n_img_2' },
     { id: 'e_3', from: 'n_img_1', to: 'n_vid_1' },
