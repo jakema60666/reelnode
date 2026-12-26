@@ -3,8 +3,8 @@
 .dv-view-switch {
   display: inline-flex;
   align-items: center;
-  background: #0c121e;
-  border: 1px solid #283750;
+  background: #141820;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
   padding: 2px;
   gap: 2px;
@@ -13,16 +13,29 @@
 
 .dv-switch-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
   border: 0;
   background: transparent;
-  color: #9bb0cf;
+  color: #9aa4b2;
   font-size: 11.5px;
-  font-weight: 600;
-  padding: 4px 9px;
+  font-weight: 500;
+  padding: 0 8px;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.dv-switch-btn .tb-ico {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.dv-switch-btn.is-active .tb-ico {
+  opacity: 1;
 }
 
 .dv-switch-btn:hover {
@@ -31,9 +44,9 @@
 }
 
 .dv-switch-btn.is-active {
-  background: linear-gradient(135deg, #4f46e5, #2563eb);
+  background: #5b7cfa;
   color: #ffffff;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
 /* Storyboard Grid View Overlay inside .canvas-viewport */
@@ -41,7 +54,7 @@
   position: absolute;
   inset: 0;
   z-index: 28;
-  background: #0a0f1a;
+  background: #0b0d10;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -58,8 +71,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 18px;
-  background: linear-gradient(180deg, #121a2a 0%, #0d1421 100%);
-  border-bottom: 1px solid #223047;
+  background: #12151b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-wrap: wrap;
 }
 
@@ -100,8 +113,8 @@
 }
 
 .dv-shot-card {
-  background: #101725;
-  border: 1px solid #24324a;
+  background: #171b22;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
   overflow: hidden;
   display: flex;
@@ -112,7 +125,7 @@
 }
 
 .dv-shot-card:hover {
-  border-color: #3b5998;
+  border-color: rgba(91, 124, 250, 0.55);
 }
 
 .dv-shot-thumb {
@@ -221,8 +234,8 @@
 .dv-shot-textarea {
   width: 100%;
   box-sizing: border-box;
-  background: #0b111e;
-  border: 1px solid #26354d;
+  background: #0b0d10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 7px;
   color: #e6ecf5;
   font-size: 12px;
@@ -233,7 +246,7 @@
 .dv-shot-input:focus,
 .dv-shot-select:focus,
 .dv-shot-textarea:focus {
-  border-color: #6366f1;
+  border-color: #5b7cfa;
 }
 
 .dv-shot-select {
@@ -255,8 +268,8 @@
   justify-content: space-between;
   gap: 6px;
   padding: 8px 10px;
-  border-top: 1px solid #1e2a3f;
-  background: #0c1320;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: #12151b;
 }
 
 .dv-order-btns {
@@ -280,8 +293,8 @@
   max-height: 90vh;
   display: flex;
   flex-direction: column;
-  background: #0d121d;
-  border: 1px solid #24324a;
+  background: #12151b;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 14px;
   color: #e6ecf5;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68);
@@ -295,8 +308,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 18px;
-  background: linear-gradient(180deg, #131b2b 0%, #0f1624 100%);
-  border-bottom: 1px solid #223047;
+  background: #171b22;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-wrap: wrap;
 }
 
@@ -377,8 +390,8 @@
 }
 
 .sp-pack-card {
-  background: #111927;
-  border: 1px solid #24324a;
+  background: #171b22;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   overflow: hidden;
   display: flex;
@@ -388,7 +401,7 @@
 }
 
 .sp-pack-card.is-project-active {
-  border-color: #6366f1;
+  border-color: #5b7cfa;
   box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.45);
 }
 
@@ -460,14 +473,14 @@
   display: flex;
   gap: 6px;
   padding: 8px 10px;
-  border-top: 1px solid #1e2a3f;
-  background: #0c1320;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: #12151b;
   flex-wrap: wrap;
 }
 
 .sp-panel {
-  background: #101725;
-  border: 1px solid #24324a;
+  background: #171b22;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   padding: 12px;
   display: flex;
@@ -492,8 +505,8 @@
 .sp-textarea {
   width: 100%;
   box-sizing: border-box;
-  background: #0b111e;
-  border: 1px solid #26354d;
+  background: #0b0d10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 7px;
   color: #e6ecf5;
   font-size: 12px;
@@ -505,7 +518,7 @@
 .sp-input:focus,
 .sp-select:focus,
 .sp-textarea:focus {
-  border-color: #6366f1;
+  border-color: #5b7cfa;
 }
 
 .sp-row-2 {
@@ -515,8 +528,8 @@
 }
 
 .sp-preview-box {
-  background: #080d17;
-  border: 1px solid #1f2d45;
+  background: #0b0d10;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
   padding: 10px;
   font-family: var(--font-mono, ui-monospace, monospace);
