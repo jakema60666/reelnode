@@ -754,6 +754,18 @@ export function validateEpisodeSpec(spec, opts = {}) {
     if (sh.bgmPrompt !== undefined) outShot.bgmPrompt = cleanStr(sh.bgmPrompt);
     if (sh.sfx !== undefined) outShot.sfx = cleanStr(sh.sfx);
     if (sh.emotionBeat !== undefined) outShot.emotionBeat = sh.emotionBeat;
+    if (sh.voiceAudioUrl !== undefined) outShot.voiceAudioUrl = cleanStr(sh.voiceAudioUrl);
+    if (sh.voiceTakeId !== undefined) outShot.voiceTakeId = cleanStr(sh.voiceTakeId);
+    if (sh.voiceStatus !== undefined) outShot.voiceStatus = cleanStr(sh.voiceStatus);
+    if (sh.voiceDurationSec !== undefined && sh.voiceDurationSec !== null && sh.voiceDurationSec !== '') {
+      const vds = Number(sh.voiceDurationSec);
+      if (Number.isFinite(vds) && vds >= 0) outShot.voiceDurationSec = vds;
+    }
+    if (sh.boundSampleUrl !== undefined) outShot.boundSampleUrl = cleanStr(sh.boundSampleUrl);
+    if (sh.boundSampleLabel !== undefined) outShot.boundSampleLabel = cleanStr(sh.boundSampleLabel);
+    if (sh.dubbingInstruction !== undefined) outShot.dubbingInstruction = cleanStr(sh.dubbingInstruction);
+    if (sh.dubbingConfig !== undefined) outShot.dubbingConfig = sh.dubbingConfig;
+    if (sh.emotionMarkup !== undefined) outShot.emotionMarkup = sh.emotionMarkup;
     if (sh.image_prompt !== undefined || sh.imagePrompt !== undefined) {
       outShot.image_prompt = cleanStr(sh.image_prompt ?? sh.imagePrompt);
     }
