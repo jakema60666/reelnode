@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="./mvp-asset-sync.css" />
   <link rel="stylesheet" href="./mvp-chapter-pipeline.css" />
   <link rel="stylesheet" href="./mvp-director-stage.css" />
+  <link rel="stylesheet" href="./mvp-timeline-editor.css" />
 </head>
 <body>
 <div id="app">
@@ -49,6 +50,7 @@
       <button class="btn" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）">四视图回填</button>
       <button class="btn" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）">章节流水线</button>
       <button class="btn" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）">3D 导演台</button>
+      <button class="btn" id="btnTimelineEditor" title="Q1 多轨时间线剪辑工作台（视频/配音/BGM/字幕轨 + FFmpeg 导出）">时间线</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -455,6 +457,9 @@
   </div>
 </div>
 
+<!-- Q1: Multi-Track Timeline Editor Modal -->
+<div class="modal-backdrop" id="timelineEditorModal"></div>
+
 <!-- P6: Lightweight 3D Director Stage Modal -->
 <div class="modal-backdrop" id="directorStageModal">
   <div class="modal ds-modal">
@@ -484,5 +489,6 @@
   <script src="./mvp-asset-sync.js"></script>
   <script src="./mvp-chapter-pipeline.js"></script>
   <script src="./mvp-director-stage.js"></script>
+  <script src="./mvp-timeline-editor.js"></script>
 </body>
 </html>
