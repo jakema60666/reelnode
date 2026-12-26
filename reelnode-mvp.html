@@ -27,7 +27,7 @@
       <div class="divider"></div>
       <button class="btn" id="btnGroup" title="将选中节点编组 (Ctrl/Cmd+G)">编组</button>
       <button class="btn active" id="btnSnap" title="网格吸附">吸附</button>
-      <button class="btn" id="btnAutoLayout" title="DAG 分层自动排版 (LR)">排版</button>
+      <button class="btn" id="btnAutoLayout" title="泳道分层自动排版 (LR) 并自适应视图">排版</button>
       <button class="btn" id="btnFit" title="适应视图">居中</button>
       <button class="btn" id="btnLocateChar" data-locate-type="character_card" title="定位并聚焦角色卡">定位角色</button>
       <button class="btn" id="btnLocateScene" data-locate-type="scene_card" title="定位并聚焦场景卡">定位场景</button>
@@ -96,6 +96,7 @@
     <main class="canvas-viewport" id="viewport">
       <div class="canvas-grid" id="gridLayer"></div>
       <div class="canvas-world" id="world">
+        <div id="swimlanesLayer" class="swimlanes-layer" aria-hidden="true"></div>
         <svg class="edges-layer" id="edgesLayer"></svg>
         <div id="groupsLayer"></div>
         <div id="nodesLayer"></div>
@@ -355,6 +356,7 @@
 
   <script src="./mvp-core.js"></script>
   <script src="./mvp-reference.js"></script>
+  <script src="./mvp-layout.js"></script>
   <script src="./mvp-render.js"></script>
   <script src="./mvp-nodes.js"></script>
   <script src="./mvp-inspector.js"></script>
