@@ -1,0 +1,435 @@
+/* Q3: Visual Lighting Preset Picker Modal (Dark Studio Theme) */
+#lightingPresetsModal .rn-lp-dialog {
+  width: min(1280px, 95vw);
+  max-width: 95vw;
+  max-height: 90vh;
+  background: #0f141d;
+  color: #e6edf3;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 14px;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.68);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.rn-lp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: #141b27;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  gap: 12px;
+}
+
+.rn-lp-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.rn-lp-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #f8fafc;
+  margin: 0;
+}
+
+.rn-lp-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fcd34d;
+  white-space: nowrap;
+}
+
+.rn-lp-pill.mode-offline {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+
+.rn-lp-pill.mode-online {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.rn-lp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  background: #111824;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.rn-lp-toolbar-left,
+.rn-lp-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rn-lp-label {
+  font-size: 12px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.rn-lp-select {
+  background: #0b1018;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  max-width: 280px;
+}
+
+.rn-lp-bound-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.rn-lp-bound-badge.active {
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(129, 140, 248, 0.48);
+  color: #e0e7ff;
+}
+
+.rn-lp-btn {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #1a2333;
+  color: #e2e8f0;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+  white-space: nowrap;
+}
+
+.rn-lp-btn:hover {
+  background: #243147;
+  border-color: rgba(148, 163, 184, 0.48);
+}
+
+.rn-lp-btn-primary {
+  background: linear-gradient(135deg, #d97706, #f59e0b);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #0b1018;
+  font-weight: 600;
+}
+
+.rn-lp-btn-primary:hover {
+  background: linear-gradient(135deg, #b45309, #d97706);
+  color: #f8fafc;
+}
+
+.rn-lp-btn-danger {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.35);
+  color: #fda4af;
+}
+
+.rn-lp-btn-danger:hover {
+  background: rgba(244, 63, 94, 0.22);
+}
+
+.rn-lp-body {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 0;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rn-lp-left {
+  background: #0b1018;
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.rn-lp-right {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.rn-lp-stage-card {
+  background: #121a27;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.rn-lp-stage-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.rn-lp-dial {
+  width: 248px;
+  height: 248px;
+  display: block;
+}
+
+.rn-lp-legend {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.rn-lp-legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.rn-lp-selection-meta {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.rn-lp-meta-box {
+  background: #0d131d;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 8px;
+  min-width: 0;
+}
+
+.rn-lp-meta-k {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.rn-lp-meta-v {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f1f5f9;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rn-lp-meta-sub {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.rn-lp-preview-card {
+  background: #121a27;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rn-lp-preview-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.rn-lp-preview-text {
+  background: #080c12;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #e2e8f0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.rn-lp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.rn-lp-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  margin: 0;
+}
+
+.rn-lp-section-sub {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.rn-lp-grid-key {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.rn-lp-grid-rim {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.rn-lp-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  background: #141c2a;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 9px;
+  cursor: pointer;
+  text-align: left;
+  color: #e2e8f0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+  min-width: 0;
+}
+
+.rn-lp-card:hover {
+  background: #1b2638;
+  border-color: rgba(148, 163, 184, 0.42);
+}
+
+.rn-lp-card.selected-key {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.85);
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35);
+}
+
+.rn-lp-card.selected-rim {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.85);
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35);
+}
+
+.rn-lp-mini-svg {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.rn-lp-card-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.rn-lp-card-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rn-lp-card-tag {
+  font-size: 10px;
+  color: #94a3b8;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rn-lp-footer-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  font-size: 11px;
+  color: #94a3b8;
+  background: #0b1018;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+/* Bound lighting badge rendered cleanly on canvas shot nodes */
+.rn-lp-node-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  color: #fde68a;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 960px) {
+  .rn-lp-body {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .rn-lp-left {
+    border-right: none;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  }
+}
