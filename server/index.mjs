@@ -84,6 +84,14 @@ import {
   applyWardrobeShotBinding,
 } from './characterWardrobe.mjs';
 import {
+  getStylePacksStateResponse,
+  createCustomStylePack,
+  applyProjectStylePack,
+  applyShotStylePack,
+  clearStylePackAssignment,
+  updateViewModeOrder,
+} from './stylePacks.mjs';
+import {
   getChapterPipelineStatus,
   transitionChapterPipeline,
   blockChapterPipeline,
@@ -1283,6 +1291,67 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
       const out = applyWardrobeShotBinding(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Q5: Style preset packs & dual-view storyboard order routes (atomic persistence)
+  if (url.pathname === '/api/style-packs/state' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    return sendJson(res, 200, getStylePacksStateResponse(config.dataDir, projectId));
+  }
+
+  if (url.pathname === '/api/style-packs/custom' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = createCustomStylePack(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/style-packs/apply-project' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = applyProjectStylePack(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/style-packs/apply-shot' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = applyShotStylePack(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/style-packs/clear' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = clearStylePackAssignment(config.dataDir, projectId, body);
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/view-mode/order' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = updateViewModeOrder(config.dataDir, projectId, body);
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
