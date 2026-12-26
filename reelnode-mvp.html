@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="./mvp-voice-pipeline.css" />
   <link rel="stylesheet" href="./mvp-turnaround-backfill.css" />
   <link rel="stylesheet" href="./mvp-asset-sync.css" />
+  <link rel="stylesheet" href="./mvp-chapter-pipeline.css" />
 </head>
 <body>
 <div id="app">
@@ -45,6 +46,7 @@
       <button class="btn" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验">分段提示词</button>
       <button class="btn" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）">声音链路</button>
       <button class="btn" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）">四视图回填</button>
+      <button class="btn" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）">章节流水线</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -440,6 +442,17 @@
 </div>
 
 <!-- Toast container -->
+<!-- P4: Chapter Pipeline State Machine Progress Modal -->
+<div class="modal-backdrop" id="chapterPipelineModal">
+  <div class="modal cp-modal">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">章节流水线状态机进度面板（8 阶段门禁 / 审计时间线）</span>
+      <button class="node-icon-btn" id="btnCloseChapterPipeline" type="button">✕</button>
+    </div>
+    <div class="modal-body cp-modal-body" id="chapterPipelineBody"></div>
+  </div>
+</div>
+
 <div class="toast-wrap" id="toastWrap"></div>
 
   <script src="./mvp-core.js"></script>
@@ -456,5 +469,6 @@
   <script src="./mvp-voice-pipeline.js"></script>
   <script src="./mvp-turnaround-backfill.js"></script>
   <script src="./mvp-asset-sync.js"></script>
+  <script src="./mvp-chapter-pipeline.js"></script>
 </body>
 </html>
