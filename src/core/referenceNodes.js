@@ -19,13 +19,13 @@ export const DEFAULT_SLOT_TAGS = Object.freeze({
 export const ANCHOR_GRID_PRESETS = Object.freeze({
   character_turnaround: Object.freeze({
     id: 'character_turnaround',
-    label: '角色三视图/4格锚点',
-    cols: 2,
+    label: '角色单图4视图设定表 (正面/3/4/侧面/背面)',
+    cols: 4,
     panels: Object.freeze([
-      { id: 'front_hero', label: '1. 正面主像 (0°)' },
-      { id: 'three_quarter', label: '2. 四分之三侧面 (45°)' },
-      { id: 'side_profile', label: '3. 正侧面轮廓 (90°)' },
-      { id: 'full_body', label: '4. 全身服装设定' },
+      { id: 'front_hero', label: '1. 正面 (0°)' },
+      { id: 'three_quarter', label: '2. 四分之三 (45°)' },
+      { id: 'side_profile', label: '3. 侧面 (90°)' },
+      { id: 'back_view', label: '4. 背面 (180°)' },
     ]),
   }),
   scene_9_grid: Object.freeze({
@@ -50,12 +50,148 @@ export function isReferenceNodeType(type) {
   return REFERENCE_NODE_TYPES.includes(String(type || ''));
 }
 
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Generates an offline inline SVG data URI representing a single-image 4-view horizontal
+ * character turnaround sheet (正面 / 四分之三 / 侧面 / 背面), equal height, shared baseline,
+ * solid neutral gray background, with optional face close-up row.
+ */
+export function buildCharacterSheetSvgDataUri(title = '角色卡', { includeFaceRow = true, accent = '#f472b6' } = {}) {
+  const safeTitle = escapeXml(title);
+  const views = ['正面', '四分之三', '侧面', '背面'];
+  const panelW = 148;
+  const gap = 10;
+  const startX = 16;
+  const mainY = includeFaceRow ? 42 : 42;
+  const mainH = includeFaceRow ? 186 : 244;
+  const baselineY = mainY + mainH - 18;
+  const panels = views.map((label, idx) => {
+    const x = startX + idx * (panelW + gap);
+    const cx = x + panelW / 2;
+    const headRx = idx === 2 ? 12 : 14;
+    const bodyW = idx === 2 ? 22 : (idx === 1 ? 30 : 34);
+    return `
+      <rect x="${x}" y="${mainY}" width="${panelW}" height="${mainH}" rx="4" fill="#7a808a" stroke="#5f6670" stroke-width="1"/>
+      <ellipse cx="${cx}" cy="${mainY + 42}" rx="${headRx}" ry="17" fill="#3a3f47"/>
+      <rect x="${cx - bodyW / 2}" y="${mainY + 61}" width="${bodyW}" height="58" rx="8" fill="#2d323b"/>
+      <line x1="${cx - bodyW * 0.28}" y1="${mainY + 119}" x2="${cx - bodyW * 0.24}" y2="${baselineY}" stroke="#2d323b" stroke-width="8" stroke-linecap="round"/>
+      <line x1="${cx + bodyW * 0.28}" y1="${mainY + 119}" x2="${cx + bodyW * 0.24}" y2="${baselineY}" stroke="#2d323b" stroke-width="8" stroke-linecap="round"/>
+      <text x="${cx}" y="${mainY + mainH - 5}" text-anchor="middle" font-size="11" font-weight="600" fill="#f3f4f6" font-family="sans-serif">${label}</text>
+    `;
+  }).join('');
+
+  const faceRow = includeFaceRow ? `
+    <g>
+      <rect x="16" y="238" width="622" height="58" rx="4" fill="#707680" stroke="#5a616b" stroke-width="1"/>
+      <text x="28" y="255" font-size="10" fill="#e5e7eb" font-family="sans-serif">面部特写行（可选）：中性 / 专注 / 警惕</text>
+      <circle cx="140" cy="274" r="14" fill="#3a3f47"/>
+      <circle cx="327" cy="274" r="14" fill="#3a3f47"/>
+      <circle cx="514" cy="274" r="14" fill="#3a3f47"/>
+    </g>
+  ` : '';
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="654" height="312" viewBox="0 0 654 312">
+    <rect width="654" height="312" fill="#80858f"/>
+    <rect x="0" y="0" width="654" height="30" fill="#2b303a"/>
+    <circle cx="18" cy="15" r="5" fill="${accent}"/>
+    <text x="30" y="20" font-size="12" font-weight="700" fill="#f8fafc" font-family="sans-serif">${safeTitle} · 单图4视图设定表（等高 · 同基线 · 灰底）</text>
+    ${panels}
+    <line x1="16" y1="${baselineY}" x2="638" y2="${baselineY}" stroke="#fde047" stroke-width="1.2" stroke-dasharray="6 4" opacity="0.8"/>
+    <text x="634" y="${baselineY - 4}" text-anchor="end" font-size="9" fill="#fef08a" font-family="monospace">baseline</text>
+    ${faceRow}
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Generates an offline inline SVG data URI representing a single-image scene setting sheet.
+ */
+export function buildSceneSheetSvgDataUri(title = '场景卡', { subtitle = '空间布局 · 光影方向 · 色调氛围', accent = '#38bdf8' } = {}) {
+  const safeTitle = escapeXml(title);
+  const safeSub = escapeXml(subtitle);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="55%" stop-color="#164e63"/>
+        <stop offset="100%" stop-color="#082f49"/>
+      </linearGradient>
+    </defs>
+    <rect width="640" height="360" fill="url(#sky)"/>
+    <rect x="0" y="0" width="640" height="34" fill="rgba(15,23,42,0.88)"/>
+    <circle cx="18" cy="17" r="5" fill="${accent}"/>
+    <text x="30" y="22" font-size="12" font-weight="700" fill="#f8fafc" font-family="sans-serif">${safeTitle} · 单图场景设定表</text>
+    <polygon points="0,360 190,115 270,115 120,360" fill="#1e293b" opacity="0.85"/>
+    <polygon points="640,360 450,115 370,115 520,360" fill="#0f172a" opacity="0.9"/>
+    <line x1="320" y1="120" x2="120" y2="360" stroke="#38bdf8" stroke-width="1" opacity="0.35"/>
+    <line x1="320" y1="120" x2="520" y2="360" stroke="#f472b6" stroke-width="1" opacity="0.35"/>
+    <rect x="445" y="135" width="46" height="90" rx="3" fill="rgba(244,114,182,0.32)" stroke="#f472b6" stroke-width="1.5"/>
+    <rect x="135" y="145" width="54" height="72" rx="3" fill="rgba(56,189,248,0.28)" stroke="#38bdf8" stroke-width="1.5"/>
+    <rect x="20" y="294" width="600" height="46" rx="6" fill="rgba(15,23,42,0.72)" stroke="rgba(56,189,248,0.35)"/>
+    <text x="320" y="322" text-anchor="middle" font-size="13" font-weight="600" fill="#e0f2fe" font-family="sans-serif">${safeSub}</text>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export function buildCharacterSheetPrompt(nodeOrData = {}, { includeFaceRow = true, aspectRatio = '16:9' } = {}) {
+  const title = nodeOrData?.title || nodeOrData?.name || '角色';
+  const d = nodeOrData?.data && typeof nodeOrData.data === 'object' ? nodeOrData.data : nodeOrData;
+  const lc = d?.lockChecklist || {};
+  const details = [
+    lc.appearance ? `外观五官：${lc.appearance}` : '',
+    lc.outfit ? `服装配色：${lc.outfit}` : '',
+    lc.hair ? `发型：${lc.hair}` : '',
+    d?.lockNotes ? `补充说明：${d.lockNotes}` : '',
+  ].filter(Boolean).join('；');
+
+  return [
+    `【单图四视图角色设定表】${title}`,
+    details ? `角色锁定特征：${details}` : '',
+    '版式要求：single image containing 4 horizontal turnaround views (front, 3/4, side, back / 正面、四分之三、侧面、背面) arranged side-by-side horizontally in one image.',
+    '一致性要求：equal height and shared baseline (等高、同一基线), same character and same outfit (同一角色、同一服装造型).',
+    `背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, no text labels, no watermarks${includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : ''}.`,
+    `Aspect Ratio: ${aspectRatio}`,
+  ].filter(Boolean).join('\n');
+}
+
+export function buildSceneSheetPrompt(nodeOrData = {}, { aspectRatio = '16:9' } = {}) {
+  const title = nodeOrData?.title || nodeOrData?.name || '场景';
+  const d = nodeOrData?.data && typeof nodeOrData.data === 'object' ? nodeOrData.data : nodeOrData;
+  const lc = d?.lockChecklist || {};
+  const details = [
+    lc.layout ? `空间布局：${lc.layout}` : '',
+    lc.lighting ? `光影方向：${lc.lighting}` : '',
+    lc.colorTone ? `色调氛围：${lc.colorTone}` : '',
+    d?.lockNotes ? `补充说明：${d.lockNotes}` : '',
+  ].filter(Boolean).join('；');
+
+  return [
+    `【单图场景设定表】${title}`,
+    details ? `场景锁定要素：${details}` : '',
+    '版式要求：single-image scene setting sheet with locked spatial layout, consistent lighting direction, and color grading.',
+    '无无关人物遮挡主体建筑与透视结构，无文字水印。',
+    `Aspect Ratio: ${aspectRatio}`,
+  ].filter(Boolean).join('\n');
+}
+
 export function createReferenceNodeData(type, overrides = {}) {
   const base = (() => {
     if (type === 'character_card') {
       return {
         slotTag: DEFAULT_SLOT_TAGS.character_card,
         locked: true,
+        sheetLayout: 'horizontal_4view',
+        views: ['正面', '四分之三', '侧面', '背面'],
+        includeFaceCloseUpRow: true,
+        background: 'neutral_gray',
         imageUrl: '',
         passportId: '',
         seed: 'char_card',
@@ -72,6 +208,7 @@ export function createReferenceNodeData(type, overrides = {}) {
       return {
         slotTag: DEFAULT_SLOT_TAGS.scene_card,
         locked: true,
+        sheetLayout: 'single_scene_sheet',
         imageUrl: '',
         passportId: '',
         seed: 'scene_card',
@@ -135,6 +272,140 @@ export function getReferenceSlotBadge(node) {
   const custom = String(node.data?.slotTag || '').trim().replace(/^@+/, '');
   const tag = custom || DEFAULT_SLOT_TAGS[node.type] || '参考';
   return `@${tag}`;
+}
+
+export function getReferenceDescription(node) {
+  if (!node || !isReferenceNodeType(node.type)) return '';
+  const d = node.data || {};
+  const lc = d.lockChecklist || {};
+  if (node.type === 'character_card') {
+    return [lc.appearance, lc.outfit, lc.hair, d.lockNotes].filter(Boolean).join('；');
+  }
+  if (node.type === 'scene_card') {
+    return [lc.layout, lc.lighting, lc.colorTone, d.lockNotes].filter(Boolean).join('；');
+  }
+  return d.lockNotes || node.title || '';
+}
+
+function getNodePromptText(node) {
+  if (!node || !node.data) return '';
+  const parts = [];
+  if (node.data.prompt) parts.push(String(node.data.prompt));
+  if (node.data.storyPrompt) parts.push(String(node.data.storyPrompt));
+  if (node.data.caption) parts.push(String(node.data.caption));
+  if (Array.isArray(node.data.shots)) {
+    for (const s of node.data.shots) {
+      if (s?.imgPrompt) parts.push(String(s.imgPrompt));
+      if (s?.vidPrompt) parts.push(String(s.vidPrompt));
+    }
+  }
+  return parts.join('\n');
+}
+
+function getReferenceMatchNames(node) {
+  const names = [];
+  const rawSlot = String(node?.data?.slotTag || '').trim().replace(/^@+/, '');
+  if (rawSlot) names.push(rawSlot);
+  const title = String(node?.title || '').trim();
+  if (title) {
+    names.push(title);
+    const shortTitle = title.split(/[·|\-（(]/)[0].trim();
+    if (shortTitle && shortTitle !== title) names.push(shortTitle);
+  }
+  if (node?.id) names.push(String(node.id));
+  return [...new Set(names.filter(Boolean))];
+}
+
+function getReferenceKindLabel(type) {
+  return DEFAULT_SLOT_TAGS[type] || '参考';
+}
+
+/**
+ * Resolves an ordered reference list (`[图1]`, `[图2]`, ...) for a target shot/storyboard/image/video node
+ * by matching `@name` mentions in deterministic order first, then appending any edge-connected reference nodes.
+ */
+export function resolveOrderedReferences(nodes = [], edges = [], targetNodeId = '', imageLookup = null) {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const target = nodeMap.get(targetNodeId);
+  if (!target) return [];
+
+  const refNodes = nodes.filter((n) => isReferenceNodeType(n.type) && n.id !== targetNodeId);
+  const promptText = getNodePromptText(target);
+  const ordered = [];
+  const byId = new Map();
+
+  const appendRef = (refNode, source) => {
+    if (!refNode) return;
+    if (byId.has(refNode.id)) {
+      const existing = byId.get(refNode.id);
+      if (existing.source !== source && existing.source !== 'mention+edge') {
+        existing.source = 'mention+edge';
+      }
+      return;
+    }
+    const imageUrl = (typeof imageLookup === 'function' ? imageLookup(refNode) : '')
+      || refNode.data?.imageUrl
+      || '';
+    const entry = {
+      index: ordered.length + 1,
+      tag: `[图${ordered.length + 1}]`,
+      nodeId: refNode.id,
+      type: refNode.type,
+      kindLabel: getReferenceKindLabel(refNode.type),
+      title: refNode.title || refNode.id,
+      slot: getReferenceSlotBadge(refNode),
+      description: getReferenceDescription(refNode),
+      imageUrl,
+      locked: refNode.data?.locked !== false,
+      stale: Boolean(refNode.data?.stale),
+      source,
+    };
+    ordered.push(entry);
+    byId.set(refNode.id, entry);
+  };
+
+  // 1. Parse @name mentions in prompt order
+  if (promptText) {
+    const mentionRegex = /@([^\s@，。、；：！？,.;:!?\(\)（）\[\]]+)/g;
+    let match;
+    while ((match = mentionRegex.exec(promptText)) !== null) {
+      const token = match[1].trim();
+      if (!token) continue;
+      const found = refNodes.find((rn) => getReferenceMatchNames(rn).some((name) => name === token));
+      if (found) appendRef(found, 'mention');
+    }
+  }
+
+  // 2. Append any edge-connected reference nodes not already added by @name
+  for (const e of edges) {
+    if (e.to !== targetNodeId) continue;
+    const src = nodeMap.get(e.from);
+    if (!src || !isReferenceNodeType(src.type)) continue;
+    appendRef(src, 'edge');
+  }
+
+  return ordered;
+}
+
+export function assembleOrderedReferencePayload(nodes = [], edges = [], targetNodeId = '', imageLookup = null) {
+  const target = nodes.find((n) => n.id === targetNodeId);
+  const references = resolveOrderedReferences(nodes, edges, targetNodeId, imageLookup);
+  const referenceImages = references.map((r) => r.imageUrl).filter(Boolean);
+  const referenceListText = references
+    .map((r) => `${r.tag} ${r.kindLabel} ${r.slot}${r.description ? `：${r.description}` : ''}`)
+    .join('\n');
+  const basePrompt = getNodePromptText(target).trim();
+  const promptWithRefs = referenceListText
+    ? `${referenceListText}${basePrompt ? `\n\n${basePrompt}` : ''}`
+    : basePrompt;
+
+  return {
+    targetNodeId,
+    references,
+    referenceImages,
+    referenceListText,
+    promptWithRefs,
+  };
 }
 
 export function collectReferenceSlotsForNode(nodes = [], edges = [], targetNodeId = '') {
@@ -234,6 +505,7 @@ export function buildReferenceSnapshot(nodes = [], edges = []) {
       slot: getReferenceSlotBadge(n),
       locked: n.data?.locked !== false,
       preset: n.data?.preset || '',
+      sheetLayout: n.data?.sheetLayout || '',
       lockChecklist: n.data?.lockChecklist || null,
       lockNotes: n.data?.lockNotes || '',
       passportId: n.data?.passportId || '',
@@ -245,12 +517,27 @@ export function buildReferenceSnapshot(nodes = [], edges = []) {
   const staleNodes = [];
   for (const n of nodes) {
     const slots = collectReferenceSlotsForNode(nodes, edges, n.id);
-    if (slots.length > 0) {
+    const orderedPayload = assembleOrderedReferencePayload(nodes, edges, n.id);
+    if (slots.length > 0 || orderedPayload.references.length > 0) {
       referenceLinks.push({
         targetNodeId: n.id,
         targetType: n.type,
         targetTitle: n.title || n.id,
         slots: slots.map((s) => ({ nodeId: s.nodeId, type: s.type, slot: s.slot, locked: s.locked })),
+        orderedReferences: orderedPayload.references.map((r) => ({
+          index: r.index,
+          tag: r.tag,
+          nodeId: r.nodeId,
+          type: r.type,
+          kindLabel: r.kindLabel,
+          slot: r.slot,
+          title: r.title,
+          description: r.description,
+          imageUrl: r.imageUrl,
+          source: r.source,
+        })),
+        referenceImages: orderedPayload.referenceImages,
+        referenceListText: orderedPayload.referenceListText,
       });
     }
     if (n.data?.stale) {
@@ -286,12 +573,15 @@ export function syncReferenceNodesToEpisodeSpec(nodes = [], edges = [], existing
       if (existing) {
         existing.name = rn.title;
         if (summary) existing.visualSummary = summary;
+        if (rn.imageUrl) existing.sheetImageUrl = rn.imageUrl;
       } else {
         characters.push({
           id,
           name: rn.title,
           stage: 'base',
           visualSummary: summary,
+          sheetImageUrl: rn.imageUrl || '',
+          sheetLayout: rn.sheetLayout || 'horizontal_4view',
           voiceId: '',
           refAudioPath: '',
           voiceMode: 'native',
@@ -305,12 +595,15 @@ export function syncReferenceNodesToEpisodeSpec(nodes = [], edges = [], existing
       if (existing) {
         existing.name = rn.title;
         if (lighting) existing.lighting = lighting;
+        if (rn.imageUrl) existing.sheetImageUrl = rn.imageUrl;
       } else {
         scenes.push({
           id,
           name: rn.title,
           stage: 'base',
           lighting,
+          sheetImageUrl: rn.imageUrl || '',
+          sheetLayout: rn.sheetLayout || 'single_scene_sheet',
           timeOfDay: '',
         });
       }
