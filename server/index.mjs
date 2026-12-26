@@ -122,6 +122,12 @@ import {
   createH3McpHandlers,
 } from './minimaxH3Adapter.mjs';
 import { validateMaskPayload, computeOutpaintGeometry } from '../src/lib/round2Features.js';
+import {
+  getCanvasPresets,
+  getProjectReferenceNodes,
+  syncProjectReferenceNodes,
+  propagateProjectStale,
+} from './referenceNodes.mjs';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
 const config = parseEnvConfig(process.env);
@@ -249,6 +255,49 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/') || url.pathname === '/mcp') {
     if (!isAuthorized(req, url)) {
       return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+    }
+  }
+
+  // Canvas Reference Nodes, Presets & STALE Propagation API
+  if (url.pathname === '/api/canvas/presets' && req.method === 'GET') {
+    return sendJson(res, 200, getCanvasPresets());
+  }
+
+  if (url.pathname === '/api/canvas/reference-nodes' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const out = getProjectReferenceNodes(config.dataDir, store, projectId);
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
+  if (url.pathname === '/api/canvas/reference-nodes/sync' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        syncProjectReferenceNodes(config.dataDir, store, projectId, body)
+      );
+      if (out.ok) {
+        eventBus.emit(projectId, { op: 'reference_nodes_sync', revision: out.revision, staleCount: out.staleNodes?.length || 0 }, String(req.headers['x-client-id'] || 'canvas'));
+      }
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/canvas/reference-nodes/stale' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        propagateProjectStale(config.dataDir, store, projectId, body.sourceNodeId, body.reason || 'reference_updated')
+      );
+      if (out.ok) {
+        eventBus.emit(projectId, { op: 'reference_stale_propagated', sourceNodeId: body.sourceNodeId, staleNodeIds: out.staleNodeIds }, String(req.headers['x-client-id'] || 'canvas'));
+      }
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
   }
 
