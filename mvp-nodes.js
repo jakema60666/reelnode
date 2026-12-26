@@ -270,7 +270,7 @@ function connectNodes(fromId, toId) {
   renderEdges();
   syncTimelineFromGraph(true);
   const toNode = state.nodes.find(n => n.id === toId);
-  if (toNode && toNode.type === 'compose') renderNodes();
+  if ((toNode && toNode.type === 'compose') || (fromN && typeof isReferenceNodeType === 'function' && isReferenceNodeType(fromN.type))) renderNodes();
   document.getElementById('statsLabel').textContent = `${state.nodes.length} 节点 · ${state.edges.length} 连线`;
   const es = document.getElementById('emptyState');
   if (es) es.classList.toggle('visible', state.nodes.length === 0);
@@ -307,6 +307,10 @@ function addNode(type) {
     video: { move: 'push', duration: 3, generated: false, caption: '新建视频片段' },
     audio: { mode: 'BGM', text: '', duration: 6 },
     compose: { resolution: '1920×1080 · 24fps' },
+    character_card: typeof createReferenceNodeData === 'function' ? createReferenceNodeData('character_card') : {},
+    scene_card: typeof createReferenceNodeData === 'function' ? createReferenceNodeData('scene_card') : {},
+    turnaround_4: typeof createReferenceNodeData === 'function' ? createReferenceNodeData('turnaround_4') : {},
+    anchor_grid: typeof createReferenceNodeData === 'function' ? createReferenceNodeData('anchor_grid') : {},
   }[type];
   state.nodes.push({ id, type, x, y, title: `新建${NODE_META[type].label}`, data: baseData });
   selectedIds = new Set([id]);
