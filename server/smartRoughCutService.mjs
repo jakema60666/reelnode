@@ -1,0 +1,329 @@
+/**
+ * Server-side Smart Rough Cut Service (deterministic half).
+ *
+ * Provides:
+ *  - detectSilenceForMedia: real FFmpeg `silencedetect` on audio/video file,
+ *    or pure RMS frame / interval fallback when no media file is provided.
+ *  - planRoughCutForProject: builds a deterministic rough-cut plan from request
+ *    shots or the project's saved episode-spec.json / timeline state.
+ *  - applyRoughCutForProject: applies the plan onto Q1 timeline state atomically
+ *    while preserving an immutable undo snapshot.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import {
+  normalizeRoughCutParams,
+  parseFfmpegSilenceDetect,
+  computeRoughCutRanges,
+  planSmartRoughCut,
+  applyRoughCutToTimeline,
+  restoreTimelineSnapshot,
+} from '../src/core/smartRoughCut.js';
+import {
+  loadTimelineEditorState,
+  saveTimelineEditorState,
+} from './timelineExport.mjs';
+
+const execFileAsync = promisify(execFile);
+
+function sanitizeId(id, fallback = 'default') {
+  const cleaned = String(id || fallback).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return cleaned || fallback;
+}
+
+function tryReadEpisodeSpec(dataDir, projectId) {
+  const safeId = sanitizeId(projectId);
+  const candidates = [
+    path.resolve(dataDir, 'projects', safeId, 'episode-spec.json'),
+    path.resolve(dataDir, 'episode-spec', `${safeId}.json`),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      try {
+        return JSON.parse(fs.readFileSync(p, 'utf-8'));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function validateSilenceParams(body = {}) {
+  const rawThreshold = body.silenceThresholdDb;
+  if (rawThreshold !== undefined && rawThreshold !== null && rawThreshold !== '') {
+    const n = Number(rawThreshold);
+    if (!Number.isFinite(n) || n > -1 || n < -90) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_SILENCE_THRESHOLD_DB',
+        retryHint: 'silenceThresholdDb 必须为 -90 到 -1 之间的 dB 数值（如 -32）。',
+      };
+    }
+  }
+  const rawMinSil = body.minSilenceSec;
+  if (rawMinSil !== undefined && rawMinSil !== null && rawMinSil !== '') {
+    const n = Number(rawMinSil);
+    if (!Number.isFinite(n) || n <= 0 || n > 30) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_MIN_SILENCE_SEC',
+        retryHint: 'minSilenceSec 必须为大于 0 且不超过 30 的秒数（如 0.45）。',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Detect silence intervals via real FFmpeg silencedetect (when `filePath` is provided)
+ * or deterministically from `rmsFrames` / `silenceIntervals`.
+ */
+export async function detectSilenceForMedia(body = {}) {
+  const paramCheck = validateSilenceParams(body);
+  if (!paramCheck.ok) return paramCheck;
+
+  const params = normalizeRoughCutParams(body);
+  const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
+
+  if (filePath) {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) {
+      return {
+        ok: false,
+        status: 404,
+        error: `MEDIA_FILE_NOT_FOUND: ${filePath}`,
+        retryHint: '请检查音视频文件路径是否存在且可读，或改用 rmsFrames / silenceIntervals 纯函数检测路径。',
+      };
+    }
+    let stat;
+    try {
+      stat = fs.statSync(resolved);
+    } catch (err) {
+      return {
+        ok: false,
+        status: 400,
+        error: `MEDIA_FILE_STAT_FAILED: ${err.message}`,
+      };
+    }
+    if (!stat.isFile() || stat.size === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: `MEDIA_FILE_INVALID_OR_EMPTY: ${filePath}`,
+        retryHint: '输入文件为空或不是常规文件。',
+      };
+    }
+
+    const ffmpegBin = String(body.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+    const filter = `silencedetect=noise=${params.silenceThresholdDb}dB:d=${params.minSilenceSec}`;
+    const args = ['-hide_banner', '-nostats', '-i', resolved, '-af', filter, '-f', 'null', '-'];
+
+    let stderr = '';
+    try {
+      const result = await execFileAsync(ffmpegBin, args, {
+        timeout: Number(body.timeoutMs) || 30000,
+        maxBuffer: 10 * 1024 * 1024,
+        windowsHide: true,
+      });
+      stderr = String(result.stderr || '');
+    } catch (err) {
+      const code = err?.code !== undefined ? String(err.code) : 'UNKNOWN';
+      const detail = String(err?.stderr || err?.message || '').trim().slice(-500);
+      return {
+        ok: false,
+        status: 500,
+        error: `FFMPEG_SILENCEDETECT_FAILED_${code}: ${detail || '静音检测执行失败'}`,
+        command: `${ffmpegBin} ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
+        retryHint: '请确认输入文件包含有效音轨且本机 FFmpeg 可用（运行 node server/doctor.mjs 检查）。',
+      };
+    }
+
+    // Parse duration hint from FFmpeg stderr (`Duration: HH:MM:SS.xx`) if caller didn't pass one
+    let durationSec = Number(body.durationSec);
+    if (!Number.isFinite(durationSec) || durationSec <= 0) {
+      const dm = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+      if (dm) {
+        durationSec = Number(dm[1]) * 3600 + Number(dm[2]) * 60 + Number(dm[3]);
+      }
+    }
+
+    const silenceIntervals = parseFfmpegSilenceDetect(stderr, durationSec);
+    const analysis = computeRoughCutRanges({
+      ...params,
+      durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0,
+      silenceIntervals,
+    });
+
+    return {
+      ...analysis,
+      detectionMode: 'ffmpeg_silencedetect',
+      filePath: resolved,
+      command: `${ffmpegBin} ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
+    };
+  }
+
+  // Pure deterministic fallback path (RMS energy frames or explicit intervals)
+  if (
+    (Array.isArray(body.rmsFrames) && body.rmsFrames.length > 0) ||
+    (Array.isArray(body.silenceIntervals) && body.silenceIntervals.length > 0)
+  ) {
+    const analysis = computeRoughCutRanges({
+      ...params,
+      durationSec: body.durationSec,
+      rmsFrames: body.rmsFrames,
+      frameDurationSec: body.frameDurationSec,
+      silenceIntervals: body.silenceIntervals,
+    });
+    return {
+      ...analysis,
+      detectionMode: Array.isArray(body.rmsFrames) && body.rmsFrames.length > 0 ? 'rms_frames' : 'provided_intervals',
+    };
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    error: 'MISSING_SILENCE_DETECT_INPUT',
+    retryHint: '请提供有效的 filePath（走 FFmpeg silencedetect）或 rmsFrames / silenceIntervals 数组。',
+  };
+}
+
+/**
+ * Build a deterministic rough-cut plan for a project.
+ */
+export function planRoughCutForProject(dataDir, projectId = 'default', body = {}) {
+  const safeId = sanitizeId(projectId);
+  let shots = Array.isArray(body.shots) ? body.shots : [];
+  let spec = null;
+
+  if (!shots.length) {
+    spec = tryReadEpisodeSpec(dataDir, safeId);
+    if (spec && Array.isArray(spec.shots)) {
+      shots = spec.shots;
+    }
+  }
+  if (!shots.length) {
+    const loaded = loadTimelineEditorState(dataDir, safeId);
+    if (loaded.ok && loaded.timeline?.clips?.length) {
+      const videoClips = loaded.timeline.clips
+        .filter((c) => c.trackId === 'track_video_1')
+        .sort((a, b) => a.startSec - b.startSec);
+      const subClips = loaded.timeline.clips.filter((c) => c.trackId === 'track_sub_1');
+      shots = videoClips.map((v, idx) => {
+        const matchSub = subClips.find((s) => s.shotId && s.shotId === v.shotId) || subClips[idx];
+        return {
+          id: v.shotId || v.id,
+          title: v.label,
+          durationSec: v.durationSec,
+          sourceMaxDurationSec: v.sourceMaxDurationSec || v.durationSec,
+          videoPath: v.sourceRef && !v.sourceRef.startsWith('shot:') ? v.sourceRef : undefined,
+          dialogue: matchSub?.text || matchSub?.label || '',
+          speaker: matchSub?.speaker || '',
+        };
+      });
+    }
+  }
+
+  const plan = planSmartRoughCut({
+    shots,
+    params: body.params || body,
+    bgmPath: body.bgmPath ?? spec?.bgmPath,
+    bgmLabel: body.bgmLabel ?? spec?.bgmLabel,
+    bgmDurationSec: body.bgmDurationSec ?? spec?.bgmDurationSec,
+    includeBgm: body.includeBgm,
+    silenceIntervals: body.silenceIntervals,
+    rmsFrames: body.rmsFrames,
+    frameDurationSec: body.frameDurationSec,
+    durationSec: body.durationSec,
+  });
+
+  if (!plan.ok) {
+    return {
+      ok: false,
+      status: plan.status || 400,
+      error: plan.error,
+      retryHint: plan.retryHint,
+    };
+  }
+
+  return {
+    ...plan,
+    status: 200,
+    projectId: safeId,
+  };
+}
+
+/**
+ * Apply a rough-cut plan (or undo restore) onto persisted Q1 timeline state atomically.
+ */
+export function applyRoughCutForProject(dataDir, projectId = 'default', body = {}) {
+  const safeId = sanitizeId(projectId);
+  const current = loadTimelineEditorState(dataDir, safeId);
+  if (!current.ok) return current;
+
+  const baseTimeline = body.timeline || current.timeline;
+
+  if (body.action === 'undo' || body.action === 'restore') {
+    const restored = restoreTimelineSnapshot(baseTimeline, body.undoSnapshot || null);
+    if (!restored.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: restored.error,
+        retryHint: '当前时间线没有可撤销的粗剪快照。',
+      };
+    }
+    const saved = saveTimelineEditorState(dataDir, safeId, restored.timeline);
+    return {
+      ...saved,
+      action: 'undo',
+      restoredFrom: restored.restoredFrom,
+    };
+  }
+
+  const plan = body.plan && body.plan.ok
+    ? body.plan
+    : planRoughCutForProject(dataDir, safeId, body);
+
+  if (!plan.ok) return plan;
+
+  const applied = applyRoughCutToTimeline(baseTimeline, plan);
+  if (!applied.ok) {
+    return { ok: false, status: 400, error: applied.error };
+  }
+
+  // Persist timeline (including roughCutMeta & undoSnapshot) atomically
+  const saved = saveTimelineEditorState(dataDir, safeId, applied.timeline);
+  // Also preserve roughCutMeta/undoSnapshot directly on disk since normalizeTimeline strips extra props
+  try {
+    const fullState = {
+      ...saved.timeline,
+      roughCutMeta: applied.timeline.roughCutMeta,
+      undoSnapshot: applied.timeline.undoSnapshot,
+    };
+    const tmpPath = `${saved.path}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(fullState, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, saved.path);
+    saved.timeline = fullState;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: `TIMELINE_SNAPSHOT_WRITE_FAILED: ${err.message}`,
+    };
+  }
+
+  return {
+    ...saved,
+    action: 'apply',
+    planSummary: plan.afterSummary,
+    srtContent: applied.srtContent,
+    hasUndoSnapshot: Boolean(applied.undoSnapshot),
+  };
+}

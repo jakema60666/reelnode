@@ -196,6 +196,11 @@ import {
   getTimelineExportJob,
 } from './timelineExport.mjs';
 import {
+  detectSilenceForMedia,
+  planRoughCutForProject,
+  applyRoughCutForProject,
+} from './smartRoughCutService.mjs';
+import {
   previewRenderPlan,
   renderEpisodeMp4,
   createEpisodeRenderMcpHandlers,
@@ -1729,6 +1734,41 @@ const server = http.createServer(async (req, res) => {
       const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
       const out = await withProjectLock(lockDir, projectId, () =>
         saveTimelineEditorState(config.dataDir, projectId, body.timeline || body)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Deterministic Smart Rough Cut (silence detection, dialogue alignment, auto subtitle/BGM track)
+  if (url.pathname === '/api/timeline/rough-cut/detect-silence' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = await detectSilenceForMedia(body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/timeline/rough-cut/plan' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const out = planRoughCutForProject(config.dataDir, projectId, body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/timeline/rough-cut/apply' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        applyRoughCutForProject(config.dataDir, projectId, body)
       );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
