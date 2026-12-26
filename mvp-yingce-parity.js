@@ -293,12 +293,80 @@
   // ---------------------------------------------------------------------------
   // Feature #5: Unified 4-Modality Generation Task Queue
   // ---------------------------------------------------------------------------
+  const LOCAL_EXECUTOR_ID = 'browser-exec-local';
+  const DEFAULT_MAX_ATTEMPTS = 3;
+  const FIXED_ENGINES = {
+    image: { provider: 'gemini', engineId: 'nano-banana-3-web', label: 'Gemini（生图）' },
+    video: { provider: 'flow', engineId: 'flow-veo-web', label: 'Flow（视频）' },
+    text: { provider: 'gemini', engineId: 'gemini-web-text', label: 'Gemini（文本）' },
+    audio: { provider: 'gemini', engineId: 'gemini-web-audio', label: 'Gemini（音频）' },
+  };
+  const PHASE_LABEL = {
+    queued: '排队中',
+    claimed: '已领取',
+    running: '执行中',
+    retry_wait: '退避重试',
+    paused: '已暂停',
+    completed: '已完成',
+    failed: '失败',
+    cancelled: '已取消',
+  };
+  const FAIL_LABEL = {
+    transient: '瞬时故障',
+    auth: '登录态失效',
+    quota: '配额耗尽',
+    content_policy: '审核拦截',
+    invalid_input: '参数错误',
+    unknown: '未知错误',
+  };
+
+  function getFixedEngineLocal(modality) {
+    const key = String(modality || 'text').toLowerCase();
+    return FIXED_ENGINES[key] || FIXED_ENGINES.text;
+  }
+
+  function hydrateLocalTask(t) {
+    if (!t || typeof t !== 'object') return t;
+    const eng = getFixedEngineLocal(t.modality);
+    const phase = t.phase || (t.status === 'succeeded' ? 'completed' : t.status || 'queued');
+    const attempts = Math.max(0, Number(t.attempts ?? t.attempt ?? 0) || 0);
+    const cp = (t.checkpoint && typeof t.checkpoint === 'object')
+      ? {
+        step: Math.max(0, Number(t.checkpoint.step) || 0),
+        totalSteps: Math.max(1, Number(t.checkpoint.totalSteps) || 3),
+        lastCompletedStep: String(t.checkpoint.lastCompletedStep || t.lastCompletedStep || ''),
+        updatedAt: t.checkpoint.updatedAt || t.updatedAt || new Date().toISOString(),
+      }
+      : { step: 0, totalSteps: 3, lastCompletedStep: String(t.lastCompletedStep || ''), updatedAt: t.updatedAt || new Date().toISOString() };
+    return {
+      ...t,
+      provider: eng.provider,
+      engineId: eng.engineId,
+      engineLabel: eng.label,
+      mode: 'subscription-first',
+      phase,
+      executorId: String(t.executorId || ''),
+      leaseToken: String(t.leaseToken || ''),
+      leaseExpiresAt: String(t.leaseExpiresAt || ''),
+      attempts,
+      attempt: attempts,
+      maxAttempts: Math.max(1, Number(t.maxAttempts) || DEFAULT_MAX_ATTEMPTS),
+      nextRetryAt: String(t.nextRetryAt || ''),
+      failureKind: String(t.failureKind || ''),
+      failureLabel: String(t.failureLabel || FAIL_LABEL[t.failureKind] || ''),
+      needsHuman: Boolean(t.needsHuman),
+      retryable: Boolean(t.retryable),
+      lastCompletedStep: String(t.lastCompletedStep || cp.lastCompletedStep || ''),
+      checkpoint: cp,
+    };
+  }
+
   function loadLocalQueue() {
     try {
       const raw = localStorage.getItem(QUEUE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return parsed.map(hydrateLocalTask);
       }
     } catch {}
     return [];
@@ -309,10 +377,10 @@
     if (existing.length > 0) return existing;
     const now = new Date().toISOString();
     return [
-      { id: 'q_seed_text', modality: 'text', title: '分镜提示词规划（订阅制）', mode: 'subscription-first', status: 'succeeded', progress: 100, error: '', attempts: 1, createdAt: now, updatedAt: now },
-      { id: 'q_seed_image', modality: 'image', title: '主角四视图设定表', mode: 'subscription-first', status: 'running', progress: 55, error: '', attempts: 1, createdAt: now, updatedAt: now },
-      { id: 'q_seed_video', modality: 'video', title: '镜头 #1 推进视频', mode: 'subscription-first', status: 'queued', progress: 0, error: '', attempts: 0, createdAt: now, updatedAt: now },
-      { id: 'q_seed_audio', modality: 'audio', title: '角色声音样本 / 配音轨', mode: 'subscription-first', status: 'failed', progress: 20, error: '等待音频参考输入', attempts: 1, createdAt: now, updatedAt: now },
+      hydrateLocalTask({ id: 'q_seed_text', modality: 'text', title: '分镜提示词规划（订阅制）', status: 'succeeded', phase: 'completed', progress: 100, error: '', attempts: 1, checkpoint: { step: 3, totalSteps: 3, lastCompletedStep: 'completed' }, createdAt: now, updatedAt: now }),
+      hydrateLocalTask({ id: 'q_seed_image', modality: 'image', title: '主角四视图设定表', status: 'running', phase: 'running', progress: 55, executorId: LOCAL_EXECUTOR_ID, leaseExpiresAt: new Date(Date.now() + 120000).toISOString(), error: '', attempts: 1, checkpoint: { step: 2, totalSteps: 3, lastCompletedStep: 'step_2_render' }, createdAt: now, updatedAt: now }),
+      hydrateLocalTask({ id: 'q_seed_video', modality: 'video', title: '镜头 #1 推进视频', status: 'queued', phase: 'queued', progress: 0, error: '', attempts: 0, checkpoint: { step: 0, totalSteps: 3, lastCompletedStep: '' }, createdAt: now, updatedAt: now }),
+      hydrateLocalTask({ id: 'q_seed_audio', modality: 'audio', title: '角色声音样本 / 配音轨', status: 'failed', phase: 'failed', progress: 33, error: '缺少参考音频输入', failureKind: 'invalid_input', failureLabel: '参数错误', needsHuman: true, retryable: false, attempts: 1, checkpoint: { step: 1, totalSteps: 3, lastCompletedStep: 'step_1_prepare' }, createdAt: now, updatedAt: now }),
     ];
   }
 
@@ -328,6 +396,13 @@
     badge.textContent = String(active);
   }
 
+  function formatRetryCountdown(nextRetryAt) {
+    if (!nextRetryAt) return '';
+    const diffMs = Date.parse(nextRetryAt) - Date.now();
+    if (!Number.isFinite(diffMs) || diffMs <= 0) return '可立即领取';
+    return `${Math.ceil(diffMs / 1000)}s 后可重试`;
+  }
+
   async function refreshQueue() {
     const base = getBackendBaseUrl();
     if (base && location.protocol !== 'file:') {
@@ -336,7 +411,7 @@
         if (r.ok) {
           const data = await r.json();
           if (Array.isArray(data.tasks)) {
-            queueTasks = data.tasks;
+            queueTasks = data.tasks.map(hydrateLocalTask);
             saveLocalQueue(queueTasks);
             renderQueuePanel();
             return;
@@ -350,22 +425,30 @@
   }
 
   async function enqueueLocalTask(modality, title, prompt = '') {
+    const eng = getFixedEngineLocal(modality);
     const runningCount = queueTasks.filter((t) => t.status === 'running').length;
     const modRunning = queueTasks.filter((t) => t.status === 'running' && t.modality === modality).length;
     const canRun = runningCount < DEFAULT_CONCURRENCY_CAP && modRunning < DEFAULT_CONCURRENCY_CAP;
-    const task = {
+    let task = hydrateLocalTask({
       id: `q_${modality}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       modality,
       title: title || `${MOD_LABEL[modality] || modality}任务`,
       prompt,
+      provider: eng.provider,
+      engineId: eng.engineId,
+      engineLabel: eng.label,
       mode: 'subscription-first',
       status: canRun ? 'running' : 'queued',
+      phase: canRun ? 'running' : 'queued',
       progress: canRun ? 25 : 0,
       error: '',
       attempts: canRun ? 1 : 0,
+      executorId: canRun ? LOCAL_EXECUTOR_ID : '',
+      leaseExpiresAt: canRun ? new Date(Date.now() + 120000).toISOString() : '',
+      checkpoint: { step: 0, totalSteps: 3, lastCompletedStep: '' },
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-    };
+    });
     const base = getBackendBaseUrl();
     if (base && location.protocol !== 'file:') {
       try {
@@ -376,7 +459,7 @@
         });
         if (r.ok) {
           const data = await r.json();
-          if (data.task) Object.assign(task, data.task);
+          if (data.task) task = hydrateLocalTask(data.task);
         }
       } catch {}
     }
@@ -386,11 +469,270 @@
     return task;
   }
 
+  async function claimQueueItem(id) {
+    const t = queueTasks.find((x) => x.id === id);
+    if (!t) return;
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/claim`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ taskId: id, executorId: LOCAL_EXECUTOR_ID }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`已领取任务：${t.title}`);
+            return;
+          }
+        }
+      } catch {}
+    }
+    t.status = 'running';
+    t.phase = 'claimed';
+    t.executorId = LOCAL_EXECUTOR_ID;
+    t.leaseToken = `lease_local_${Date.now().toString(36)}`;
+    t.leaseExpiresAt = new Date(Date.now() + 120000).toISOString();
+    t.attempts = (Number(t.attempts) || 0) + 1;
+    t.attempt = t.attempts;
+    t.nextRetryAt = '';
+    t.failureKind = '';
+    t.failureLabel = '';
+    t.needsHuman = false;
+    t.error = '';
+    t.updatedAt = new Date().toISOString();
+    saveLocalQueue(queueTasks);
+    renderQueuePanel();
+    toast(`已领取任务（${t.engineLabel}）：${t.title}`);
+  }
+
+  async function heartbeatQueueItem(id) {
+    const t = queueTasks.find((x) => x.id === id);
+    if (!t) return;
+    const nextStep = Math.min(t.checkpoint.totalSteps, (Number(t.checkpoint.step) || 0) + 1);
+    const stepLabel = `step_${nextStep}_${nextStep >= t.checkpoint.totalSteps ? 'final' : 'run'}`;
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/${encodeURIComponent(id)}/heartbeat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            executorId: t.executorId || LOCAL_EXECUTOR_ID,
+            leaseToken: t.leaseToken || '',
+            checkpoint: { step: nextStep, totalSteps: t.checkpoint.totalSteps, lastCompletedStep: stepLabel },
+            lastCompletedStep: stepLabel,
+          }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`心跳续租：${stepLabel}`);
+            return;
+          }
+        }
+      } catch {}
+    }
+    t.phase = 'running';
+    t.checkpoint = { ...t.checkpoint, step: nextStep, lastCompletedStep: stepLabel, updatedAt: new Date().toISOString() };
+    t.lastCompletedStep = stepLabel;
+    t.progress = Math.round((nextStep / t.checkpoint.totalSteps) * 100);
+    t.leaseExpiresAt = new Date(Date.now() + 120000).toISOString();
+    t.updatedAt = new Date().toISOString();
+    saveLocalQueue(queueTasks);
+    renderQueuePanel();
+    toast(`心跳已续租 · 检查点 ${nextStep}/${t.checkpoint.totalSteps}`);
+  }
+
+  async function completeQueueItem(id) {
+    const t = queueTasks.find((x) => x.id === id);
+    if (!t) return;
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/${encodeURIComponent(id)}/complete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            executorId: t.executorId || LOCAL_EXECUTOR_ID,
+            leaseToken: t.leaseToken || '',
+            idempotencyKey: `idem_${id}_${t.attempts || 1}`,
+            result: { provider: t.provider, engineId: t.engineId },
+          }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`任务已完成：${t.title}`);
+            return;
+          }
+        }
+      } catch {}
+    }
+    t.status = 'succeeded';
+    t.phase = 'completed';
+    t.progress = 100;
+    t.error = '';
+    t.failureKind = '';
+    t.failureLabel = '';
+    t.needsHuman = false;
+    t.nextRetryAt = '';
+    t.leaseToken = '';
+    t.leaseExpiresAt = '';
+    t.checkpoint = { ...t.checkpoint, step: t.checkpoint.totalSteps, lastCompletedStep: 'completed', updatedAt: new Date().toISOString() };
+    t.lastCompletedStep = 'completed';
+    t.updatedAt = new Date().toISOString();
+    saveLocalQueue(queueTasks);
+    renderQueuePanel();
+    toast(`已完成（幂等回填）：${t.title}`);
+  }
+
+  async function failQueueItem(id, kind, message) {
+    const t = queueTasks.find((x) => x.id === id);
+    if (!t) return;
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/${encodeURIComponent(id)}/fail`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            executorId: t.executorId || LOCAL_EXECUTOR_ID,
+            leaseToken: t.leaseToken || '',
+            kind,
+            error: message,
+          }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`已上报失败（${t.failureLabel}）：${t.title}`);
+            return;
+          }
+        }
+      } catch {}
+    }
+    const attempts = Math.max(1, Number(t.attempts) || 1);
+    const maxAttempts = Math.max(1, Number(t.maxAttempts) || DEFAULT_MAX_ATTEMPTS);
+    t.attempts = attempts;
+    t.attempt = attempts;
+    t.failureKind = kind;
+    t.failureLabel = FAIL_LABEL[kind] || '未知错误';
+    t.error = message;
+    t.leaseToken = '';
+    t.leaseExpiresAt = '';
+    if (kind === 'transient' && attempts < maxAttempts) {
+      const delayMs = Math.min(60000, 2000 * (2 ** (attempts - 1)));
+      t.status = 'queued';
+      t.phase = 'retry_wait';
+      t.retryable = true;
+      t.needsHuman = false;
+      t.nextRetryAt = new Date(Date.now() + delayMs).toISOString();
+    } else {
+      t.status = 'failed';
+      t.phase = kind === 'quota' ? 'paused' : 'failed';
+      t.retryable = false;
+      t.needsHuman = true;
+      t.nextRetryAt = '';
+    }
+    t.updatedAt = new Date().toISOString();
+    saveLocalQueue(queueTasks);
+    renderQueuePanel();
+    toast(`失败分类：${t.failureLabel}${t.needsHuman ? '（需人工介入）' : '（将退避重试）'}`);
+  }
+
+  async function releaseQueueItemLease(id) {
+    const t = queueTasks.find((x) => x.id === id);
+    if (!t) return;
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/${encodeURIComponent(id)}/release`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ executorId: t.executorId || LOCAL_EXECUTOR_ID }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`已释放租约（保留检查点）：${t.title}`);
+            return;
+          }
+        }
+      } catch {}
+    }
+    t.status = 'queued';
+    t.phase = 'queued';
+    t.executorId = '';
+    t.leaseToken = '';
+    t.leaseExpiresAt = '';
+    t.updatedAt = new Date().toISOString();
+    saveLocalQueue(queueTasks);
+    renderQueuePanel();
+    toast(`已释放租约，保留检查点 ${t.checkpoint.step}/${t.checkpoint.totalSteps}`);
+  }
+
+  async function resumeQueueItem(id) {
+    const t = queueTasks.find((x) => x.id === id);
+    if (!t) return;
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`已断点续跑：${t.title}`);
+            return;
+          }
+        }
+      } catch {}
+    }
+    t.status = 'queued';
+    t.phase = 'queued';
+    t.error = '';
+    t.failureKind = '';
+    t.failureLabel = '';
+    t.needsHuman = false;
+    t.retryable = false;
+    t.nextRetryAt = '';
+    t.executorId = '';
+    t.leaseToken = '';
+    t.leaseExpiresAt = '';
+    t.updatedAt = new Date().toISOString();
+    saveLocalQueue(queueTasks);
+    renderQueuePanel();
+    toast(`已断点续跑（保留步骤 ${t.lastCompletedStep || '起点'}）：${t.title}`);
+  }
+
   async function cancelQueueItem(id) {
     const t = queueTasks.find((x) => x.id === id);
     if (!t) return;
     t.status = 'cancelled';
+    t.phase = 'cancelled';
     t.error = '用户已取消';
+    t.leaseToken = '';
+    t.leaseExpiresAt = '';
+    t.nextRetryAt = '';
     t.updatedAt = new Date().toISOString();
     const base = getBackendBaseUrl();
     if (base && location.protocol !== 'file:') {
@@ -404,11 +746,19 @@
   async function retryQueueItem(id) {
     const t = queueTasks.find((x) => x.id === id);
     if (!t) return;
-    const runningCount = queueTasks.filter((t) => t.status === 'running').length;
+    const runningCount = queueTasks.filter((x) => x.status === 'running').length;
     t.status = runningCount < DEFAULT_CONCURRENCY_CAP ? 'running' : 'queued';
+    t.phase = t.status === 'running' ? 'running' : 'queued';
     t.progress = t.status === 'running' ? 15 : 0;
     t.error = '';
+    t.failureKind = '';
+    t.failureLabel = '';
+    t.needsHuman = false;
+    t.retryable = false;
+    t.nextRetryAt = '';
     t.attempts = (Number(t.attempts) || 0) + (t.status === 'running' ? 1 : 0);
+    t.attempt = t.attempts;
+    t.executorId = t.status === 'running' ? LOCAL_EXECUTOR_ID : '';
     t.updatedAt = new Date().toISOString();
     const base = getBackendBaseUrl();
     if (base && location.protocol !== 'file:') {
@@ -427,8 +777,15 @@
     const filtered = activeQueueMod === 'all' ? queueTasks : queueTasks.filter((t) => t.modality === activeQueueMod);
     body.innerHTML = `
       <div class="queue-cap-bar">
-        <span>四类统一调度 · 订阅制优先</span>
-        <strong style="color:#7dd3fc;">并发 ${running}/${DEFAULT_CONCURRENCY_CAP} · 排队 ${queued}</strong>
+        <span>执行器：<code>${LOCAL_EXECUTOR_ID}</code> · 并发 ${running}/${DEFAULT_CONCURRENCY_CAP}</span>
+        <strong style="color:#7dd3fc;">排队 ${queued} · 共 ${queueTasks.length}</strong>
+      </div>
+      <div class="exec-fixed-bar" id="execFixedEngineBar">
+        <span>固定引擎映射（订阅制）：</span>
+        <span>
+          <span class="exec-engine-chip">生图 → Gemini</span>
+          <span class="exec-engine-chip flow" style="margin-left:3px;">视频 → Flow</span>
+        </span>
       </div>
       <div class="yp-tabs" style="margin-bottom:4px;">
         ${QUEUE_MODS.map((m) => `<button type="button" class="yp-tab ${activeQueueMod === m.id ? 'active' : ''}" data-q-mod="${m.id}">${m.label}</button>`).join('')}
@@ -440,21 +797,46 @@
         <button type="button" class="btn btn-sm" data-q-add="audio">+ 音频任务</button>
       </div>
       <div class="yp-list">
-        ${filtered.length ? filtered.map((t) => `
-          <div class="yp-card" data-q-id="${safeAttr(t.id)}">
+        ${filtered.length ? filtered.map((raw) => {
+          const t = hydrateLocalTask(raw);
+          const countdown = formatRetryCountdown(t.nextRetryAt);
+          const cpStep = Number(t.checkpoint?.step) || 0;
+          const cpTotal = Number(t.checkpoint?.totalSteps) || 3;
+          const isClaimable = t.status === 'queued';
+          const isRunning = t.status === 'running' || t.phase === 'claimed';
+          const isRecoverable = t.status === 'failed' || t.phase === 'paused' || t.status === 'cancelled';
+          return `
+          <div class="yp-card exec-card" data-q-id="${safeAttr(t.id)}">
             <div class="yp-card-meta">
               <div class="yp-card-title">
-                <span class="q-status ${safeAttr(t.status)}">${STATUS_LABEL[t.status] || t.status}</span>
+                <span class="q-status ${safeAttr(t.phase)}">${PHASE_LABEL[t.phase] || STATUS_LABEL[t.status] || t.phase}</span>
+                <span class="exec-engine-chip ${t.provider === 'flow' ? 'flow' : ''}" style="margin-left:3px;">${t.provider === 'flow' ? 'Flow' : 'Gemini'}</span>
                 <span style="margin-left:4px;">[${MOD_LABEL[t.modality] || t.modality}] ${safeHtml(t.title)}</span>
               </div>
               <div class="q-progress"><span style="width:${Math.max(0, Math.min(100, Number(t.progress) || 0))}%"></span></div>
-              ${t.error ? `<div class="yp-card-sub" style="color:#fda4af;">${safeHtml(t.error)}</div>` : `<div class="yp-card-sub">进度 ${Number(t.progress) || 0}% · 尝试 ${Number(t.attempts) || 0} 次</div>`}
+              <div class="exec-meta-row">
+                <span>引擎 <code>${safeHtml(t.engineId)}</code></span>
+                <span>检查点 ${cpStep}/${cpTotal}${t.lastCompletedStep ? ` (${safeHtml(t.lastCompletedStep)})` : ''}</span>
+                <span>尝试 ${Number(t.attempts) || 0}/${Number(t.maxAttempts) || DEFAULT_MAX_ATTEMPTS}</span>
+                ${t.failureKind ? `<span class="exec-fail-chip ${safeAttr(t.failureKind)}">${safeHtml(t.failureLabel || t.failureKind)}</span>` : ''}
+                ${t.needsHuman ? `<span class="exec-human-tag">需人工</span>` : ''}
+                ${countdown ? `<span style="color:#fcd34d;">${safeHtml(countdown)}</span>` : ''}
+              </div>
+              ${t.error ? `<div class="yp-card-sub" style="color:#fda4af;">${safeHtml(t.error)}</div>` : `<div class="yp-card-sub">进度 ${Number(t.progress) || 0}%${t.executorId ? ` · 持有者 ${safeHtml(t.executorId)}` : ''}</div>`}
             </div>
-            <div class="yp-card-actions">
-              ${(t.status === 'queued' || t.status === 'running') ? `<button type="button" class="btn btn-sm btn-danger" data-q-cancel="${safeAttr(t.id)}">取消</button>` : ''}
-              ${(t.status === 'failed' || t.status === 'cancelled') ? `<button type="button" class="btn btn-sm btn-primary" data-q-retry="${safeAttr(t.id)}">重试</button>` : ''}
+            <div class="exec-actions-row">
+              ${isClaimable ? `<button type="button" class="btn btn-sm btn-primary" data-q-claim="${safeAttr(t.id)}">领取</button>` : ''}
+              ${isRunning ? `<button type="button" class="btn btn-sm" data-q-hb="${safeAttr(t.id)}">心跳步进</button>` : ''}
+              ${isRunning ? `<button type="button" class="btn btn-sm" data-q-complete="${safeAttr(t.id)}">完成</button>` : ''}
+              ${isRunning ? `<button type="button" class="btn btn-sm" data-q-fail-transient="${safeAttr(t.id)}">瞬时失败</button>` : ''}
+              ${isRunning ? `<button type="button" class="btn btn-sm" data-q-fail-auth="${safeAttr(t.id)}">登录失效</button>` : ''}
+              ${isRunning ? `<button type="button" class="btn btn-sm" data-q-release="${safeAttr(t.id)}">释放租约</button>` : ''}
+              ${isRecoverable ? `<button type="button" class="btn btn-sm btn-primary" data-q-resume="${safeAttr(t.id)}">断点续跑</button>` : ''}
+              ${isRecoverable ? `<button type="button" class="btn btn-sm" data-q-retry="${safeAttr(t.id)}">手动重试</button>` : ''}
+              ${(isClaimable || isRunning) ? `<button type="button" class="btn btn-sm btn-danger" data-q-cancel="${safeAttr(t.id)}">取消</button>` : ''}
             </div>
-          </div>`).join('') : `<div class="yp-empty">当前筛选下暂无排队任务</div>`}
+          </div>`;
+        }).join('') : `<div class="yp-empty">当前筛选下暂无排队任务</div>`}
       </div>
     `;
     body.querySelectorAll('[data-q-mod]').forEach((b) => {
@@ -463,8 +845,30 @@
     body.querySelectorAll('[data-q-add]').forEach((b) => {
       b.addEventListener('click', () => {
         const mod = b.dataset.qAdd;
-        enqueueLocalTask(mod, `${MOD_LABEL[mod]}生成任务（订阅制）`);
+        const eng = getFixedEngineLocal(mod);
+        enqueueLocalTask(mod, `${MOD_LABEL[mod]}任务（${eng.label}）`);
       });
+    });
+    body.querySelectorAll('[data-q-claim]').forEach((b) => {
+      b.addEventListener('click', () => claimQueueItem(b.dataset.qClaim));
+    });
+    body.querySelectorAll('[data-q-hb]').forEach((b) => {
+      b.addEventListener('click', () => heartbeatQueueItem(b.dataset.qHb));
+    });
+    body.querySelectorAll('[data-q-complete]').forEach((b) => {
+      b.addEventListener('click', () => completeQueueItem(b.dataset.qComplete));
+    });
+    body.querySelectorAll('[data-q-fail-transient]').forEach((b) => {
+      b.addEventListener('click', () => failQueueItem(b.dataset.qFailTransient, 'transient', '模拟 429 限流 / 网络超时'));
+    });
+    body.querySelectorAll('[data-q-fail-auth]').forEach((b) => {
+      b.addEventListener('click', () => failQueueItem(b.dataset.qFailAuth, 'auth', '模拟 401 登录态过期，请人工重新登录'));
+    });
+    body.querySelectorAll('[data-q-release]').forEach((b) => {
+      b.addEventListener('click', () => releaseQueueItemLease(b.dataset.qRelease));
+    });
+    body.querySelectorAll('[data-q-resume]').forEach((b) => {
+      b.addEventListener('click', () => resumeQueueItem(b.dataset.qResume));
     });
     body.querySelectorAll('[data-q-cancel]').forEach((b) => {
       b.addEventListener('click', () => cancelQueueItem(b.dataset.qCancel));
