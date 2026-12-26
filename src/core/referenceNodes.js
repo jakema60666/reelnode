@@ -216,6 +216,9 @@ export function createReferenceNodeData(type, overrides = {}) {
         includeFaceCloseUpRow: true,
         background: 'neutral_gray',
         imageUrl: '',
+        voiceSampleUrl: '',
+        voiceSampleLabel: '',
+        dubbingInstruction: '',
         passportId: '',
         seed: 'char_card',
         lockChecklist: {
@@ -304,7 +307,14 @@ export function getReferenceDescription(node) {
   const d = node.data || {};
   const lc = d.lockChecklist || {};
   if (node.type === 'character_card') {
-    return [lc.appearance, lc.outfit, lc.hair, d.lockNotes].filter(Boolean).join('；');
+    return [
+      lc.appearance,
+      lc.outfit,
+      lc.hair,
+      d.dubbingInstruction ? `配音指令：${d.dubbingInstruction}` : '',
+      d.voiceSampleUrl ? `声音样本：${d.voiceSampleLabel || '已上传音频'}` : '',
+      d.lockNotes,
+    ].filter(Boolean).join('；');
   }
   if (node.type === 'scene_card') {
     return [
@@ -390,6 +400,9 @@ export function resolveOrderedReferences(nodes = [], edges = [], targetNodeId = 
       imageUrl,
       locked: refNode.data?.locked !== false,
       stale: Boolean(refNode.data?.stale),
+      voiceSampleUrl: refNode.type === 'character_card' ? String(refNode.data?.voiceSampleUrl || '') : '',
+      voiceSampleLabel: refNode.type === 'character_card' ? String(refNode.data?.voiceSampleLabel || '') : '',
+      dubbingInstruction: refNode.type === 'character_card' ? String(refNode.data?.dubbingInstruction || '') : '',
       source,
     };
     ordered.push(entry);
@@ -542,6 +555,9 @@ export function buildReferenceSnapshot(nodes = [], edges = []) {
       lockNotes: n.data?.lockNotes || '',
       passportId: n.data?.passportId || '',
       imageUrl: n.data?.imageUrl || '',
+      voiceSampleUrl: n.type === 'character_card' ? String(n.data?.voiceSampleUrl || '') : '',
+      voiceSampleLabel: n.type === 'character_card' ? String(n.data?.voiceSampleLabel || '') : '',
+      dubbingInstruction: n.type === 'character_card' ? String(n.data?.dubbingInstruction || '') : '',
       stale: Boolean(n.data?.stale),
     }));
 
@@ -606,6 +622,9 @@ export function syncReferenceNodesToEpisodeSpec(nodes = [], edges = [], existing
         existing.name = rn.title;
         if (summary) existing.visualSummary = summary;
         if (rn.imageUrl) existing.sheetImageUrl = rn.imageUrl;
+        if (rn.voiceSampleUrl !== undefined) existing.voiceSampleUrl = rn.voiceSampleUrl;
+        if (rn.voiceSampleLabel !== undefined) existing.voiceSampleLabel = rn.voiceSampleLabel;
+        if (rn.dubbingInstruction !== undefined) existing.dubbingInstruction = rn.dubbingInstruction;
       } else {
         characters.push({
           id,
@@ -615,7 +634,10 @@ export function syncReferenceNodesToEpisodeSpec(nodes = [], edges = [], existing
           sheetImageUrl: rn.imageUrl || '',
           sheetLayout: rn.sheetLayout || 'horizontal_4view',
           voiceId: '',
-          refAudioPath: '',
+          refAudioPath: rn.voiceSampleUrl || '',
+          voiceSampleUrl: rn.voiceSampleUrl || '',
+          voiceSampleLabel: rn.voiceSampleLabel || '',
+          dubbingInstruction: rn.dubbingInstruction || '',
           voiceMode: 'native',
           defaultStyle: '',
         });

@@ -18,6 +18,13 @@ function buildVideoBody(body, node) {
     .filter(Boolean)
     .slice(0, MAX_OMNI_REFS);
   const poll = activePolls[node.id];
+  const boundOrderedRefs = typeof resolveOrderedReferencesForNode === 'function' ? resolveOrderedReferencesForNode(node.id) : [];
+  const boundCharVoices = boundOrderedRefs.filter(r => r.type === 'character_card');
+  const voiceBadgeHtml = boundCharVoices.length ? `<div class="shot-voice-badges">${boundCharVoices.map(r => {
+    const hasAud = Boolean(r.voiceSampleUrl);
+    const titleTxt = [r.title, hasAud ? ('有音频: ' + (r.voiceSampleLabel || r.voiceSampleUrl)) : '无音频', r.dubbingInstruction ? ('配音指令: ' + r.dubbingInstruction) : ''].filter(Boolean).join(' | ');
+    return `<span class="voice-state-badge ${hasAud ? 'has-audio' : 'no-audio'}" title="${escapeAttr(titleTxt)}">${hasAud ? '♪' : '○'} ${escapeHtml(r.slot || r.title)}${r.dubbingInstruction ? ' · 有配音指令' : ''}</span>`;
+  }).join('')}</div>` : '';
 
   body.innerHTML = `
     <div class="media-box r-16-9" title="点击或拖拽导入本地 MP4 / WebM 视频">
@@ -54,6 +61,7 @@ function buildVideoBody(body, node) {
       </div>
       <input class="input" data-k="refinePrompt" value="${escapeAttr(node.data.refinePrompt || '')}" placeholder="多轮编辑微调提示词（可选）..." style="padding:4px 6px;font-size:10.5px;">
     </div>
+    ${voiceBadgeHtml}
     ${poll ? `<div class="poll-banner"><span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${poll.status} · ${String(poll.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button></div>` : ''}
     <div class="row">
       <button class="btn btn-sm" data-act="import">导入视频</button>
@@ -386,12 +394,15 @@ function renderMinimap() {
   });
 
   // Viewport rect
+  window._lastMinimapTransform = { minX, minY, scale, offX, offY, canvasW: mc.width, canvasH: mc.height };
   const vp = document.getElementById('viewport').getBoundingClientRect();
   const vx = (-state.viewport.x / state.viewport.zoom - minX) * scale + offX;
   const vy = (-state.viewport.y / state.viewport.zoom - minY) * scale + offY;
   const vw = (vp.width / state.viewport.zoom) * scale;
   const vh = (vp.height / state.viewport.zoom) * scale;
-  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.fillStyle = 'rgba(56,189,248,0.12)';
+  ctx.fillRect(vx, vy, vw, vh);
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(vx, vy, vw, vh);
 }
@@ -593,8 +604,18 @@ function getImgCache(key, dataUrl) {
 // Export / Import
 function exportJson() {
   const payload = JSON.stringify({
-    version: '1.0.0', app: 'ReelNode MVP',
-    nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder
+    version: '1.1.0',
+    app: 'ReelNode MVP',
+    exportedAt: new Date().toISOString(),
+    nodes: state.nodes,
+    edges: state.edges,
+    groups: state.groups,
+    timelineOrder: state.timelineOrder,
+    viewport: state.viewport,
+    referenceMeta: typeof buildReferenceMetaForSave === 'function' ? buildReferenceMetaForSave() : undefined,
+    swimlaneState: typeof computeSwimlaneLayout === 'function'
+      ? { columns: computeSwimlaneLayout(state.nodes).lanes.map((l) => ({ id: l.id, label: l.label, count: l.count })) }
+      : undefined,
   }, null, 2);
   downloadFile('reelnode-project.json', payload, 'application/json');
   toast('已导出项目文件 reelnode-project.json');

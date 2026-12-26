@@ -6,6 +6,7 @@
 <title>ReelNode · 无限画布 AI 视频创作台</title>
   <link rel="stylesheet" href="./mvp-styles.css" />
   <link rel="stylesheet" href="./studio-r18.css" />
+  <link rel="stylesheet" href="./mvp-yingce-parity.css" />
 </head>
 <body>
 <div id="app">
@@ -26,11 +27,17 @@
       <button class="btn btn-icon" id="btnRedo" title="重做 (Ctrl/Cmd+Shift+Z)">↷</button>
       <div class="divider"></div>
       <button class="btn" id="btnGroup" title="将选中节点编组 (Ctrl/Cmd+G)">编组</button>
+      <button class="btn" id="btnBoxSelect" title="框选模式（或按住 Shift 拖拽空白处框选多节点）">框选</button>
       <button class="btn active" id="btnSnap" title="网格吸附">吸附</button>
       <button class="btn" id="btnAutoLayout" title="泳道分层自动排版 (LR) 并自适应视图">排版</button>
       <button class="btn" id="btnFit" title="适应视图">居中</button>
       <button class="btn" id="btnLocateChar" data-locate-type="character_card" title="定位并聚焦角色卡">定位角色</button>
       <button class="btn" id="btnLocateScene" data-locate-type="scene_card" title="定位并聚焦场景卡">定位场景</button>
+      <button class="btn" id="btnAssetLibrary" title="跨项目资产库（角色库 / 场景库 / 风格板）">资产库</button>
+      <div class="ai-menu-wrap">
+        <button class="btn" id="btnAiMenu" title="一键 AI 操作菜单（订阅制本地规划 / 入队）">AI 操作 ▾</button>
+      </div>
+      <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列">队列<span id="queueBadge" class="yp-badge">0</span></button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -95,6 +102,7 @@
     <!-- Infinite Canvas -->
     <main class="canvas-viewport" id="viewport">
       <div class="canvas-grid" id="gridLayer"></div>
+      <div class="marquee-box" id="marqueeBox"></div>
       <div class="canvas-world" id="world">
         <div id="swimlanesLayer" class="swimlanes-layer" aria-hidden="true"></div>
         <svg class="edges-layer" id="edgesLayer"></svg>
@@ -351,6 +359,46 @@
   <button class="mob-btn mob-btn-primary" id="btnMobInspector" type="button">属性</button>
 </nav>
 
+<!-- AI Action Menu Dropdown -->
+<div class="ai-menu-dropdown" id="aiMenuDropdown" role="menu" aria-label="AI 操作菜单">
+  <button type="button" class="ai-menu-item" data-ai-action="extract_characters">
+    <span>角色卡提取</span>
+    <small>提取剧本 @角色 并创建空白角色卡草稿</small>
+  </button>
+  <button type="button" class="ai-menu-item" data-ai-action="extract_scenes">
+    <span>场景卡提取</span>
+    <small>创建空白场景卡草稿并落入场景列</small>
+  </button>
+  <button type="button" class="ai-menu-item" data-ai-action="plan_storyboard">
+    <span>分镜规划</span>
+    <small>生成 3 镜结构化分镜草稿与 @引用</small>
+  </button>
+  <button type="button" class="ai-menu-item" data-ai-action="repair_storyboard">
+    <span>分镜修复</span>
+    <small>诊断 STALE、未连线与缺失声线绑定</small>
+  </button>
+</div>
+
+<!-- Cross-project Asset Library Modal -->
+<div class="modal-backdrop" id="assetLibModal">
+  <div class="modal" style="width:560px;max-width:94vw;">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">跨项目资产库（角色库 / 场景库 / 风格板）</span>
+      <button class="node-icon-btn" id="btnCloseAssetLib">✕</button>
+    </div>
+    <div class="modal-body" id="assetLibBody"></div>
+  </div>
+</div>
+
+<!-- Unified 4-Modality Generation Task Queue Drawer -->
+<aside class="queue-drawer" id="queueDrawer" aria-label="统一生成任务队列">
+  <div class="queue-drawer-head">
+    <span style="font-weight:700;font-size:13px;">统一生成任务队列（文本 / 图片 / 视频 / 音频）</span>
+    <button class="node-icon-btn" id="btnCloseQueue">✕</button>
+  </div>
+  <div class="queue-drawer-body" id="queueDrawerBody"></div>
+</aside>
+
 <!-- Toast container -->
 <div class="toast-wrap" id="toastWrap"></div>
 
@@ -363,5 +411,6 @@
   <script src="./mvp-r3-tools.js"></script>
   <script src="./mvp-events.js"></script>
   <script src="./studio-r18.js"></script>
+  <script src="./mvp-yingce-parity.js"></script>
 </body>
 </html>
