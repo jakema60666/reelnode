@@ -157,6 +157,13 @@ import {
   createTimelineMcpHandlers,
 } from './timelinePlanner.mjs';
 import {
+  loadTimelineEditorState,
+  saveTimelineEditorState,
+  importSubtitlesToTimelineState,
+  startTimelineExportJob,
+  getTimelineExportJob,
+} from './timelineExport.mjs';
+import {
   previewRenderPlan,
   renderEpisodeMp4,
   createEpisodeRenderMcpHandlers,
@@ -1436,6 +1443,53 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/timeline/state' && req.method === 'GET') {
     const projectId = url.searchParams.get('projectId') || 'default';
     const out = loadTimelineState(config.dataDir, projectId);
+    const editor = loadTimelineEditorState(config.dataDir, projectId);
+    return sendJson(res, out.status || (out.ok ? 200 : 400), {
+      ...out,
+      editorTimeline: editor.ok ? editor.timeline : null,
+    });
+  }
+
+  if (url.pathname === '/api/timeline/state' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        saveTimelineEditorState(config.dataDir, projectId, body.timeline || body)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/timeline/import-subtitles' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        importSubtitlesToTimelineState(config.dataDir, projectId, body)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/timeline/export' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const out = startTimelineExportJob(config.dataDir, projectId, body);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname.startsWith('/api/timeline/export/') && req.method === 'GET') {
+    const jobId = decodeURIComponent(url.pathname.slice('/api/timeline/export/'.length));
+    const out = getTimelineExportJob(jobId);
     return sendJson(res, out.status || (out.ok ? 200 : 400), out);
   }
 
