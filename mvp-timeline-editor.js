@@ -164,9 +164,34 @@
     const hasSub = srt.trim().length > 0;
     const mode = hasSub ? subtitleMode : 'none';
     const videoClips = state.clips.filter((c) => c.trackId === 'track_video_1' && !c.muted).sort((a, b) => a.startSec - b.startSec);
-    const inputs = (videoClips.length ? videoClips : [{ sourceRef: 'placeholder.mp4', sourceInSec: 0, durationSec: 4 }])
+    const bgmClip = state.clips.find((c) => c.trackId === 'track_bgm_1' && !c.muted && c.roughCutBgm);
+    const rc = bgmClip && bgmClip.roughCutBgm;
+    const vList = videoClips.length ? videoClips : [{ sourceRef: 'placeholder.mp4', sourceInSec: 0, sourceOutSec: 4, durationSec: 4 }];
+    const inputs = vList
       .map((c, i) => `-i "${c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${i + 1}.mp4`}"`)
       .join(' ');
+    if (rc) {
+      const totalDur = Math.max(0.1, round3(vList.reduce((acc, c) => acc + (Number(c.durationSec) || 0), 0)));
+      const bgmLoop = rc.fitAction === 'loop' ? '-stream_loop -1 ' : '';
+      const bgmRef = bgmClip.sourceRef && !bgmClip.sourceRef.startsWith('bgm:') ? bgmClip.sourceRef : 'bgm_main.mp3';
+      const vFilters = vList.map((c, i) => {
+        const si = round3(Math.max(0, Number(c.sourceInSec) || 0));
+        const so = round3(Math.max(si + 0.1, Number(c.sourceOutSec) || si + (Number(c.durationSec) || 1)));
+        return `[${i}:v]trim=start=${si}:end=${so},setpts=PTS-STARTPTS[v${i}]`;
+      }).join(';');
+      const vCat = vList.map((_, i) => `[v${i}]`).join('') + `concat=n=${vList.length}:v=1:a=0${mode === 'burn' ? '[vcat]' : '[vout]'}`;
+      const burn = mode === 'burn' ? ';[vcat]subtitles=filename=default_timeline.srt[vout]' : '';
+      const bgmIdx = vList.length;
+      const fadeOutSt = round3(Math.max(0, totalDur - (Number(rc.fadeOutSec) || 0)));
+      const duckParts = (rc.duckingEnabled && Array.isArray(rc.duckingWindows))
+        ? rc.duckingWindows.map((w) => `,volume=${Number(rc.duckingLinear || 0.316).toFixed(3)}:enable='between(t,${Number(w.startSec).toFixed(3)},${Number(w.endSec).toFixed(3)})'`).join('')
+        : '';
+      const loud = rc.loudnormEnabled ? `,loudnorm=I=${rc.loudnormI || -16}:TP=${rc.loudnormTP || -1.5}:LRA=${rc.loudnormLRA || 11}` : '';
+      const aFilter = `[${bgmIdx}:a]atrim=start=0:end=${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${Number(rc.volume ?? 0.28).toFixed(3)},afade=t=in:st=0:d=${Number(rc.fadeInSec || 0).toFixed(3)},afade=t=out:st=${fadeOutSt.toFixed(3)}:d=${Number(rc.fadeOutSec || 0).toFixed(3)}${duckParts}${loud}[aout]`;
+      const subFlag = mode === 'soft' ? `-i "default_timeline.srt" -map ${bgmIdx + 1}:s -c:s mov_text` : '';
+      const cmd = `ffmpeg -hide_banner -loglevel error ${inputs} ${bgmLoop}-i "${bgmRef}" -filter_complex "${vFilters};${vCat}${burn};${aFilter}" -map "[vout]" -map "[aout]" -c:a aac -b:a 128k ${subFlag} -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -t ${totalDur.toFixed(3)} -movflags +faststart -y "default_timeline.mp4"`.replace(/\s+/g, ' ');
+      return { cmd, srt, mode };
+    }
     const subFlag = mode === 'burn'
       ? '-vf "subtitles=filename=default_timeline.srt"'
       : mode === 'soft'
@@ -813,6 +838,17 @@
     open: openModal,
     close: closeModal,
     getState: () => JSON.parse(JSON.stringify(state)),
+    setState: (nextState, opts = {}) => {
+      if (!nextState || !Array.isArray(nextState.tracks) || !Array.isArray(nextState.clips)) return false;
+      state = JSON.parse(JSON.stringify(nextState));
+      selectedClipId = state.clips[0]?.id || null;
+      if (opts.persist !== false) persistState();
+      render();
+      if (opts.status) setStatus(opts.status, opts.statusCls || 'ok');
+      return true;
+    },
+    getShots: () => getShotsFromCanvasOrDemo(),
+    setStatus,
     generateSrt: () => generateSrt(state),
   };
 })();
