@@ -59,6 +59,14 @@ import {
   rollbackTurnaround,
   checkTurnaroundStale,
 } from './turnaroundBackfill.mjs';
+import {
+  getChapterPipelineStatus,
+  transitionChapterPipeline,
+  blockChapterPipeline,
+  unblockChapterPipeline,
+  rollbackChapterPipeline,
+  resetChapterPipelineStore,
+} from './chapterPipeline.mjs';
 import { buildAudioFilterComplex } from './audioGraph.mjs';
 import {
   WEB_BRIDGE_REGISTRY,
@@ -1142,6 +1150,79 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
       const out = await withProjectLock(lockDir, projectId, () => checkTurnaroundStale(config.dataDir, projectId, body));
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // P4: Chapter pipeline finite state machine (FSM) routes
+  if (url.pathname === '/api/chapter-pipeline/status' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    return sendJson(res, 200, getChapterPipelineStatus(config.dataDir, projectId));
+  }
+
+  if (url.pathname === '/api/chapter-pipeline/transition' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        transitionChapterPipeline(config.dataDir, projectId, body)
+      );
+      const status = out.ok ? 200 : (out.code === 'GUARD_BLOCKED' || out.code === 'ILLEGAL_TRANSITION' || out.code === 'STAGE_BLOCKED' || out.code === 'STAGE_PAUSED' ? 409 : 400);
+      return sendJson(res, status, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/chapter-pipeline/block' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        blockChapterPipeline(config.dataDir, projectId, body)
+      );
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/chapter-pipeline/unblock' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        unblockChapterPipeline(config.dataDir, projectId, body)
+      );
+      return sendJson(res, out.ok ? 200 : 400, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/chapter-pipeline/rollback' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        rollbackChapterPipeline(config.dataDir, projectId, body)
+      );
+      const status = out.ok ? 200 : (out.code === 'CANNOT_ROLLBACK' || out.code === 'ILLEGAL_ROLLBACK' ? 409 : 400);
+      return sendJson(res, status, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/chapter-pipeline/reset' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const out = await withProjectLock(lockDir, projectId, () =>
+        resetChapterPipelineStore(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
