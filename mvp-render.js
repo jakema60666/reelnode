@@ -86,12 +86,28 @@ function renderEdges() {
   const svg = document.getElementById('edgesLayer');
   svg.innerHTML = '';
   const ns = 'http://www.w3.org/2000/svg';
+  const defs = document.createElementNS(ns, 'defs');
+  const marker = document.createElementNS(ns, 'marker');
+  marker.setAttribute('id', 'edge-arrow-end');
+  marker.setAttribute('viewBox', '0 0 10 10');
+  marker.setAttribute('refX', '8.5');
+  marker.setAttribute('refY', '5');
+  marker.setAttribute('markerWidth', '6');
+  marker.setAttribute('markerHeight', '6');
+  marker.setAttribute('orient', 'auto-start-reverse');
+  const arrowPath = document.createElementNS(ns, 'path');
+  arrowPath.setAttribute('d', 'M 1 2 L 8.5 5 L 1 8 z');
+  arrowPath.setAttribute('fill', 'context-stroke');
+  arrowPath.setAttribute('fill-opacity', '0.85');
+  marker.appendChild(arrowPath);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
 
   state.edges.forEach(e => {
     const p1 = getPortPosition(e.from, 'out');
     const p2 = getPortPosition(e.to, 'in');
     const fromNode = state.nodes.find(n => n.id === e.from);
-    const color = fromNode ? NODE_META[fromNode.type].color : '#6366f1';
+    const color = fromNode ? NODE_META[fromNode.type].color : '#5b7cfa';
     const d = typeof buildBezierEdgePath === 'function'
       ? buildBezierEdgePath(p1, p2)
       : `M ${p1.x} ${p1.y} C ${p1.x + Math.max(64, Math.abs(p2.x - p1.x) * 0.5)} ${p1.y}, ${p2.x - Math.max(64, Math.abs(p2.x - p1.x) * 0.5)} ${p2.y}, ${p2.x} ${p2.y}`;
@@ -99,6 +115,7 @@ function renderEdges() {
     const path = document.createElementNS(ns, 'path');
     path.setAttribute('d', d);
     path.setAttribute('stroke', color);
+    path.setAttribute('marker-end', 'url(#edge-arrow-end)');
     path.setAttribute('class', 'edge-path edge-animated');
     path.setAttribute('title', '点击断开连线');
     path.addEventListener('click', (ev) => {

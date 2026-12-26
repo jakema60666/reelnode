@@ -1,24 +1,50 @@
   :root {
-    --bg-base: #111216;
-    --bg-surface: #18181b;
-    --bg-elevated: #1a1d28;
-    --bg-hover: #222636;
+    /* Dark Pro Surface Hierarchy */
+    --bg-base: #0b0d10;
+    --bg-surface: #12151b;
+    --bg-node: #171b22;
+    --bg-elevated: #1e232d;
+    --bg-hover: #262c38;
+    --bg-active: #2c3342;
     --border: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --text-primary: #f1f5f9;
-    --text-secondary: #9ca3af;
-    --text-muted: #8b95a5;
-    --accent-indigo: #6366f1;
-    --accent-violet: #8b5cf6;
-    --accent-cyan: #06b6d4;
+    --border-subtle: rgba(255, 255, 255, 0.05);
+    --border-strong: rgba(255, 255, 255, 0.14);
+
+    /* Text Hierarchy */
+    --text-primary: #eef1f6;
+    --text-secondary: #9aa4b2;
+    --text-muted: #707b8c;
+    --text-faint: #556070;
+
+    /* Restrained Accents */
+    --accent-indigo: #5b7cfa;
+    --accent-violet: #8b6ff5;
+    --accent-cyan: #22b8cf;
     --accent-emerald: #10b981;
     --accent-amber: #f59e0b;
-    --accent-rose: #f43f5e;
-    --grid-dot: rgba(148, 163, 184, 0.14);
-    --shadow-node: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border);
-    --shadow-selected: 0 16px 40px rgba(99, 102, 241, 0.25), 0 0 0 1.5px var(--accent-indigo);
-    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Inter", system-ui, sans-serif;
-    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --accent-rose: #f05d7a;
+    --accent-glow: rgba(91, 124, 250, 0.18);
+
+    /* Canvas Grid & Depth */
+    --grid-dot: rgba(255, 255, 255, 0.068);
+    --radius-node: 14px;
+    --radius-panel: 12px;
+    --radius-control: 8px;
+    --shadow-node: 0 2px 6px rgba(0, 0, 0, 0.34), 0 12px 30px rgba(0, 0, 0, 0.44);
+    --shadow-node-hover: 0 4px 10px rgba(0, 0, 0, 0.4), 0 16px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.14);
+    --shadow-selected: 0 0 0 1.5px var(--accent-indigo), 0 0 0 4px var(--accent-glow), 0 16px 40px rgba(0, 0, 0, 0.55);
+
+    /* Typography Design Tokens */
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --text-xs: 10.5px;
+    --text-sm: 11.5px;
+    --text-base: 12.5px;
+    --text-md: 13.5px;
+    --text-lg: 15px;
+    --lh-tight: 1.25;
+    --lh-normal: 1.45;
+    --lh-relaxed: 1.6;
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -794,4 +820,500 @@
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 999px;
   padding: 1px 7px;
+}
+
+/* =====================================================================
+ * Dark Canvas Visual Refresh (Design Layer Only)
+ * ===================================================================== */
+
+body {
+  font-size: var(--text-base);
+  line-height: var(--lh-normal);
+  background: var(--bg-base);
+  color: var(--text-primary);
+}
+
+/* Global accessible keyboard focus ring */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible,
+.node:focus-visible,
+.port:focus-visible {
+  outline: 2px solid var(--accent-indigo);
+  outline-offset: 2px;
+}
+
+/* Top Toolbar: clean dark bar with icon-first logical groups */
+.topbar {
+  height: 46px;
+  min-height: 46px;
+  background: rgba(18, 21, 27, 0.96);
+  border-bottom: 1px solid var(--border);
+  padding: 0 12px;
+  gap: 10px;
+  scrollbar-width: none;
+}
+.topbar::-webkit-scrollbar { display: none; }
+
+.brand {
+  gap: 7px;
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+.brand-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: #222938;
+  border: 1px solid rgba(91, 124, 250, 0.45);
+  color: #cdd8ff;
+  box-shadow: none;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.mode-pill {
+  font-size: var(--text-xs);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.1) !important;
+  border: 1px solid rgba(16, 185, 129, 0.28) !important;
+  color: #6ee7b7 !important;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.cost-pill {
+  font-size: var(--text-xs);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.save-pill {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+.tb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.btn {
+  height: 28px;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.topbar .btn {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+}
+.topbar .btn-icon {
+  width: 26px;
+  padding: 0;
+  justify-content: center;
+}
+.btn .tb-ico {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
+  opacity: 0.88;
+}
+.btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.btn:hover .tb-ico { opacity: 1; }
+.btn.active {
+  background: rgba(91, 124, 250, 0.16);
+  border-color: rgba(91, 124, 250, 0.42);
+  color: #dbe4ff;
+}
+.btn-primary {
+  background: var(--accent-indigo);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.btn-primary:hover {
+  background: #6c8bff;
+  border-color: rgba(255, 255, 255, 0.2);
+  filter: none;
+}
+
+/* Modal / panel buttons retain subtle filled surface */
+.modal .btn,
+.node-body .btn,
+.insp-body .btn,
+.tl-header .btn,
+.agent-console-head .btn,
+.empty-state .btn {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.modal .btn:hover,
+.node-body .btn:hover,
+.insp-body .btn:hover,
+.tl-header .btn:hover,
+.agent-console-head .btn:hover,
+.empty-state .btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.modal .btn-primary,
+.node-body .btn-primary,
+.insp-body .btn-primary,
+.tl-header .btn-primary,
+.agent-console-head .btn-primary,
+.empty-state .btn-primary {
+  background: var(--accent-indigo);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.modal .btn-primary:hover,
+.node-body .btn-primary:hover,
+.insp-body .btn-primary:hover,
+.tl-header .btn-primary:hover,
+.agent-console-head .btn-primary:hover,
+.empty-state .btn-primary:hover {
+  background: #6c8bff;
+}
+
+/* Left Palette */
+.palette {
+  width: 60px;
+  min-width: 60px;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  padding: 10px 6px;
+  gap: 4px;
+}
+.palette-btn {
+  width: 46px;
+  height: 44px;
+  border-radius: 9px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+}
+.palette-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+/* Canvas Viewport & Restrained Dot Grid */
+.canvas-viewport {
+  background-color: var(--bg-base);
+}
+.canvas-grid {
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Subdued Swimlane Headers & Bands */
+.swimlane-band {
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.012);
+  border: 1px solid rgba(255, 255, 255, 0.045);
+}
+.swimlane-header {
+  height: 36px;
+  padding: 0 12px;
+  gap: 7px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  background: transparent;
+  border-radius: 16px 16px 0 0;
+  color: rgba(238, 241, 246, 0.44);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+.swimlane-dot {
+  width: 6px;
+  height: 6px;
+  opacity: 0.65;
+}
+.swimlane-count {
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(238, 241, 246, 0.36);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 1px 6px;
+}
+
+/* Soft Cubic Bezier Edges */
+.edge-path {
+  fill: none;
+  stroke-width: 1.9;
+  stroke-opacity: 0.72;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke-width 0.16s ease, stroke-opacity 0.16s ease, filter 0.16s ease, stroke 0.16s ease;
+}
+.edge-path:hover {
+  stroke-width: 3;
+  stroke-opacity: 1;
+  stroke: var(--accent-rose) !important;
+  filter: drop-shadow(0 0 6px rgba(240, 93, 122, 0.45));
+}
+.edge-animated {
+  stroke-dasharray: none;
+  animation: none;
+}
+
+/* Node Cards: Unified Radius, 1px Border & Layered Soft Shadow */
+.node {
+  border-radius: var(--radius-node);
+  background: var(--bg-node);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-node);
+  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.node:hover:not(.selected) {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-node-hover);
+}
+.node.selected {
+  border-color: var(--accent-indigo);
+  box-shadow: var(--shadow-selected);
+  z-index: 20;
+}
+.node-header {
+  height: 38px;
+  padding: 0 12px;
+  background: rgba(255, 255, 255, 0.018);
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 13px 13px 0 0;
+  gap: 8px;
+}
+.node-type-bar {
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+}
+.node-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--text-primary);
+}
+.node-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+.node-body {
+  padding: 12px;
+  gap: 10px;
+}
+
+/* Ports */
+.port {
+  width: 12px;
+  height: 12px;
+  background: var(--bg-surface);
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+.port:hover,
+.port.connecting {
+  border-color: #eef1f6;
+  background: var(--accent-indigo);
+  box-shadow: 0 0 0 4px var(--accent-glow);
+}
+.port-in { left: -6px; }
+.port-out { right: -6px; }
+
+/* Inputs & Tables */
+.input, .textarea, .select {
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+.input:focus, .textarea:focus, .select:focus {
+  border-color: var(--accent-indigo);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+.shot-table th {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Right Inspector & HUD */
+.inspector {
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border);
+}
+.insp-tabs {
+  background: var(--bg-base);
+  border-bottom: 1px solid var(--border);
+}
+.insp-tab.active {
+  color: #eef1f6;
+  border-bottom-color: var(--accent-indigo);
+  background: rgba(91, 124, 250, 0.08);
+}
+.insp-card {
+  background: var(--bg-node);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.hud-pill {
+  background: rgba(18, 21, 27, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.minimap {
+  background: rgba(18, 21, 27, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+
+/* Timeline & Agent Console */
+.timeline-drawer {
+  background: var(--bg-base);
+  border-top: 1px solid var(--border);
+}
+.tl-header {
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+.agent-console-bar {
+  background: rgba(18, 21, 27, 0.96);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
+}
+.agent-console-head {
+  background: rgba(23, 27, 34, 0.96);
+}
+.modal {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+}
+
+/* Mobile Single-Layer Bottom Bar (<= 768px) */
+@media (max-width: 768px) {
+  .mobile-bottom-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc(56px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+    background: rgba(18, 21, 27, 0.98);
+    border-top: 1px solid var(--border);
+    z-index: 160;
+    backdrop-filter: blur(12px);
+  }
+  .mob-btn {
+    flex: 1;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 4px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .mob-btn.mob-btn-primary {
+    background: var(--accent-indigo);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    font-weight: 600;
+  }
+  /* Strictly single-layer bottom on mobile: move HUD pill to top-left & hide stacked agent console bar */
+  .canvas-hud-bottom {
+    top: 56px !important;
+    bottom: auto !important;
+    left: 10px !important;
+    right: auto !important;
+    gap: 6px;
+  }
+  #statsLabel {
+    display: none;
+  }
+  .agent-console-bar {
+    display: none !important;
+  }
+}
+
+/* Tabular numbers utility across UI counters */
+#zoomLabel,
+#statsLabel,
+#tlTimecode,
+#queueBadge,
+#agentLogCount,
+.swimlane-count,
+.cost-pill {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Polish: prevent wrapping inside compact desktop agent console bar */
+.agent-console-bar {
+  width: min(760px, calc(100vw - 320px));
+}
+.agent-console-head > span,
+#sseStatusPill {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
