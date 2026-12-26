@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="./mvp-yingce-parity.css" />
   <link rel="stylesheet" href="./mvp-huobao-prompt.css" />
   <link rel="stylesheet" href="./mvp-voice-pipeline.css" />
+  <link rel="stylesheet" href="./mvp-turnaround-backfill.css" />
 </head>
 <body>
 <div id="app">
@@ -42,6 +43,7 @@
       <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列">队列<span id="queueBadge" class="yp-badge">0</span></button>
       <button class="btn" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验">分段提示词</button>
       <button class="btn" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）">声音链路</button>
+      <button class="btn" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）">四视图回填</button>
       <div class="divider"></div>
       <button class="btn" id="btnBatchRun" title="按 Kahn 拓扑排序并发执行批量生成">▶ 批量</button>
       <button class="btn" id="btnContactSheet" title="导出 4K 联系表 PNG">联系表</button>
@@ -425,6 +427,17 @@
   </div>
 </div>
 
+<!-- P3: Four-View Turnaround Image Generation & Backfill Modal -->
+<div class="modal-backdrop" id="turnaroundBackfillModal">
+  <div class="modal tb-modal">
+    <div class="modal-header">
+      <span style="font-weight:700;font-size:14px;">四视图真图生成回填协议（Gemini 固定生图 / 校验 / 版本历史 / STALE）</span>
+      <button class="node-icon-btn" id="btnCloseTurnaroundBackfill" type="button">✕</button>
+    </div>
+    <div class="modal-body tb-modal-body" id="turnaroundBackfillBody"></div>
+  </div>
+</div>
+
 <!-- Toast container -->
 <div class="toast-wrap" id="toastWrap"></div>
 
@@ -440,5 +453,6 @@
   <script src="./mvp-yingce-parity.js"></script>
   <script src="./mvp-huobao-prompt.js"></script>
   <script src="./mvp-voice-pipeline.js"></script>
+  <script src="./mvp-turnaround-backfill.js"></script>
 </body>
 </html>
