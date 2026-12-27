@@ -15,6 +15,8 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  BGM_PRESETS,
+  getBgmPresetById,
   normalizeRoughCutParams,
   parseFfmpegSilenceDetect,
   computeRoughCutRanges,
@@ -234,6 +236,7 @@ export function planRoughCutForProject(dataDir, projectId = 'default', body = {}
     shots,
     params: body.params || body,
     bgmPath: body.bgmPath ?? spec?.bgmPath,
+    bgmPreset: body.bgmPreset ?? body.params?.bgmPreset ?? spec?.bgmPreset,
     bgmLabel: body.bgmLabel ?? spec?.bgmLabel,
     bgmDurationSec: body.bgmDurationSec ?? spec?.bgmDurationSec,
     includeBgm: body.includeBgm,
@@ -325,5 +328,75 @@ export function applyRoughCutForProject(dataDir, projectId = 'default', body = {
     planSummary: plan.afterSummary,
     srtContent: applied.srtContent,
     hasUndoSnapshot: Boolean(applied.undoSnapshot),
+  };
+}
+
+export function listBgmPresets() {
+  return BGM_PRESETS.map((pr) => ({ ...pr }));
+}
+
+/**
+ * Synthesize a real lightweight stereo .wav BGM preset using FFmpeg lavfi.
+ */
+export async function synthesizeBgmPresetWav({
+  presetId = 'light_suspense',
+  durationSec = 12,
+  outputPath,
+  ffmpegBin = process.env.FFMPEG_PATH || 'ffmpeg',
+  sampleRate = 44100,
+} = {}) {
+  const preset = getBgmPresetById(presetId);
+  if (!preset) {
+    return {
+      ok: false,
+      status: 400,
+      error: `UNKNOWN_BGM_PRESET: ${presetId}`,
+      retryHint: `可选预设: ${BGM_PRESETS.map((b) => b.id).join(', ')}`,
+    };
+  }
+  const dur = Math.max(0.5, Math.min(180, Number(durationSec) || preset.durationSec || 12));
+  if (!outputPath) {
+    return { ok: false, status: 400, error: 'MISSING_BGM_OUTPUT_PATH' };
+  }
+  const absOut = path.resolve(outputPath);
+  fs.mkdirSync(path.dirname(absOut), { recursive: true });
+
+  const f1 = preset.freqBase.toFixed(2);
+  const f2 = preset.freqHarmonic.toFixed(2);
+  const f3 = preset.freqPulse.toFixed(2);
+  const pHz = preset.pulseHz.toFixed(2);
+  const expr = `0.34*sin(2*PI*${f1}*t)*(0.65+0.35*sin(2*PI*${pHz}*t))+0.24*sin(2*PI*${f2}*t)+0.16*sin(2*PI*${f3}*t)*(0.5+0.5*sin(2*PI*${pHz}*0.5*t))`;
+  const lavfi = `aevalsrc=${expr}:s=${sampleRate}:d=${dur.toFixed(3)}`;
+  const args = [
+    '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', lavfi,
+    '-af', `lowpass=f=${preset.lowpassHz},aformat=sample_fmts=s16:sample_rates=${sampleRate}:channel_layouts=stereo`,
+    '-y', absOut,
+  ];
+  try {
+    await execFileAsync(String(ffmpegBin), args, {
+      timeout: 30000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: `BGM_SYNTH_FAILED: ${String(err?.stderr || err?.message || '').trim().slice(-300)}`,
+      retryHint: '请确认本机 FFmpeg 可用并支持 lavfi aevalsrc。',
+    };
+  }
+  if (!fs.existsSync(absOut) || fs.statSync(absOut).size === 0) {
+    return { ok: false, status: 500, error: `BGM_SYNTH_EMPTY_OUTPUT: ${absOut}` };
+  }
+  return {
+    ok: true,
+    status: 200,
+    presetId: preset.id,
+    label: preset.label,
+    path: absOut,
+    durationSec: dur,
+    sizeBytes: fs.statSync(absOut).size,
   };
 }

@@ -31,7 +31,13 @@ import {
   clamp,
   round3,
 } from '../src/core/timelineEditor.js';
-import { dbToLinear, mergeIntervals } from '../src/core/smartRoughCut.js';
+import {
+  dbToLinear,
+  getBgmPresetById,
+  mergeIntervals,
+  resolveBgmPresetFromRef,
+} from '../src/core/smartRoughCut.js';
+import { synthesizeBgmPresetWav } from './smartRoughCutService.mjs';
 import { FLOW_CLIP_SEC } from '../src/core/huobaoRules.js';
 
 export { FLOW_CLIP_SEC };
@@ -445,11 +451,14 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
   const srtPath = opts.srtPath || path.join(projectDir, `${sanitizeId(plan.projectId)}_timeline.srt`);
 
   const firstBgm = plan.bgmClips[0];
+  const resolvedPreset = opts.bgmPreset
+    ? getBgmPresetById(opts.bgmPreset)
+    : (firstBgm ? (getBgmPresetById(firstBgm.roughCutBgm?.bgmPreset) || resolveBgmPresetFromRef(firstBgm.sourceRef)) : null);
   const bgmPath = opts.bgmPath
     ? String(opts.bgmPath).trim()
     : (firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:')
         ? firstBgm.sourceRef
-        : undefined);
+        : (resolvedPreset ? path.join(projectDir, `bgm_preset_${resolvedPreset.id}.wav`) : undefined));
 
   const rc = resolveRoughCutExportConfig(timelineInput, plan, opts);
   if (rc.ok === false) return rc;
@@ -582,15 +591,43 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
       return { ok: true, status: 202, job };
     }
 
-    // Strict check for missing explicit BGM file
+    // Strict check for missing explicit BGM file OR synthesize built-in preset WAV via FFmpeg lavfi
     const firstBgm = built.plan.bgmClips[0];
-    const bgmRef = opts.bgmPath
-      ? String(opts.bgmPath).trim()
-      : (firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:') ? firstBgm.sourceRef : '');
-    if (bgmRef && !fs.existsSync(bgmRef)) {
+    const ffmpegBin = String(opts.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+    const explicitBgmPath = opts.bgmPath ? String(opts.bgmPath).trim() : '';
+    const bgmSourceRef = firstBgm ? String(firstBgm.sourceRef || '').trim() : '';
+    const presetObj = opts.bgmPreset
+      ? getBgmPresetById(opts.bgmPreset)
+      : (firstBgm ? (getBgmPresetById(firstBgm.roughCutBgm?.bgmPreset) || resolveBgmPresetFromRef(bgmSourceRef)) : null);
+
+    let bgmCheckPath = explicitBgmPath || (!bgmSourceRef.startsWith('bgm:') ? bgmSourceRef : '');
+    let needSynthPreset = false;
+
+    if (explicitBgmPath) {
+      if (!fs.existsSync(explicitBgmPath)) {
+        job.status = 'failed';
+        job.progress = 0;
+        job.error = `MISSING_BGM_INPUT: ${explicitBgmPath}`;
+        job.retryHint = 'BGM 文件不存在或路径无效，请修复后重试导出（禁止静默忽略错误）。';
+        exportJobs.set(jobId, job);
+        return { ok: true, status: 202, job };
+      }
+    } else if (bgmSourceRef && bgmSourceRef.startsWith('bgm:')) {
+      if (presetObj) {
+        bgmCheckPath = path.join(path.dirname(built.outputPath), `bgm_preset_${presetObj.id}.wav`);
+        needSynthPreset = !fs.existsSync(bgmCheckPath);
+      } else {
+        job.status = 'failed';
+        job.progress = 0;
+        job.error = `MISSING_BGM_INPUT: ${bgmSourceRef}`;
+        job.retryHint = '检测到未绑定有效文件或未知预设的 BGM 轨，请改选内置 BGM 预设或提供有效音频文件路径（禁止静默丢弃 BGM）。';
+        exportJobs.set(jobId, job);
+        return { ok: true, status: 202, job };
+      }
+    } else if (bgmCheckPath && !fs.existsSync(bgmCheckPath)) {
       job.status = 'failed';
       job.progress = 0;
-      job.error = `MISSING_BGM_INPUT: ${bgmRef}`;
+      job.error = `MISSING_BGM_INPUT: ${bgmCheckPath}`;
       job.retryHint = 'BGM 文件不存在或路径无效，请修复后重试导出（禁止静默忽略错误）。';
       exportJobs.set(jobId, job);
       return { ok: true, status: 202, job };
@@ -600,31 +637,54 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
     job.progress = 15;
     exportJobs.set(jobId, job);
 
-    const ffmpegBin = String(opts.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
-    const proc = spawn(ffmpegBin, built.args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderrBuf = '';
-    proc.stderr.on('data', (chunk) => {
-      stderrBuf += String(chunk);
-      job.progress = Math.min(90, job.progress + 10);
-      job.updatedAt = new Date().toISOString();
-    });
-    proc.on('error', (err) => {
-      job.status = 'failed';
-      job.error = `FFMPEG_SPAWN_ERROR: ${err.message}`;
-      job.retryHint = '请确认本机已安装 ffmpeg 并位于 PATH 中，或运行 node server/doctor.mjs 检查环境。';
-      job.updatedAt = new Date().toISOString();
-    });
-    proc.on('close', (code) => {
-      if (code === 0) {
-        job.status = 'completed';
-        job.progress = 100;
-      } else {
+    const launchMux = () => {
+      fs.mkdirSync(path.dirname(built.outputPath), { recursive: true });
+      const proc = spawn(ffmpegBin, built.args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderrBuf = '';
+      proc.stderr.on('data', (chunk) => {
+        stderrBuf += String(chunk);
+        job.progress = Math.min(90, job.progress + 10);
+        job.updatedAt = new Date().toISOString();
+      });
+      proc.on('error', (err) => {
         job.status = 'failed';
-        job.error = `FFMPEG_EXIT_${code}: ${stderrBuf.trim().slice(-400) || '导出失败'}`;
-        job.retryHint = '请检查输入片段编码与时长是否一致，修复后可重新点击导出。';
-      }
-      job.updatedAt = new Date().toISOString();
-    });
+        job.error = `FFMPEG_SPAWN_ERROR: ${err.message}`;
+        job.retryHint = '请确认本机已安装 ffmpeg 并位于 PATH 中，或运行 node server/doctor.mjs 检查环境。';
+        job.updatedAt = new Date().toISOString();
+      });
+      proc.on('close', (code) => {
+        if (code === 0) {
+          job.status = 'completed';
+          job.progress = 100;
+        } else {
+          job.status = 'failed';
+          job.error = `FFMPEG_EXIT_${code}: ${stderrBuf.trim().slice(-400) || '导出失败'}`;
+          job.retryHint = '请检查输入片段编码与时长是否一致，修复后可重新点击导出。';
+        }
+        job.updatedAt = new Date().toISOString();
+      });
+    };
+
+    if (needSynthPreset && presetObj) {
+      synthesizeBgmPresetWav({
+        presetId: presetObj.id,
+        durationSec: Math.max(4, Number(built.plan.totalDurationSec) || presetObj.durationSec || 12),
+        outputPath: bgmCheckPath,
+        ffmpegBin,
+      }).then((syn) => {
+        if (!syn.ok) {
+          job.status = 'failed';
+          job.progress = 0;
+          job.error = syn.error;
+          job.retryHint = syn.retryHint || '内置 BGM 预设合成失败。';
+          job.updatedAt = new Date().toISOString();
+          return;
+        }
+        launchMux();
+      });
+    } else {
+      launchMux();
+    }
     return { ok: true, status: 202, job };
   }
 

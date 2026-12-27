@@ -173,7 +173,10 @@
     if (rc) {
       const totalDur = Math.max(0.1, round3(vList.reduce((acc, c) => acc + (Number(c.durationSec) || 0), 0)));
       const bgmLoop = rc.fitAction === 'loop' ? '-stream_loop -1 ' : '';
-      const bgmRef = bgmClip.sourceRef && !bgmClip.sourceRef.startsWith('bgm:') ? bgmClip.sourceRef : 'bgm_main.mp3';
+      const bgmPresetName = rc.bgmPreset || (bgmClip.sourceRef && bgmClip.sourceRef.startsWith('bgm:preset:') ? bgmClip.sourceRef.slice('bgm:preset:'.length) : '');
+      const bgmRef = bgmClip.sourceRef && !bgmClip.sourceRef.startsWith('bgm:')
+        ? bgmClip.sourceRef
+        : (bgmPresetName ? `bgm_preset_${bgmPresetName}.wav` : 'bgm_main.wav');
       const vFilters = vList.map((c, i) => {
         const si = round3(Math.max(0, Number(c.sourceInSec) || 0));
         const so = round3(Math.max(si + 0.1, Number(c.sourceOutSec) || si + (Number(c.durationSec) || 1)));
@@ -312,6 +315,13 @@
         </div>
 
         <div class="rn-tl-workspace">
+          <div class="rn-tl-sub-preview-bar" id="tlSubtitlePreviewBar" aria-live="polite">
+            <div class="rn-tl-sub-preview-left">
+              <span class="rn-tl-sub-tag" id="tlSubtitlePreviewTag">S1 字幕预览</span>
+              <span class="rn-tl-sub-preview-text empty" id="tlSubtitlePreviewText">（当前时刻无字幕）</span>
+            </div>
+            <span class="rn-tl-audio-status" id="tlAudioStatusBadge">对白 静音 | BGM 待命</span>
+          </div>
           <div class="rn-tl-grid">
             <div class="rn-tl-track-headers" id="tlTrackHeaders"></div>
             <div class="rn-tl-scroll" id="tlScroll">
@@ -453,7 +463,62 @@
       playhead.style.left = `${Math.round(state.playheadSec * zoom)}px`;
     }
 
+    const subBarText = document.getElementById('tlSubtitlePreviewText');
+    const subBarTag = document.getElementById('tlSubtitlePreviewTag');
+    if (subBarText) {
+      const tracksMap = new Map(state.tracks.map((tr) => [tr.id, tr]));
+      const tNow = Math.max(0, Number(state.playheadSec) || 0);
+      const activeSub = state.clips
+        .filter((c) => {
+          const tr = tracksMap.get(c.trackId);
+          if (!tr || tr.type !== 'subtitle' || tr.muted || c.muted) return false;
+          const s = Number(c.startSec) || 0;
+          const d = Math.max(0, Number(c.durationSec) || 0);
+          return String(c.text !== undefined ? c.text : (c.label || '')).trim() && tNow >= s - 1e-6 && tNow < s + d + 1e-6;
+        })
+        .sort((a, b) => (Number(a.startSec) || 0) - (Number(b.startSec) || 0))[0] || null;
+      if (activeSub) {
+        const txt = String(activeSub.text !== undefined ? activeSub.text : activeSub.label).trim();
+        subBarText.textContent = activeSub.speaker ? `${activeSub.speaker}：${txt}` : txt;
+        subBarText.className = 'rn-tl-sub-preview-text';
+        if (subBarTag) subBarTag.textContent = `S1 字幕 · ${formatTimecode(activeSub.startSec)}`;
+      } else {
+        subBarText.textContent = '（当前时刻无字幕）';
+        subBarText.className = 'rn-tl-sub-preview-text empty';
+        if (subBarTag) subBarTag.textContent = 'S1 字幕预览';
+      }
+    }
+
+    const audioBadge = document.getElementById('tlAudioStatusBadge');
+    if (audioBadge) {
+      const bgmTrack = state.tracks.find((tr) => tr.type === 'bgm');
+      const bgmClip = state.clips.find((c) => c.trackId === (bgmTrack ? bgmTrack.id : 'track_bgm_1') && !c.muted);
+      const rcBgm = bgmClip && bgmClip.roughCutBgm;
+      if (!bgmClip || (bgmTrack && bgmTrack.muted)) {
+        audioBadge.textContent = 'BGM 已静音/无';
+        audioBadge.className = 'rn-tl-audio-status';
+      } else {
+        const tNow = Math.max(0, Number(state.playheadSec) || 0);
+        const baseVol = Number(rcBgm && rcBgm.volume !== undefined ? rcBgm.volume : 0.22);
+        const duckWin = (rcBgm && rcBgm.duckingEnabled !== false && Array.isArray(rcBgm.duckingWindows)) ? rcBgm.duckingWindows : [];
+        const isDucked = duckWin.some((w) => tNow >= Number(w.startSec) - 1e-6 && tNow <= Number(w.endSec) + 1e-6);
+        const effPct = Math.round(baseVol * (isDucked ? Number(rcBgm.duckingLinear || 0.316) : 1) * 100);
+        const basePct = Math.round(baseVol * 100);
+        audioBadge.textContent = isDucked
+          ? `对白 100% | BGM ${effPct}% (闪避自 ${basePct}%)`
+          : `对白 待机 | BGM ${basePct}%`;
+        audioBadge.className = isDucked ? 'rn-tl-audio-status ducking' : 'rn-tl-audio-status';
+      }
+    }
+
     syncEditorPanel();
+    try {
+      window.dispatchEvent(new CustomEvent('rn:timeline-render', {
+        detail: { state, isPlaying: Boolean(playTimer) },
+      }));
+    } catch {
+      // ignore CustomEvent errors
+    }
   }
 
   function syncEditorPanel() {
@@ -510,9 +575,11 @@
         clearInterval(playTimer);
         playTimer = null;
         btn.textContent = '▶ 播放';
+        render();
         return;
       }
       btn.textContent = '⏸ 暂停';
+      render();
       playTimer = setInterval(() => {
         const endSec = Math.max(4, ...state.clips.map((c) => c.startSec + c.durationSec));
         state.playheadSec = round3(state.playheadSec + 0.1);
@@ -690,11 +757,26 @@
     });
 
     const ruler = modal.querySelector('#tlRuler');
-    ruler.addEventListener('mousedown', (e) => {
+    let scrubbingRuler = false;
+    const scrubToClientX = (clientX) => {
       const rect = ruler.getBoundingClientRect();
-      const x = Math.max(0, e.clientX - rect.left);
+      const x = Math.max(0, clientX - rect.left);
       state.playheadSec = round3(x / state.zoomPxPerSec);
       render();
+    };
+    ruler.addEventListener('mousedown', (e) => {
+      scrubbingRuler = true;
+      scrubToClientX(e.clientX);
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!scrubbingRuler) return;
+      scrubToClientX(e.clientX);
+    });
+    window.addEventListener('mouseup', () => {
+      if (!scrubbingRuler) return;
+      scrubbingRuler = false;
+      persistState();
     });
 
     const lanes = modal.querySelector('#tlLanes');
@@ -821,6 +903,13 @@
       clearInterval(playTimer);
       playTimer = null;
     }
+    try {
+      window.dispatchEvent(new CustomEvent('rn:timeline-render', {
+        detail: { state, isPlaying: false },
+      }));
+    } catch {
+      // ignore
+    }
   }
 
   function boot() {
@@ -848,6 +937,12 @@
       return true;
     },
     getShots: () => getShotsFromCanvasOrDemo(),
+    isPlaying: () => Boolean(playTimer),
+    setPlayhead: (sec) => {
+      state.playheadSec = round3(Math.max(0, Number(sec) || 0));
+      render();
+      return state.playheadSec;
+    },
     setStatus,
     generateSrt: () => generateSrt(state),
   };
