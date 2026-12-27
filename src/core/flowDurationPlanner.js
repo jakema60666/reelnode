@@ -214,6 +214,9 @@ export function splitOverlongShot(shot, opts = {}) {
       engineId: 'flow-veo-web',
       planAction: partTotal > 1 ? 'split' : 'keep',
       mergeReason: '',
+      splitGroupId: shot.splitGroupId || null,
+      continuation: Boolean(shot.continuation),
+      endsWithContinuation: idx === partTotal - 1 && Boolean(shot.continuation),
     };
   });
 }
@@ -249,6 +252,8 @@ function normalizeInputShot(raw, idx, opts = {}) {
     specifiedDurationSec: specifiedSec,
     estimatedDialogueSec: estDialogueSec,
     effectiveSec,
+    splitGroupId: cleanStr(raw?.splitGroupId) || null,
+    continuation: raw?.continuation === true,
   };
 }
 
@@ -281,6 +286,9 @@ function mergeTwoSegments(a, b, opts = {}) {
     engineId: 'flow-veo-web',
     planAction: 'merge',
     mergeReason: reason,
+    splitGroupId: a.splitGroupId && a.splitGroupId === b.splitGroupId ? a.splitGroupId : null,
+    continuation: Boolean(b.continuation),
+    endsWithContinuation: Boolean(b.endsWithContinuation),
   };
 }
 
@@ -343,6 +351,10 @@ export function planFlowDurations(shots = [], opts = {}) {
     const sameScene = prev.sceneId === curr.sceneId;
     const fitsInClip = prev.durationSec + curr.durationSec <= maxClipSec + EPS;
     const neitherSplitPart = prev.planAction !== 'split' && curr.planAction !== 'split';
+    // Never merge across a dangling split-dialogue boundary: a segment must
+    // not end on a continuation clause (从今日起，) nor swallow one mid-group.
+    const danglingBoundary = (prev.endsWithContinuation && curr.splitGroupId !== prev.splitGroupId)
+      || (curr.continuation && curr.splitGroupId && prev.splitGroupId !== curr.splitGroupId);
 
     if (eitherShort && !sameScene && neitherSplitPart) {
       crossSceneBlockedCount += 1;
@@ -355,7 +367,7 @@ export function planFlowDurations(shots = [], opts = {}) {
         message: `禁止跨场景合并：${prev.segmentId}（${prev.sceneId}, ${prev.durationSec}s）与 ${curr.segmentId}（${curr.sceneId}, ${curr.durationSec}s）`,
       });
       merged.push(curr);
-    } else if (eitherShort && sameScene && fitsInClip && neitherSplitPart) {
+    } else if (eitherShort && sameScene && fitsInClip && neitherSplitPart && !danglingBoundary) {
       const combined = mergeTwoSegments(prev, curr, { maxClipSec, speechMode });
       merged[merged.length - 1] = combined;
       mergeCount += 1;
