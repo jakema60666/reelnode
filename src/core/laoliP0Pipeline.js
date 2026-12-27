@@ -2247,6 +2247,7 @@ export function rhythmClock(totalSec, options = {}) {
   const sec = finiteNum(totalSec);
   if (sec === null || sec <= 0) {
     return Object.freeze({
+      ok: false,
       totalSec: sec ?? 0,
       minShots: 0,
       maxShots: 0,
