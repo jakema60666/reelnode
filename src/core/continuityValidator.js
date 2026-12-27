@@ -81,6 +81,7 @@ function extractCharacterStates(shot) {
         emotion: cleanStr(st.emotion || st.mood),
         holding: toArray(st.holding || st.props || st.inventory),
         explained: st.explained === true || Boolean(cleanStr(st.changeReason || st.reason)),
+        positionZone: cleanStr(st.positionZone || st.zone), screenSide: cleanStr(st.screenSide || st.side), facing: cleanStr(st.facing),
       });
     }
   } else if (Array.isArray(states)) {
@@ -98,6 +99,7 @@ function extractCharacterStates(shot) {
         emotion: cleanStr(st.emotion || st.mood),
         holding: toArray(st.holding || st.props || st.inventory),
         explained: st.explained === true || Boolean(cleanStr(st.changeReason || st.reason)),
+        positionZone: cleanStr(st.positionZone || st.zone), screenSide: cleanStr(st.screenSide || st.side), facing: cleanStr(st.facing),
       });
     }
   }
@@ -334,6 +336,19 @@ export function validateSegmentContinuity(segments = [], opts = {}) {
       }
     }
 
+    // blocking: position zone jump / screen-side flip without movement cue
+    for (const [charName, pSt] of prevChars.entries()) {
+      const cSt = currChars.get(charName); if (!cSt) continue;
+      const moved = /(走|跑|移动|来到|退到|站到|转身)/.test(combinedText(curr)) || cSt.explained || transitioned;
+      if (pSt.positionZone && cSt.positionZone && pSt.positionZone !== cSt.positionZone && !moved)
+        pushIssue({fromShotId,toShotId,segmentIndex,category:'blocking',severity:'warning',
+          message:`角色「${charName}」位置从「${pSt.positionZone}」跳到「${cSt.positionZone}」无位移交代`,
+          evidence:{character:charName,from:pSt.positionZone,to:cSt.positionZone},suggestion:'补位移动作或保持站位。'});
+      if (pSt.screenSide && cSt.screenSide && pSt.screenSide !== cSt.screenSide && pSt.screenSide!=='center' && cSt.screenSide!=='center' && !moved)
+        pushIssue({fromShotId,toShotId,segmentIndex,category:'blocking',severity:'warning',
+          message:`角色「${charName}」画面左右翻转（${pSt.screenSide}→${cSt.screenSide}）疑似越轴`,
+          evidence:{character:charName,from:pSt.screenSide,to:cSt.screenSide},suggestion:'保持轴线同侧或补越轴交代。'});
+    }
     // ------------------------------------------------------------------
     // 3. causality
     // ------------------------------------------------------------------

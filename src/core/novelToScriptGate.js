@@ -284,7 +284,70 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
       hookFound = true;
       if (idx === lastIdx) hookAtEnding = true;
     }
+    // Deep-reference checks: unambiguous violations always error;
+    // missing new fields only error in strict mode (opts.deepGates / scriptData.deepGates).
+    const strict = Boolean(opts.deepGates || scriptData?.deepGates);
+    const dialogues = Array.isArray(sc.dialogues) ? sc.dialogues : [];
+    const flow = Array.isArray(sc.flow) ? sc.flow : [];
+    const actions = [
+      ...(Array.isArray(sc.actions) ? sc.actions : []),
+      ...flow.filter((f)=>f && (f.type==='action' || f.action)).map((f)=>f.action||f.text||''),
+      ...(cleanStr(sc.action) ? [sc.action] : []),
+    ].map(cleanStr).filter(Boolean);
+    for (const a of actions) {
+      if (/[「」『』“”]/.test(a)) pushIssue({sceneId,sceneNumber,field:'action',category:'action_prose',severity:'error',
+        message:`第 ${sceneNumber||idx+1} 场动作描述混入引号台词`,suggestion:'台词移入 dialogues/flow 台词节拍，动作只写画面。'});
+    }
+    if (strict && dialogues.length>0 && actions.length===0) pushIssue({sceneId,sceneNumber,field:'actions',category:'has_action',severity:'error',
+      message:`第 ${sceneNumber||idx+1} 场有对白但无动作节拍（广播剧风险）`,suggestion:'每场至少 1 个动作节拍。'});
+    let consec=0;
+    const lineEntries = dialogues.length?dialogues:flow.filter(f=>f&&(f.line||f.text&&f.speaker));
+    for (const d of lineEntries) {
+      const text=cleanStr(typeof d==='string'?d:(d.text||d.dialogue||d.line));
+      const speaker=cleanStr(typeof d==='object'?d.speaker:'');
+      const len=[...text.replace(/\s/g,'')].length;
+      if (len>50) pushIssue({sceneId,sceneNumber,field:'dialogue',category:'line_length',severity:'error',
+        message:`单句台词 ${len} 字超过 50 字硬上限`,suggestion:'拆成 ≤35 字短句。'});
+      else if (len>35) pushIssue({sceneId,sceneNumber,field:'dialogue',category:'line_length',severity:'warning',
+        message:`单句台词 ${len} 字超过 35 字建议上限`,suggestion:'一口气说不完，拆句。'});
+      if (speaker && chars.length && !chars.includes(speaker) && !['VO','OS','旁白','画外音'].includes(speaker))
+        pushIssue({sceneId,sceneNumber,field:'speaker',category:'speaker',severity:'error',
+          message:`说话人「${speaker}」不在本场 characters 内且非 VO/OS/旁白`,suggestion:'登记出场或标注 VO。'});
+      consec+=1;
+      if (consec>4 && actions.length===0 && strict) { /* covered by has_action */ }
+    }
+    if (/^(白天| daytime)$/i.test(timeOfDay)) pushIssue({sceneId,sceneNumber,field:'timeOfDay',category:'scene_structure',severity:'warning',
+      message:'时间标识过于笼统（白天）',suggestion:'写清晨/上午/黄昏/深夜等具体时段。'});
   });
+  // hookBeat / cliff / duration budget (episode level)
+  {
+    const strict = Boolean(opts.deepGates || scriptData?.deepGates);
+    const hookBeat = scriptData?.hookBeat ?? scenes[0]?.hookBeat;
+    const beatPos = Array.isArray(hookBeat) ? Number(hookBeat[1] ?? hookBeat[0]) : Number(hookBeat);
+    if (hookBeat !== undefined && Number.isFinite(beatPos) && beatPos > 3)
+      pushIssue({field:'hookBeat',category:'hook',severity:'error',
+        message:`冷开场钩子落在第 ${beatPos} 拍，超过前 3 拍窗口`,suggestion:'hookBeat 必须在全集前 3 拍内具象兑现。'});
+    else if (strict && hookBeat === undefined)
+      pushIssue({field:'hookBeat',category:'hook',severity:'error',message:'缺少 hookBeat 冷开场钩子位置',suggestion:'标注 hookBeat:[场,拍] 且拍≤3。'});
+    const cliff = scriptData?.cliff ?? scenes[scenes.length-1]?.cliff;
+    if (strict && !cleanStr(typeof cliff==='string'?cliff:cliff?.text))
+      pushIssue({field:'cliff',category:'hook',severity:'error',message:'缺少集尾 cliff 悬念字段',suggestion:'hook 与 cliff 双字段分离填写。'});
+    const targetSeconds = Number(opts.targetSeconds ?? scriptData?.targetSeconds);
+    if (Number.isFinite(targetSeconds) && targetSeconds>0) {
+      let est=0;
+      for (const sc of scenes) {
+        const ds=Array.isArray(sc?.dialogues)?sc.dialogues:[];
+        for (const d of ds) est += [...cleanStr(typeof d==='string'?d:(d.text||d.dialogue||d.line)).replace(/\s/g,'')].length/4.5;
+        const acts=(Array.isArray(sc?.actions)?sc.actions.length:0)+(Array.isArray(sc?.flow)?sc.flow.filter(f=>f&&(f.type==='action'||f.action)).length:0);
+        est += acts*2.5;
+      }
+      const dev=Math.abs(est-targetSeconds)/targetSeconds;
+      if (dev>0.25) pushIssue({field:'targetSeconds',category:'duration_budget',severity:'error',
+        message:`剧本估算时长 ${est.toFixed(1)}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}% >25%`,suggestion:'增删节拍对齐预算。'});
+      else if (dev>0.15) pushIssue({field:'targetSeconds',category:'duration_budget',severity:'warning',
+        message:`剧本估算时长 ${est.toFixed(1)}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}%`,suggestion:'建议对齐 ±15%。'});
+    }
+  }
 
   // 3. Episode / segment-level hook check (must exist AND be at ending scene)
   const topHook = scriptData?.hook;
