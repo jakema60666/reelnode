@@ -172,6 +172,11 @@ export function createDefaultGateContext() {
     voiceQcBlocking: 0,
     blockingQcIssues: 0,
     selfReviewBlocked: false,
+    continuityErrors: 0,
+    continuityWarnings: 0,
+    dialogueDensityBlocked: false,
+    novelToScriptBlocked: false,
+    scriptToStoryboardBlocked: false,
     author: 'director-agent',
     reviewer: 'qc-reviewer',
     exportReady: true,
@@ -199,6 +204,16 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
 
   if (targetStage === 'assets_ready') {
     pushCheck('script_loaded', '剧本已载入', ctx.scriptLoaded !== false, '剧本尚未就绪，无法进入资产准备阶段', 'script');
+    const n2sBlocked = Boolean(ctx.novelToScriptReport?.blocked || ctx.novelToScriptBlocked === true);
+    if (ctx.novelToScriptReport || ctx.novelToScriptBlocked !== undefined) {
+      pushCheck(
+        'novel_to_script_gate',
+        '小说转剧本门禁通过（对白/冲突/钩子/场次结构）',
+        !n2sBlocked,
+        ctx.novelToScriptReport?.summary || '小说转剧本门禁未通过',
+        'novel-to-script'
+      );
+    }
   }
 
   if (targetStage === 'storyboard_ready') {
@@ -222,6 +237,41 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
           : 'P3 四视图校验未通过',
       'P3'
     );
+
+    const sbContErrs = Number(
+      ctx.continuityReport?.errorCount ?? ctx.continuity?.errorCount ?? ctx.continuityErrors ?? 0
+    );
+    const sbContBlocked = Boolean(ctx.continuityReport?.blocked || ctx.continuity?.blocked || sbContErrs > 0);
+    if (ctx.continuityReport || ctx.continuity || ctx.continuityErrors !== undefined) {
+      pushCheck(
+        'continuity_check',
+        '段间剧情连贯校验无严重断裂',
+        !sbContBlocked,
+        `检测到 ${sbContErrs || 1} 项严重剧情连贯断裂（error），已拦截进入分镜就绪`,
+        'continuity'
+      );
+    }
+    const sbDensityBlocked = Boolean(ctx.dialogueDensity?.blocked || ctx.dialogueDensityBlocked === true);
+    if (ctx.dialogueDensity || ctx.dialogueDensityBlocked !== undefined) {
+      pushCheck(
+        'dialogue_density_gate',
+        '原对白密度保留率门禁通过',
+        !sbDensityBlocked,
+        ctx.dialogueDensity?.issues?.[0]?.message || '对白密度保留率低于阻断阈值且未显式确认删改',
+        'dialogue-density'
+      );
+    }
+
+    const s2sbBlocked = Boolean(ctx.scriptToStoryboardReport?.blocked || ctx.scriptToStoryboardBlocked === true);
+    if (ctx.scriptToStoryboardReport || ctx.scriptToStoryboardBlocked !== undefined) {
+      pushCheck(
+        'script_to_storyboard_gate',
+        '剧本转分镜门禁通过（覆盖率/五字段/顺序/Flow ≤8s）',
+        !s2sbBlocked,
+        ctx.scriptToStoryboardReport?.summary || '剧本转分镜门禁未通过',
+        'script-to-storyboard'
+      );
+    }
   }
 
   if (targetStage === 'images_generated') {
@@ -278,6 +328,30 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
       `存在 ${Number(ctx.voiceQcBlocking || 0)} 个声音 QC 阻断项`,
       'P2'
     );
+
+    const qcContErrs = Number(
+      ctx.continuityReport?.errorCount ?? ctx.continuity?.errorCount ?? ctx.continuityErrors ?? 0
+    );
+    const qcContBlocked = Boolean(ctx.continuityReport?.blocked || ctx.continuity?.blocked || qcContErrs > 0);
+    if (ctx.continuityReport || ctx.continuity || ctx.continuityErrors !== undefined) {
+      pushCheck(
+        'continuity_check',
+        '整集段间连贯终检无严重断裂',
+        !qcContBlocked,
+        `检测到 ${qcContErrs || 1} 项严重剧情连贯断裂（error），已拦截进入 QC 通过`,
+        'continuity'
+      );
+    }
+    const qcDensityBlocked = Boolean(ctx.dialogueDensity?.blocked || ctx.dialogueDensityBlocked === true);
+    if (ctx.dialogueDensity || ctx.dialogueDensityBlocked !== undefined) {
+      pushCheck(
+        'dialogue_density_gate',
+        '整集对白密度终检门禁通过',
+        !qcDensityBlocked,
+        ctx.dialogueDensity?.issues?.[0]?.message || '对白密度保留率低于阻断阈值且未显式确认删改',
+        'dialogue-density'
+      );
+    }
   }
 
   if (targetStage === 'exported') {

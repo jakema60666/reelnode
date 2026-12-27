@@ -4,6 +4,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { assertSafeSegment } from './securityR2.mjs';
 import { runVoiceQc } from '../src/core/voicePipeline.js';
+import {
+  WARN_RETENTION,
+  BLOCK_RETENTION,
+  evaluateDialogueDensity,
+  extractDialogueMetrics,
+} from '../src/core/dialogueDensity.js';
+import { validateSegmentContinuity } from '../src/core/continuityValidator.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -531,10 +538,36 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
     }
   }
 
+  let dialogueVolume = null;
+  let continuity = null;
+  if (safeOpts.dialogueVolume || safeOpts.scriptBaseline) {
+    const dvInput = safeOpts.dialogueVolume || {};
+    dialogueVolume = checkDialogueVolumeQc(
+      dvInput.actual || { segments: dvInput.segments || safeOpts.continuitySegments || [] },
+      { script: dvInput.script || safeOpts.scriptBaseline, plan: dvInput.plan || safeOpts.planBaseline },
+      dvInput.opts || {},
+    );
+    for (const iss of dialogueVolume.issues) {
+      addIssue(iss.code, iss.severity, iss.message, iss.affectedShotIds || iss.detail);
+    }
+  }
+  if (Array.isArray(safeOpts.continuitySegments)) {
+    continuity = checkContinuityQc(safeOpts.continuitySegments, safeOpts.continuityOpts || {});
+    for (const iss of continuity.issues) {
+      addIssue(`QC_CONTINUITY_${iss.category.toUpperCase()}`, iss.severity, iss.message, {
+        fromShotId: iss.fromShotId,
+        toShotId: iss.toShotId,
+        suggestion: iss.suggestion,
+      });
+    }
+  }
+
   const hasError = issues.some((i) => i.severity === 'error');
   const hasWarning = issues.some((i) => i.severity === 'warning');
   const passed = !hasError;
   const verdict = hasError ? 'fail' : (hasWarning ? 'warn' : 'pass');
+  const blocked = hasError;
+  const deliveryStatus = blocked ? 'blocked' : 'ready';
 
   return {
     ok: true,
@@ -543,7 +576,11 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
     filePath: resolved.path,
     relativePath: resolved.relativePath,
     passed,
+    blocked,
     verdict,
+    deliveryStatus,
+    ...(dialogueVolume ? { dialogueVolume } : {}),
+    ...(continuity ? { continuity } : {}),
     metrics: {
       bytes: resolved.bytes,
       formatName: format.format_name || null,
@@ -570,6 +607,233 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
       silenceRatio: silenceResult.ratio,
     },
     issues,
+  };
+}
+
+
+const PLAN_DEVIATION_FAIL = 0.25;
+const PLAN_DEVIATION_WARN = 0.10;
+
+/**
+ * Executable final QC check for dialogue volume (chars / sentences / duration ratio)
+ * against original script baseline and optional storyboard/Flow plan baseline.
+ * Zero FFmpeg invocation — works directly on episode transcripts/segments or fixtures.
+ */
+export function checkDialogueVolumeQc(actualData = {}, baselineData = {}, opts = {}) {
+  const warnRetention = Number.isFinite(Number(opts.warnRetention)) ? Number(opts.warnRetention) : WARN_RETENTION;
+  const blockRetention = Number.isFinite(Number(opts.blockRetention)) ? Number(opts.blockRetention) : BLOCK_RETENTION;
+  const planFailDev = Number.isFinite(Number(opts.planDeviationFail)) ? Number(opts.planDeviationFail) : PLAN_DEVIATION_FAIL;
+  const planWarnDev = Number.isFinite(Number(opts.planDeviationWarn)) ? Number(opts.planDeviationWarn) : PLAN_DEVIATION_WARN;
+
+  const scriptSource = baselineData?.script ?? baselineData?.source ?? baselineData?.originalScript ?? baselineData;
+  const planSource = baselineData?.plan ?? baselineData?.storyboard ?? opts.plan ?? null;
+  const actualSource = actualData?.segments ?? actualData?.shots ?? actualData?.transcript ?? actualData;
+
+  const density = evaluateDialogueDensity(scriptSource, actualSource, {
+    warnRetention,
+    blockRetention,
+    explicitlyTrimmed: Boolean(opts.explicitlyTrimmed || opts.confirmedTrim),
+    confirmedTrim: Boolean(opts.confirmedTrim || opts.explicitlyTrimmed),
+    trimReason: opts.trimReason || '',
+  });
+
+  const planMetrics = planSource ? extractDialogueMetrics(planSource) : null;
+  const actualMetrics = density.storyboard;
+  const scriptMetrics = density.source;
+
+  const planCharDeviation = planMetrics && planMetrics.charCount > 0
+    ? round3(Math.abs(actualMetrics.charCount - planMetrics.charCount) / planMetrics.charCount)
+    : 0;
+  const planSentenceDeviation = planMetrics && planMetrics.sentenceCount > 0
+    ? round3(Math.abs(actualMetrics.sentenceCount - planMetrics.sentenceCount) / planMetrics.sentenceCount)
+    : 0;
+  const maxPlanDeviation = Math.max(planCharDeviation, planSentenceDeviation);
+
+  const totalDurationSec = Number(actualData?.totalDurationSec ?? opts.totalDurationSec ?? 0);
+  const dialogueDurationSec = Number(actualData?.dialogueDurationSec ?? opts.dialogueDurationSec ?? 0);
+  const actualDurationRatio = totalDurationSec > 0 && dialogueDurationSec >= 0
+    ? round3(Math.min(1, dialogueDurationSec / totalDurationSec))
+    : null;
+  const expectedDurationRatio = Number.isFinite(Number(baselineData?.dialogueDurationRatio ?? opts.expectedDurationRatio))
+    ? Number(baselineData?.dialogueDurationRatio ?? opts.expectedDurationRatio)
+    : null;
+  const durationRatioDeviation = actualDurationRatio !== null && expectedDurationRatio !== null && expectedDurationRatio > 0
+    ? round3(Math.abs(actualDurationRatio - expectedDurationRatio) / expectedDurationRatio)
+    : null;
+
+  const qcIssues = [];
+  const suggestions = [];
+  let verdict = 'pass';
+
+  if (density.blocked) {
+    verdict = 'fail';
+    qcIssues.push({
+      code: 'QC_DIALOGUE_VOLUME_BELOW_BLOCK',
+      severity: 'error',
+      message: `成片对白量相对原剧本严重缺失（保留率 ${(density.minRetention * 100).toFixed(1)}% < ${(blockRetention * 100).toFixed(0)}%，字数 ${actualMetrics.charCount}/${scriptMetrics.charCount}，句数 ${actualMetrics.sentenceCount}/${scriptMetrics.sentenceCount}）`,
+      affectedShotIds: density.affectedShots.map((a) => a.shotId),
+    });
+    suggestions.push('请对照 missingSegments 补齐缺失对白或重新配音对应镜头后再次执行 QC。');
+  } else if (density.status === 'warn') {
+    verdict = 'warn';
+    qcIssues.push({
+      code: 'QC_DIALOGUE_VOLUME_WARN',
+      severity: 'warning',
+      message: `成片对白量低于告警阈值（保留率 ${(density.minRetention * 100).toFixed(1)}% < ${(warnRetention * 100).toFixed(0)}%）`,
+      affectedShotIds: density.affectedShots.map((a) => a.shotId),
+    });
+    suggestions.push('核查缩水镜头是否存在漏配、吞词或裁剪过狠。');
+  }
+
+  if (planMetrics && maxPlanDeviation > planFailDev) {
+    verdict = 'fail';
+    qcIssues.push({
+      code: 'QC_DIALOGUE_PLAN_DRIFT_FAIL',
+      severity: 'error',
+      message: `成片对白与分镜规划偏差过大（最大偏差 ${(maxPlanDeviation * 100).toFixed(1)}% > ${(planFailDev * 100).toFixed(0)}%）`,
+      detail: { planCharDeviation, planSentenceDeviation, actualChars: actualMetrics.charCount, plannedChars: planMetrics.charCount },
+    });
+    suggestions.push('检查成片是否漏拼片段、重复裁剪或使用了旧版配音轨。');
+  } else if (planMetrics && maxPlanDeviation > planWarnDev && verdict === 'pass') {
+    verdict = 'warn';
+    qcIssues.push({
+      code: 'QC_DIALOGUE_PLAN_DRIFT_WARN',
+      severity: 'warning',
+      message: `成片对白与分镜规划存在轻微偏差（${(maxPlanDeviation * 100).toFixed(1)}%）`,
+      detail: { planCharDeviation, planSentenceDeviation },
+    });
+  }
+
+  if (durationRatioDeviation !== null && durationRatioDeviation > planFailDev) {
+    verdict = 'fail';
+    qcIssues.push({
+      code: 'QC_DIALOGUE_DURATION_RATIO_FAIL',
+      severity: 'error',
+      message: `成片对白时长占比偏差超限（实际 ${(actualDurationRatio * 100).toFixed(1)}% vs 基准 ${(expectedDurationRatio * 100).toFixed(1)}%）`,
+      detail: { actualDurationRatio, expectedDurationRatio, durationRatioDeviation },
+    });
+    suggestions.push('核对 BGM/静音段占比与配音语速是否偏离分镜规划。');
+  }
+
+  const blocked = verdict === 'fail';
+  const passed = !blocked;
+  const summary = blocked
+    ? `对话量终检不合格（${qcIssues.filter((i) => i.severity === 'error').length} 项阻断）`
+    : verdict === 'warn'
+      ? `对话量终检告警放行（保留率 ${(density.minRetention * 100).toFixed(1)}%）`
+      : `对话量终检通过（字数保留率 ${(density.charRetention * 100).toFixed(1)}%，句数保留率 ${(density.sentenceRetention * 100).toFixed(1)}%）`;
+
+  return {
+    ok: true,
+    verdict,
+    passed,
+    blocked,
+    thresholds: {
+      WARN_RETENTION: warnRetention,
+      BLOCK_RETENTION: blockRetention,
+      PLAN_DEVIATION_FAIL: planFailDev,
+      PLAN_DEVIATION_WARN: planWarnDev,
+    },
+    metrics: {
+      script: scriptMetrics,
+      plan: planMetrics,
+      actual: actualMetrics,
+      charRetention: density.charRetention,
+      sentenceRetention: density.sentenceRetention,
+      turnRetention: density.turnRetention,
+      minRetention: density.minRetention,
+      actualDurationRatio,
+      expectedDurationRatio,
+    },
+    deviations: {
+      charDelta: density.densityDelta.charDelta,
+      sentenceDelta: density.densityDelta.sentenceDelta,
+      planCharDeviation,
+      planSentenceDeviation,
+      maxPlanDeviation,
+      durationRatioDeviation,
+    },
+    missingSegments: density.affectedShots,
+    issues: qcIssues,
+    suggestions,
+    summary,
+  };
+}
+
+/**
+ * Executable final QC check for segment continuity reusing `src/core/continuityValidator.js`.
+ */
+export function checkContinuityQc(segments = [], opts = {}) {
+  const result = validateSegmentContinuity(segments, opts);
+  const verdict = result.errorCount > 0 ? 'fail' : (result.warningCount > 0 ? 'warn' : 'pass');
+  const blocked = verdict === 'fail';
+  const suggestions = result.issues.map((i) => `[${i.fromShotId || 'START'}→${i.toShotId}] ${i.suggestion}`).filter(Boolean);
+
+  return {
+    ok: true,
+    verdict,
+    passed: !blocked,
+    blocked,
+    errorCount: result.errorCount,
+    warningCount: result.warningCount,
+    segmentCount: result.segmentCount,
+    byCategory: result.byCategory,
+    issues: result.issues,
+    suggestions,
+    summary: result.summary,
+  };
+}
+
+/**
+ * Combined pure-JS Quality Gates QC report (dialogue volume + segment continuity).
+ * Does NOT call FFmpeg — safe for unit tests, fixture validation, and pre-delivery gates.
+ * Explicitly returns `deliveryStatus: 'blocked'` whenever either check fails.
+ */
+export function runQualityGatesQc(input = {}, opts = {}) {
+  const scriptBaseline = input.scriptBaseline ?? input.script ?? input.sourceScript ?? '';
+  const planBaseline = input.planBaseline ?? input.plan ?? input.storyboard ?? null;
+  const actualSegments = input.actualSegments ?? input.segments ?? input.shots ?? [];
+
+  const dialogueVolume = checkDialogueVolumeQc(
+    {
+      segments: actualSegments,
+      totalDurationSec: input.totalDurationSec,
+      dialogueDurationSec: input.dialogueDurationSec,
+    },
+    {
+      script: scriptBaseline,
+      plan: planBaseline,
+      dialogueDurationRatio: input.expectedDurationRatio,
+    },
+    opts.dialogueVolume || opts,
+  );
+
+  const continuity = checkContinuityQc(actualSegments, opts.continuity || opts);
+
+  const allIssues = [...dialogueVolume.issues, ...continuity.issues];
+  const blocked = dialogueVolume.blocked || continuity.blocked;
+  const hasWarn = dialogueVolume.verdict === 'warn' || continuity.verdict === 'warn';
+  const verdict = blocked ? 'fail' : (hasWarn ? 'warn' : 'pass');
+  const deliveryStatus = blocked ? 'blocked' : 'ready';
+  const repairGuide = Array.from(new Set([...dialogueVolume.suggestions, ...continuity.suggestions]));
+
+  const summary = blocked
+    ? `成片 QC 阻断交付：对话量[${dialogueVolume.verdict}] · 连贯性[${continuity.verdict}]（请修复阻断项后重新终检）`
+    : hasWarn
+      ? `成片 QC 告警放行：对话量[${dialogueVolume.verdict}] · 连贯性[${continuity.verdict}]`
+      : '成片 QC 终检通过：对话量与段间连贯均达标，允许交付';
+
+  return {
+    ok: true,
+    passed: !blocked,
+    blocked,
+    verdict,
+    deliveryStatus,
+    summary,
+    dialogueVolume,
+    continuity,
+    issues: allIssues,
+    repairGuide,
   };
 }
 

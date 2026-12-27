@@ -26,6 +26,7 @@ import {
   estimateDialogueDuration,
   countDialogueUnits,
 } from './huobaoRules.js';
+import { evaluateDialogueDensity } from './dialogueDensity.js';
 
 export { FLOW_CLIP_SEC, FLOW_CLIP_MIN_MERGE_SEC };
 
@@ -395,6 +396,32 @@ export function planFlowDurations(shots = [], opts = {}) {
   const totalPlannedSec = roundSec(segments.reduce((s, x) => s + x.durationSec, 0));
   const estimatedDialogueTotalSec = roundSec(segments.reduce((s, x) => s + x.estimatedDialogueSec, 0));
   const overflowCount = segments.filter((s) => s.durationSec > maxClipSec + EPS).length;
+  const densitySource = opts.sourceScript || normalizedShots;
+  const dialogueDensity = evaluateDialogueDensity(
+    densitySource,
+    segments,
+    opts.dialogueDensityOptions || {
+      explicitlyTrimmed: Boolean(opts.explicitlyTrimmed || opts.confirmedTrim),
+      confirmedTrim: Boolean(opts.confirmedTrim || opts.explicitlyTrimmed),
+      trimReason: opts.trimReason || '',
+    },
+  );
+  if (dialogueDensity.blocked) {
+    warnings.push({
+      code: 'DIALOGUE_DENSITY_BLOCKED',
+      severity: 'error',
+      blocked: true,
+      affectedShotIds: dialogueDensity.affectedShots.map((a) => a.shotId),
+      message: dialogueDensity.issues[0]?.message || 'Flow 规划对白密度低于阻断阈值',
+    });
+  } else if (dialogueDensity.status === 'warn') {
+    warnings.push({
+      code: dialogueDensity.issues[0]?.code || 'DIALOGUE_DENSITY_WARN',
+      severity: 'warning',
+      affectedShotIds: dialogueDensity.affectedShots.map((a) => a.shotId),
+      message: dialogueDensity.issues[0]?.message || 'Flow 规划对白密度低于告警阈值',
+    });
+  }
 
   const summary = {
     maxClipSec,
@@ -413,6 +440,8 @@ export function planFlowDurations(shots = [], opts = {}) {
     overflowCount,
     durationReconciled: Math.abs(totalPlannedSec - segments.reduce((s, x) => s + x.durationSec, 0)) <= EPS,
     dialogueReconciled: Math.abs(estimatedDialogueTotalSec - segments.reduce((s, x) => s + x.estimatedDialogueSec, 0)) <= EPS,
+    dialogueDensityStatus: dialogueDensity.status,
+    dialogueCharRetention: dialogueDensity.charRetention,
   };
 
   const flowPayload = {
@@ -424,6 +453,7 @@ export function planFlowDurations(shots = [], opts = {}) {
     totalPlannedSec: summary.totalPlannedSec,
     estimatedDialogueTotalSec: summary.estimatedDialogueTotalSec,
     overflowCount: summary.overflowCount,
+    dialogueDensity,
     segments: segments.map((s) => ({
       segmentId: s.segmentId,
       order: s.order,
@@ -443,11 +473,12 @@ export function planFlowDurations(shots = [], opts = {}) {
   };
 
   return {
-    ok: overflowCount === 0,
+    ok: overflowCount === 0 && !dialogueDensity.blocked,
     summary,
     inputShots: normalizedShots,
     segments,
     warnings,
+    dialogueDensity,
     flowPayload,
   };
 }

@@ -413,6 +413,7 @@
             <div class="fp-subtitle">单段上限 ${FLOW_CLIP_SEC}s · 同场相邻 &lt; ${FLOW_CLIP_MIN_MERGE_SEC}s 自动合并 · 跨场景禁止合并 · 复用 huobaoRules.js 语速（${CJK_CPS_MIN}–${CJK_CPS_MAX} 字/秒）</div>
           </div>
           <div class="fp-toolbar">
+            <span class="fp-pill ok" id="fpDialogueDensityBadge" title="拆分/合并保留原对白密度（WARN 90% / BLOCK 75%）">对白密度 100%</span>
             <span class="fp-pill ${sum.overflowCount === 0 ? 'ok' : 'warn'}" id="fpOverflowBadge">${sum.overflowCount === 0 ? `0 段超过 ${FLOW_CLIP_SEC}s` : `${sum.overflowCount} 段超限`}</span>
             <button class="btn btn-sm" type="button" id="btnCloseFlowPlan">关闭</button>
           </div>
