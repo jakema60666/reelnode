@@ -660,6 +660,7 @@
       + '        </div>'
       + '        <div class="si-toolbar-right">'
       + '          <span style="font-size:11.5px;color:#94a3b8;">离线可用 · 零静默丢弃</span>'
+      + '          <button type="button" class="si-btn" id="siBtnCheckSensitive" title="送检敏感表述（只读检测，不改动原文）">送检敏感表述</button>'
       + '          <button type="button" class="si-btn si-btn-primary" id="siBtnParse">结构化拆解预览</button>'
       + '        </div>'
       + '      </div>'
@@ -719,6 +720,15 @@
       e.target.value = '';
     });
 
+    var btnCheckSensitive = modal.querySelector('#siBtnCheckSensitive');
+    if (btnCheckSensitive) {
+      btnCheckSensitive.addEventListener('click', function () {
+        var ta = modal.querySelector('#siScriptInput');
+        if (window.ReelNodeSensitiveRewrite && typeof window.ReelNodeSensitiveRewrite.openModal === 'function') {
+          window.ReelNodeSensitiveRewrite.openModal(ta ? ta.value : '');
+        }
+      });
+    }
     modal.querySelector('#siBtnParse').addEventListener('click', runParse);
     modal.querySelector('#siBtnImport').addEventListener('click', applyImportToCanvas);
 
