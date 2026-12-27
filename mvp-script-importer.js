@@ -788,6 +788,15 @@
     if (!panel) return;
     if (!currentParsed || !currentParsed.characters.length) {
       panel.innerHTML = '<div class="si-empty">暂无拆解出的角色</div>';
+    var qg = typeof window !== 'undefined' && window.ReelNodeQualityGates;
+    if (qg && currentParsed && Array.isArray(currentParsed.shots)) {
+      var taEl = document.getElementById('siScriptInput');
+      var dRes = qg.evaluateDensity(taEl ? taEl.value : '', currentParsed.shots, {});
+      var dCls = dRes.status === 'pass' ? 'si-badge-ok' : (dRes.status === 'warn' ? 'si-badge-warn' : 'si-badge-err');
+      panel.innerHTML += '<span id="siDensitySummary" class="si-badge ' + dCls + '" style="margin-left:6px;cursor:pointer;" title="点击打开质量门禁中心查看对白密度明细">对白保留 ' + (dRes.charRetention * 100).toFixed(1) + '%</span>';
+      var bEl = document.getElementById('siDensitySummary');
+      if (bEl) bEl.addEventListener('click', function () { qg.open('density'); });
+    }
       return;
     }
     var rows = currentParsed.characters.map(function (ch, idx) {
