@@ -13,6 +13,8 @@
   // Mirrors src/core/huobaoRules.js (Single Source of Truth); strictly verified by tests/r56-huobao-rule-consistency.test.mjs
   const _SHARED = (typeof window !== 'undefined' && window.ReelNodeHuobaoRules) || null;
   const SEGMENT_SEC = _SHARED ? _SHARED.SEGMENT_SEC : 3;
+  const FLOW_CLIP_SEC = _SHARED ? _SHARED.FLOW_CLIP_SEC : 8;
+  const FLOW_CLIP_MIN_MERGE_SEC = _SHARED ? _SHARED.FLOW_CLIP_MIN_MERGE_SEC : 3;
   const BLOCK_MIN_SEC = _SHARED ? _SHARED.BLOCK_DURATION_MIN_SEC : 8;
   const BLOCK_MAX_SEC = _SHARED ? _SHARED.BLOCK_DURATION_MAX_SEC : 15;
   const SHOT_MIN_SEC = _SHARED ? _SHARED.SHOT_DURATION_MIN_SEC : 4;
@@ -815,6 +817,8 @@
     PRESET_VIOLATION,
     RULES: {
       SEGMENT_SEC,
+      FLOW_CLIP_SEC,
+      FLOW_CLIP_MIN_MERGE_SEC,
       BLOCK_MIN_SEC,
       BLOCK_MAX_SEC,
       SHOT_MIN_SEC,

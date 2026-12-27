@@ -17,6 +17,10 @@
 
 export const SEGMENT_SEC = 3;
 
+// Flow video execution unit bounds (#6: single source of truth across planner, executor, export, and UI):
+export const FLOW_CLIP_SEC = 8;
+export const FLOW_CLIP_MIN_MERGE_SEC = 3;
+
 export const BLOCK_DURATION_MIN_SEC = 8;
 export const BLOCK_DURATION_MAX_SEC = 15;
 
@@ -183,6 +187,8 @@ export function estimateDialogueDuration(dialogue = '', opts = {}) {
 
 export const HUOBAO_RULES = Object.freeze({
   SEGMENT_SEC,
+  FLOW_CLIP_SEC,
+  FLOW_CLIP_MIN_MERGE_SEC,
   BLOCK_DURATION_MIN_SEC,
   BLOCK_DURATION_MAX_SEC,
   SHOT_DURATION_MIN_SEC,
@@ -210,4 +216,5 @@ export const HUOBAO_RULES_SUMMARY = Object.freeze({
   shotRangeLabel: `${SHOT_DURATION_MIN_SEC}-${SHOT_DURATION_MAX_SEC}s`,
   segmentMappingLabel: `推荐 ${SHOT_SEGMENT_RECOMMENDED_MIN}-${SHOT_SEGMENT_RECOMMENDED_MAX}×${SEGMENT_SEC}s 段（≤${SHOT_SEGMENT_RECOMMENDED_MAX * SEGMENT_SEC}s），长镜上限 ${SHOT_SEGMENT_HARD_MAX} 段（${SHOT_DURATION_MAX_SEC}s）`,
   speechRateLabel: `${CHINESE_CHARS_PER_SEC_MIN}-${CHINESE_CHARS_PER_SEC_MAX} 字/秒（中值 ${CHINESE_CHARS_PER_SEC_NOMINAL.toFixed(1)}，缓冲 ${DEFAULT_ACTION_BUFFER_SEC.toFixed(1)}s）`,
+  flowUnitLabel: `Flow 单段上限 ${FLOW_CLIP_SEC}s（相邻同场 <${FLOW_CLIP_MIN_MERGE_SEC}s 可合并）`,
 });

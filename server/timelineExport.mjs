@@ -32,6 +32,9 @@ import {
   round3,
 } from '../src/core/timelineEditor.js';
 import { dbToLinear, mergeIntervals } from '../src/core/smartRoughCut.js';
+import { FLOW_CLIP_SEC } from '../src/core/huobaoRules.js';
+
+export { FLOW_CLIP_SEC };
 
 const exportJobs = new Map();
 
@@ -469,6 +472,7 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
       subtitleMode: builtRc.subtitleMode,
       args: builtRc.args,
       command: `ffmpeg ${builtRc.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
+      flowMaxSegmentSec: FLOW_CLIP_SEC,
       reusedExtractApprovedHelper: typeof extractApprovedActiveTakeClips === 'function',
     };
   }
@@ -514,6 +518,7 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     subtitleMode: stitch.subtitleMode,
     args: stitch.args,
     command: `ffmpeg ${stitch.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
+    flowMaxSegmentSec: FLOW_CLIP_SEC,
     reusedExtractApprovedHelper: typeof extractApprovedActiveTakeClips === 'function',
   };
 }
@@ -547,6 +552,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
     status: 'completed',
     progress: 100,
     subtitleMode: built.subtitleMode,
+    flowMaxSegmentSec: FLOW_CLIP_SEC,
     outputPath: built.outputPath,
     srtPath: built.srtPath,
     srtPreview: built.plan.srtContent.slice(0, 4000),
