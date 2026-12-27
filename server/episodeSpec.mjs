@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { assertSafeSegment } from './securityR2.mjs';
+import {
+  CHINESE_CHARS_PER_SEC_NOMINAL,
+  CHINESE_CHARS_PER_SEC_MAX,
+  DEFAULT_ACTION_BUFFER_SEC,
+  SHOT_DURATION_DEFAULT_SEC,
+  SHOT_DURATION_MAX_SEC,
+  countDialogueUnits,
+} from '../src/core/huobaoRules.js';
 
 export const EPISODE_SPEC_VERSION = '1.0';
 export const VALID_ENTRY_KINDS = ['idea', 'novel', 'script', 'storyboard'];
@@ -664,7 +672,7 @@ export function validateEpisodeSpec(spec, opts = {}) {
       errors.push(`shots[${idx}].order must be a non-negative number`);
     }
 
-    const durationSec = sh.durationSec === undefined ? 3 : Number(sh.durationSec);
+    const durationSec = sh.durationSec === undefined ? SHOT_DURATION_DEFAULT_SEC : Number(sh.durationSec);
     if (!Number.isFinite(durationSec) || durationSec <= 0) {
       errors.push(`shots[${idx}].durationSec must be a positive number`);
     }
@@ -790,8 +798,8 @@ export function validateEpisodeSpec(spec, opts = {}) {
       const cjkMatches = sh.dialogue.match(/[\u4e00-\u9fff]/g) || [];
       const cjkChars = cjkMatches.length;
       const charsPerSec = Math.round((cjkChars / sh.durationSec) * 100) / 100;
-      if (charsPerSec > 4.0) {
-        const suggestedMinSec = Math.ceil((cjkChars / 4.0) * 10) / 10;
+      if (charsPerSec > CHINESE_CHARS_PER_SEC_NOMINAL) {
+        const suggestedMinSec = Math.ceil((cjkChars / CHINESE_CHARS_PER_SEC_NOMINAL) * 10) / 10;
         warnings.push({
           code: 'DIALOGUE_TOO_FAST_SWALLOW_RISK',
           shotId: sh.shotId,
@@ -799,7 +807,7 @@ export function validateEpisodeSpec(spec, opts = {}) {
           durationSec: sh.durationSec,
           charsPerSec,
           suggestedMinSec,
-          message: `Shot "${sh.shotId}" dialogue pacing is ${charsPerSec} CJK chars/sec (> 4.0); consider lengthening durationSec to at least ${suggestedMinSec}s or splitting the shot.`,
+          message: `Shot "${sh.shotId}" dialogue pacing is ${charsPerSec} CJK chars/sec (> ${CHINESE_CHARS_PER_SEC_NOMINAL.toFixed(1)}); consider lengthening durationSec to at least ${suggestedMinSec}s or splitting the shot.`,
         });
       }
     }
@@ -985,10 +993,10 @@ export function parseScriptToEpisodeSpec(rawText, opts = {}) {
     const order = shots.length + 1;
     const shotId = `shot_${String(order).padStart(3, '0')}`;
     const refs = [...new Set([...(speakerId ? [speakerId] : []), ...characterRefs])];
-    const wordCount = cleanStr(dialogue).length;
-    const durationSec = dialogue
-      ? Math.max(2, Math.min(12, Math.round((wordCount / 4.5 + 1.2) * 10) / 10))
-      : 3;
+    const units = countDialogueUnits(dialogue);
+    const durationSec = dialogue && units.effectiveChars > 0
+      ? Math.max(2, Math.min(SHOT_DURATION_MAX_SEC, Math.round((units.effectiveChars / CHINESE_CHARS_PER_SEC_MAX + DEFAULT_ACTION_BUFFER_SEC) * 10) / 10))
+      : SHOT_DURATION_DEFAULT_SEC;
     shots.push({
       shotId,
       sceneId: currentScene.id,
