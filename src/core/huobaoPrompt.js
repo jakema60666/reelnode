@@ -11,6 +11,14 @@
  *     unapproved dialogue detection against source script/lines)
  */
 
+import {
+  composeLockedImagePrompt,
+  validateImagePromptLocks,
+  checkCrossShotLockConsistency,
+} from './imagePromptLock.js';
+
+export { validateImagePromptLocks, checkCrossShotLockConsistency };
+
 export const SEGMENT_SEC = 3;
 export const BLOCK_DURATION_MIN_SEC = 8;
 export const BLOCK_DURATION_MAX_SEC = 15;
@@ -554,7 +562,7 @@ export function validateStoryboardBlock(block = {}, built = null) {
 /**
  * Builds static first-frame image_prompt (no action progression words).
  */
-export function buildImagePrompt(shotOrBlock = {}, opts = {}) {
+export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
   const firstShotRaw = Array.isArray(shotOrBlock.shots) ? shotOrBlock.shots[0] || {} : shotOrBlock;
   const sh = normalizeShotFields(firstShotRaw, 0);
   const scene = sh.scene || (shotOrBlock.scene ? normalizeAtRef(shotOrBlock.scene) : '');
@@ -562,19 +570,53 @@ export function buildImagePrompt(shotOrBlock = {}, opts = {}) {
     ? sh.characters
     : uniqueStrings((shotOrBlock.characters || []).map(normalizeAtRef));
 
-  if (sh.image_prompt && !opts.forceRebuild) {
-    return sh.image_prompt;
+  const basePrompt = sh.image_prompt && !opts.forceRebuild
+    ? sh.image_prompt
+    : [
+      `[首帧静态画面 / image_prompt]`,
+      scene ? `场景锚点：${scene}${sh.sceneAnchor ? `（${sh.sceneAnchor}）` : ''}` : '场景锚点：待填',
+      chars.length > 0 ? `出场人物：${chars.join(' ')}${sh.styling ? `（造型：${sh.styling}）` : ''}` : '出场人物：待填',
+      `构图景别：${sh.composition || `${sh.camera}，静态定格首帧构图`}`,
+      `光影影调：${sh.lighting || sh.atmosphere || shotOrBlock.atmosphere || '自然主光与层次轮廓光，画面干净清晰'}`,
+      `画面约束：静止首帧，人物姿态与道具位置清晰稳定，无动态残影与过程动作描述`,
+    ].join('\n');
+
+  const shouldLock = opts.enforceLocks !== false && (
+    opts.enforceLocks === true
+    || Boolean(scene)
+    || chars.length > 0
+    || Array.isArray(opts.characterCards)
+    || Boolean(opts.wardrobeState)
+    || Boolean(opts.sceneBible)
+    || Array.isArray(opts.sceneCards)
+    || Boolean(opts.sceneInfo)
+    || Array.isArray(opts.nodes)
+  );
+
+  if (!shouldLock) {
+    return {
+      image_prompt: basePrompt,
+      characterLocks: [],
+      sceneLock: null,
+      lockHash: '',
+      warnings: [],
+      validation: validateImagePromptLocks(basePrompt, { characters: [], scene: null }),
+    };
   }
 
-  const lines = [
-    `[首帧静态画面 / image_prompt]`,
-    scene ? `场景锚点：${scene}${sh.sceneAnchor ? `（${sh.sceneAnchor}）` : ''}` : '场景锚点：待填',
-    chars.length > 0 ? `出场人物：${chars.join(' ')}${sh.styling ? `（造型：${sh.styling}）` : ''}` : '出场人物：待填',
-    `构图景别：${sh.composition || `${sh.camera}，静态定格首帧构图`}`,
-    `光影影调：${sh.lighting || sh.atmosphere || shotOrBlock.atmosphere || '自然主光与层次轮廓光，画面干净清晰'}`,
-    `画面约束：静止首帧，人物姿态与道具位置清晰稳定，无动态残影与过程动作描述`,
-  ];
-  return lines.join('\n');
+  return composeLockedImagePrompt(basePrompt, {
+    ...opts,
+    characters: chars,
+    scene: scene || null,
+    shotId: sh.shotId,
+    shotStyling: sh.styling || cleanStr(shotOrBlock.styling || ''),
+    sceneAnchor: sh.sceneAnchor || cleanStr(shotOrBlock.sceneAnchor || ''),
+    sceneTimeOfDay: cleanStr(firstShotRaw.timeOfDay || firstShotRaw.time || shotOrBlock.timeOfDay || shotOrBlock.time || ''),
+  });
+}
+
+export function buildImagePrompt(shotOrBlock = {}, opts = {}) {
+  return buildImagePromptWithLocks(shotOrBlock, opts).image_prompt;
 }
 
 /**
@@ -625,7 +667,8 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     ...validateShotDuration(sh.durationSec, sh.dialogue, opts),
   }));
 
-  const image_prompt = buildImagePrompt(block, opts);
+  const lockResult = buildImagePromptWithLocks(block, opts);
+  const image_prompt = lockResult.image_prompt;
   const video_prompt = buildVideoPrompt(block, built);
 
   const generatedDialogues = built.shots.map((s) => s.dialogue).filter(Boolean);
@@ -651,10 +694,22 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     ...shotDurationResults.flatMap((r) => r.errors.map((e) => ({ ...e, shotId: r.shotId, shotIndex: r.shotIndex }))),
     ...compliance.errors,
   ];
+  const emitLockWarnings = Boolean(
+    opts.strictLocks
+    || opts.includeLockWarnings
+    || Array.isArray(opts.characterCards)
+    || Boolean(opts.wardrobeState)
+    || Boolean(opts.sceneBible)
+    || Array.isArray(opts.sceneCards)
+    || Boolean(opts.sceneInfo)
+    || Array.isArray(opts.nodes)
+  );
+  const lockWarnings = emitLockWarnings ? lockResult.warnings : [];
   const allWarnings = [
     ...blockValidation.warnings,
     ...shotDurationResults.flatMap((r) => r.warnings.map((w) => ({ ...w, shotId: r.shotId, shotIndex: r.shotIndex }))),
     ...compliance.warnings,
+    ...lockWarnings,
   ];
 
   const headerChars = uniqueStrings(
@@ -672,6 +727,7 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     segments: built.segments,
     shotMappings: built.shotMappings,
     image_prompt,
+    imagePromptLocks: lockResult,
     video_prompt,
     meta: {
       bgmPrompt: cleanStr(block.bgmPrompt || built.shots.map((s) => s.bgmPrompt).find(Boolean) || ''),
