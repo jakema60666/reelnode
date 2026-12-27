@@ -1,0 +1,331 @@
+/* JB-1: Structured Script Importer Modal (Dark Studio Palette) */
+#scriptImportModal .si-modal {
+  width: min(1160px, 95vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: #0f1623;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(2, 6, 23, 0.72);
+  color: #e2e8f0;
+  overflow: hidden;
+}
+
+#scriptImportModal .si-modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.si-input-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #131c2e;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.si-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.si-toolbar-left,
+.si-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.si-textarea {
+  width: 100%;
+  min-height: 128px;
+  max-height: 220px;
+  resize: vertical;
+  background: #0b111d;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  box-sizing: border-box;
+}
+
+.si-textarea:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+}
+
+.si-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: #1a2538;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.si-btn:hover {
+  background: #23324b;
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.si-btn-primary {
+  background: linear-gradient(135deg, #0284c7, #6366f1);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.si-btn-primary:hover {
+  filter: brightness(1.08);
+}
+
+.si-btn-accent {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.si-btn-accent:hover {
+  background: rgba(16, 185, 129, 0.3);
+}
+
+.si-btn-xs {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.si-stats-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.si-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #162033;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+}
+
+.si-stat-pill.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fcd34d;
+}
+
+.si-stat-pill.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+}
+
+.si-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  padding-bottom: 6px;
+}
+
+.si-tab {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.si-tab:hover {
+  color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.7);
+}
+
+.si-tab.active {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+}
+
+.si-tab-panel {
+  display: none;
+  overflow-x: auto;
+}
+
+.si-tab-panel.active {
+  display: block;
+}
+
+.si-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  background: #111927;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.si-table th {
+  text-align: left;
+  padding: 8px 8px;
+  background: #162033;
+  color: #94a3b8;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  white-space: nowrap;
+}
+
+.si-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  vertical-align: top;
+}
+
+.si-cell-input,
+.si-cell-select {
+  width: 100%;
+  min-width: 68px;
+  background: #0b111d;
+  color: #f1f5f9;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  box-sizing: border-box;
+}
+
+.si-cell-input:focus,
+.si-cell-select:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.65);
+}
+
+.si-cell-input.is-missing {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.si-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.si-badge-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+}
+
+.si-badge-info {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+
+.si-badge-ref {
+  background: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  margin: 0 3px 3px 0;
+}
+
+.si-issue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.si-issue-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #131c2e;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  font-size: 12px;
+}
+
+.si-issue-item.is-info {
+  border-color: rgba(56, 189, 248, 0.25);
+}
+
+.si-issue-snippet {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: #94a3b8;
+  background: #0b111d;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.si-empty {
+  padding: 22px;
+  text-align: center;
+  color: #64748b;
+  font-size: 12.5px;
+  background: #111927;
+  border: 1px dashed rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+}
+
+.si-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  background: #111927;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.si-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
