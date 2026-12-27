@@ -185,7 +185,11 @@
       ));
     }
     const location = cleanStr(prof.location || (nodeCard && nodeCard.data && nodeCard.data.location) || name || '');
-    const timeOfDay = cleanStr(prof.timeOfDay || (nodeCard && nodeCard.data && (nodeCard.data.time || (nodeCard.data.lockChecklist && nodeCard.data.lockChecklist.timeOfDay))) || '');
+    // Shot-level time wins over the scene-card default (day shot in a
+    // night-carded location must not inherit night).
+    const shotTime = cleanStr((block && (block.timeOfDay || block.time))
+      || (block && Array.isArray(block.shots) && block.shots[0] && (block.shots[0].timeOfDay || block.shots[0].time)) || '');
+    const timeOfDay = shotTime || cleanStr(prof.timeOfDay || (nodeCard && nodeCard.data && (nodeCard.data.time || (nodeCard.data.lockChecklist && nodeCard.data.lockChecklist.timeOfDay))) || '');
     const anchors = cleanStr(prof.anchors || (nodeCard && nodeCard.data && nodeCard.data.lockChecklist && nodeCard.data.lockChecklist.anchors) || '');
     const missing = [];
     if (!location) missing.push({ code: 'missing_scene_location', message: `场景「${name || '未命名'}」缺少地点锁定值（保持待填）` });

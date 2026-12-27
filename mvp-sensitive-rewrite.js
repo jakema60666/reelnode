@@ -16,7 +16,7 @@
     hate_abuse: { id: 'hate_abuse', label: '极端侮辱/威胁' },
   };
 
-  var METADATA_LOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK)(?::[\s\S]*?)?\]\]/gi;
+  var METADATA_LOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK)(?::[\s\S]*?)?\]\]/gi;
 
   var RULES = [
     {
@@ -74,10 +74,21 @@
       preserveNote: '保留内心痛苦与自我挣扎，用克制的肢体细节传达情绪。',
     },
     {
+      ruleId: 'mr_minor_exact_age',
+      category: 'minor_risk',
+      severity: 'medium',
+      scanScope: 'prompt_all',
+      pattern: /(?<![0-9])(?:[0-9]|1[0-7])\s*岁(?!\s*以上)|(?<![二三四五六七八九十百])(?:十[一二三四五六七]|十|[一二三四五六七八九])\s*岁(?!\s*以上)/g,
+      reason: '生图/视频提示词写确切未成年岁数易触发平台未成年审核，锁定块内同样生效。',
+      suggestion: '少年',
+      preserveNote: '年龄模糊化为年龄段；台词原文中的岁数不动，只改提示词与角色锁。',
+    },
+    {
       ruleId: 'mr_minor_harm',
       category: 'minor_risk',
       severity: 'high',
-      pattern: /(?:未成年|小学生|初中生|儿童|幼童|少女)(?:[^。！？\n]{0,10})(?:裸露|性感|诱惑|殴打|霸凌|凌虐|血泊|持刀|自杀|抽烟|喝酒)/g,
+      scanScope: 'prompt_all',
+      pattern: /(?:未成年|小学生|初中生|儿童|幼童|少女|少年)(?:[^。！？\n]{0,10})(?:裸露|赤裸|赤膊|性感|诱惑|殴打|霸凌|凌虐|血泊|持刀|自杀|抽烟|喝酒)/g,
       reason: '未成年角色与成人化、暴力或危险行为并置，极易触发严格风控。',
       suggestion: '将人物设定调整为成年角色，或改为克制的校园争执远景背影与情绪特写',
       preserveNote: '保留青春冲突或弱者处境的叙事功能，规避未成年敏感风险。',
@@ -137,9 +148,20 @@
       preserveNote: '保留关键线索道具的神秘感与紧张度。',
     },
     {
+      ruleId: 'ec_bare_chest',
+      category: 'explicit_content',
+      severity: 'medium',
+      scanScope: 'prompt_all',
+      pattern: /赤裸上半身|赤裸上身|裸露上身|赤裸|赤膊|光着膀子|光膀子|袒胸露背|裸身/g,
+      reason: '赤裸/赤膊等裸露上身表述在生图/视频平台易触发审核，锁定块内同样会被模型读到。',
+      suggestion: '粗布短打敞怀，露出古铜色肩线与汗光',
+      preserveNote: '用正向着装描写保留粗粝汉子形象，或改背影远景/门框遮挡空镜。',
+    },
+    {
       ruleId: 'ec_explicit_sex',
       category: 'explicit_content',
       severity: 'high',
+      scanScope: 'prompt_all',
       pattern: /赤身裸体|全身裸露|激情床戏|脱光衣服|做爱|露点|走光特写/g,
       reason: '直白的裸露或情色动作描述属于生图/视频平台明确禁止项。',
       suggestion: '暖色台灯映照窗帘轻曳，镜头停留在叠放整齐的外衣与交叠的影子',
@@ -291,7 +313,7 @@
           re.lastIndex += 1;
           continue;
         }
-        if (overlapsRange(start, end, metadataRanges)) continue;
+        if (rule.scanScope !== 'prompt_all' && overlapsRange(start, end, metadataRanges)) continue;
         rawMatches.push({
           ruleId: rule.ruleId,
           category: rule.category,

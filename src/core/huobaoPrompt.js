@@ -15,7 +15,11 @@ import {
   composeLockedImagePrompt,
   validateImagePromptLocks,
   checkCrossShotLockConsistency,
+  resolveSceneLock,
+  extractPropsFromText,
+  mergePropRecords,
 } from './imagePromptLock.js';
+import { evaluateSensitiveGate } from './sensitiveRewrite.js';
 
 export { validateImagePromptLocks, checkCrossShotLockConsistency };
 
@@ -44,6 +48,11 @@ import {
   HUOBAO_RULES,
   HUOBAO_RULES_SUMMARY,
   stripNonComplianceMetadata,
+  getSegmentCapSec,
+  getSegmentCharCaps,
+  FLOW_MAX_CHARS_HARD,
+  FLOW_MAX_CHARS_RECOMMENDED,
+  CUT_DURATION_HARD_MIN_SEC,
   getSegmentCountForShot,
   countDialogueUnits,
   estimateDialogueDuration,
@@ -74,6 +83,11 @@ export {
   HUOBAO_RULES,
   HUOBAO_RULES_SUMMARY,
   stripNonComplianceMetadata,
+  getSegmentCapSec,
+  getSegmentCharCaps,
+  FLOW_MAX_CHARS_HARD,
+  FLOW_MAX_CHARS_RECOMMENDED,
+  CUT_DURATION_HARD_MIN_SEC,
   getSegmentCountForShot,
   countDialogueUnits,
   estimateDialogueDuration,
@@ -151,29 +165,52 @@ export function formatEmotionBeat(raw) {
 export function normalizeShotFields(shot = {}, index = 0) {
   const characters = uniqueStrings(
     (Array.isArray(shot.characters) ? shot.characters : Array.isArray(shot.characterRefs) ? shot.characterRefs : [])
-      .map(normalizeAtRef)
+      .map((c) => normalizeAtRef(typeof c === 'string' ? c : (c?.name || c?.characterId || c?.id || '')))
   );
-  const sceneRaw = cleanStr(shot.scene || shot.sceneRef || shot.sceneName || '');
-  const scene = sceneRaw ? normalizeAtRef(sceneRaw) : '';
+  const sceneRaw = cleanStr(shot.scene || shot.sceneRef || shot.sceneName || shot.location || '');
+  const sceneBare = sceneRaw.replace(/^@+/, '');
+  const sceneParts = sceneBare.split(/[·・]/);
+  const sceneLocation = cleanStr(sceneParts[0] || '');
+  const scene = sceneLocation ? normalizeAtRef(sceneLocation) : '';
+  const timeOfDay = cleanStr(shot.timeOfDay || shot.time || (sceneParts.length > 1 ? sceneParts.slice(1).join('·') : ''));
   const durationSecRaw = Number(shot.durationSec ?? shot.duration ?? SHOT_DURATION_DEFAULT_SEC);
   const durationSec = Number.isFinite(durationSecRaw) && durationSecRaw > 0 ? durationSecRaw : SHOT_DURATION_DEFAULT_SEC;
-  const emotionBeat = normalizeEmotionBeat(shot.emotionBeat);
+  const emotionBeat = normalizeEmotionBeat(shot.emotionBeat || shot.emotion);
 
   return {
     shotIndex: index + 1,
     shotId: cleanStr(shot.shotId || shot.id || `shot_${index + 1}`),
     scene,
+    sceneLocation,
+    timeOfDay,
     characters,
+    characterObjects: Array.isArray(shot.characters) ? shot.characters.filter((c) => c && typeof c === 'object') : [],
     camera: cleanStr(shot.camera || shot.shotType || '中景固定镜头'),
+    shotSize: cleanStr(shot.shotSize || ''),
     composition: cleanStr(shot.composition || ''),
     lighting: cleanStr(shot.lighting || ''),
     styling: cleanStr(shot.styling || ''),
     sceneAnchor: cleanStr(shot.sceneAnchor || ''),
     action: cleanStr(shot.action || shot.visualPrompt || ''),
+    visual: cleanStr(shot.visual || ''),
+    expression: cleanStr(shot.expression || ''),
+    eyeline: cleanStr(shot.eyeline || ''),
+    blocking: cleanStr(shot.blocking || ''),
+    firstFrameAction: cleanStr(shot.firstFrameAction || ''),
+    extras: Array.isArray(shot.extras) ? shot.extras : [],
+    crowdMode: cleanStr(shot.crowdMode || ''),
+    crowdDirective: cleanStr(shot.crowdDirective || ''),
+    props: Array.isArray(shot.props) ? shot.props : [],
     dialogue: cleanStr(shot.dialogue || ''),
+    speaker: cleanStr(shot.speaker || ''),
     atmosphere: cleanStr(shot.atmosphere || ''),
     durationSec,
-    bgmPrompt: cleanStr(shot.bgmPrompt || ''),
+    segmentId: cleanStr(shot.segmentId || ''),
+    segmentType: cleanStr(shot.segmentType || ''),
+    allowShort: shot.allowShort === true,
+    splitGroupId: shot.splitGroupId || null,
+    continuation: shot.continuation === true,
+    bgmPrompt: cleanStr(shot.bgmPrompt || shot.bgm || ''),
     sfx: cleanStr(shot.sfx || ''),
     soundscape: cleanStr(shot.soundscape || ''),
     reactionAction: cleanStr(shot.reactionAction || ''),
@@ -185,11 +222,25 @@ export function normalizeShotFields(shot = {}, index = 0) {
 }
 
 /**
+ * Converts source action text into a static first-frame description:
+ * strips residual location labels and drops clauses carrying dynamic
+ * process terms (转身跑/然后/接着...) while keeping posture/prop nouns.
+ */
+export function sanitizeFirstFrameAction(text = '') {
+  let s = cleanStr(text);
+  s = s.replace(/^(?:[^，,。；]{1,14}。\s*[；;]\s*)+/, '');
+  const clauses = s.split(/(?<=[，。！？；])/).map(cleanStr).filter(Boolean);
+  const kept = clauses.filter((c) => !STATIC_IMAGE_MOTION_TERMS.some((t) => c.includes(t)));
+  return kept.join('').replace(/[。]+$/, '').trim();
+}
+
+/**
  * Validates single-shot duration against 4-12s bounds and dialogue speaking capacity.
  */
 export function validateShotDuration(durationSec, dialogue = '', opts = {}) {
-  const minShot = Number(opts.minSec ?? SHOT_DURATION_MIN_SEC);
-  const maxShot = Number(opts.maxSec ?? SHOT_DURATION_MAX_SEC);
+  const isFlow = cleanStr(opts.engine || '').toLowerCase() === 'flow';
+  const minShot = Number(opts.minSec ?? (isFlow ? CUT_DURATION_HARD_MIN_SEC : SHOT_DURATION_MIN_SEC));
+  const maxShot = Number(opts.maxSec ?? (isFlow ? getSegmentCapSec('flow') : SHOT_DURATION_MAX_SEC));
   const d = Number(durationSec);
   const estimate = estimateDialogueDuration(dialogue, opts);
   const errors = [];
@@ -210,8 +261,26 @@ export function validateShotDuration(durationSec, dialogue = '', opts = {}) {
     });
   }
 
+  // Flow: segment budget is chars/4.5 total; a per-shot 1s action buffer
+  // would double-count inside one generation segment.
+  const flowMinSec = estimate.effectiveChars / CHINESE_CHARS_PER_SEC_MAX;
+  const flowTightSec = estimate.effectiveChars / CHINESE_CHARS_PER_SEC_NOMINAL;
   if (Number.isFinite(d) && d > 0 && estimate.effectiveChars > 0) {
-    if (d < estimate.minSec) {
+    if (isFlow && d < flowMinSec - 1e-6) {
+      errors.push({
+        code: 'DIALOGUE_TOO_LONG_FOR_DURATION',
+        message: `台词约 ${estimate.cjkChars} 字（Flow 上限 ${CHINESE_CHARS_PER_SEC_MAX} 字/秒，最短需 ${flowMinSec.toFixed(2)}s），当前单镜 ${d}s 说不完`,
+        durationSec: d,
+        minNeededSec: Math.round(flowMinSec * 100) / 100,
+        maxNeededSec: Math.round(flowTightSec * 100) / 100,
+      });
+    } else if (isFlow && d < flowTightSec) {
+      warnings.push({
+        code: 'DIALOGUE_TIGHT_PACING',
+        message: `台词约 ${estimate.cjkChars} 字，Flow 语速偏紧（${(estimate.effectiveChars / d).toFixed(2)} 字/秒）`,
+        durationSec: d,
+      });
+    } else if (!isFlow && d < estimate.minSec) {
       errors.push({
         code: 'DIALOGUE_TOO_LONG_FOR_DURATION',
         message: `台词约 ${estimate.cjkChars} 字（估算最短需 ${estimate.minSec}s），当前单镜 ${d}s 说不完`,
@@ -219,7 +288,7 @@ export function validateShotDuration(durationSec, dialogue = '', opts = {}) {
         minNeededSec: estimate.minSec,
         maxNeededSec: estimate.maxSec,
       });
-    } else if (d < estimate.maxSec) {
+    } else if (!isFlow && d < estimate.maxSec) {
       warnings.push({
         code: 'DIALOGUE_TIGHT_PACING',
         message: `台词约 ${estimate.cjkChars} 字，建议 ${estimate.minSec}-${estimate.maxSec}s，当前 ${d}s 语速偏紧`,
@@ -357,10 +426,14 @@ export function detectStaticImageMotionTerms(imagePrompt = '') {
 /**
  * Builds continuous 3-second timed segments and 【镜头N】 mappings for a storyboard block.
  */
-export function buildTimedSegments(block = {}) {
+export function buildTimedSegments(block = {}, opts = {}) {
   const rawShots = Array.isArray(block.shots) ? block.shots : [];
-  const defaultScene = block.scene ? normalizeAtRef(block.scene) : '';
-  const defaultChars = uniqueStrings((block.characters || []).map(normalizeAtRef));
+  const engine = cleanStr(opts.engine || block.engine || '').toLowerCase();
+  const alignActual = engine === 'flow' || opts.alignToActualDuration === true;
+  const defaultSceneRaw = cleanStr(block.scene || '').replace(/^@+/, '').split(/[·・]/)[0];
+  const defaultScene = defaultSceneRaw ? normalizeAtRef(defaultSceneRaw) : '';
+  const defaultChars = uniqueStrings((block.characters || [])
+    .map((c) => normalizeAtRef(typeof c === 'string' ? c : (c?.name || ''))));
   const shots = rawShots.map((s, idx) => {
     const norm = normalizeShotFields(s, idx);
     if (!norm.scene && defaultScene) norm.scene = defaultScene;
@@ -379,10 +452,14 @@ export function buildTimedSegments(block = {}) {
     const dialogueParts = sh.dialogue && segCount > 1 ? splitDialogueAcrossSegments(sh.dialogue, segCount) : [sh.dialogue];
 
     for (let k = 0; k < segCount; k += 1) {
-      const startSec = cursorSec;
-      const endSec = cursorSec + SEGMENT_SEC;
+      // Flow mode: sub-beats tile the shot's real duration (never inflate
+      // 14.62s to 21s by rounding every shot up to a 3s multiple).
+      const subDur = alignActual ? sh.durationSec / segCount : SEGMENT_SEC;
+      const startSec = Math.round(cursorSec * 1000) / 1000;
+      const endSec = Math.round((cursorSec + subDur) * 1000) / 1000;
       cursorSec = endSec;
-      const timeRange = `${startSec}-${endSec}s`;
+      const fmt = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
+      const timeRange = `${fmt(startSec)}-${fmt(endSec)}s`;
       assignedRanges.push(timeRange);
 
       const charList = sh.characters.length > 0 ? sh.characters.join(' ') : '';
@@ -450,13 +527,15 @@ export function buildTimedSegments(block = {}) {
 function splitDialogueAcrossSegments(dialogue, segCount) {
   const s = cleanStr(dialogue);
   if (!s || segCount <= 1) return [s];
-  const clauses = s.split(/(?<=[，。！？；,.!?;])/).map((c) => c.trim()).filter(Boolean);
+  let clauses = s.split(/(?<=[，。！？；,.!?;])/).map((c) => c.trim()).filter(Boolean);
   if (clauses.length <= 1) {
-    const mid = Math.ceil(s.length / segCount);
-    const out = [];
-    for (let i = 0; i < segCount; i += 1) {
-      out.push(s.slice(i * mid, (i + 1) * mid));
-    }
+    clauses = s.split(/(?<=[，,、：:])/).map((c) => c.trim()).filter(Boolean);
+  }
+  if (clauses.length <= 1) {
+    // Single unpunctuated clause: keep it whole in the first sub-beat.
+    // Never hard-slice mid-phrase (秀竹峰挑水的活儿|便由你来负责了).
+    const out = Array.from({ length: segCount }, () => '');
+    out[0] = s;
     return out;
   }
   const out = Array.from({ length: segCount }, () => '');
@@ -470,13 +549,50 @@ function splitDialogueAcrossSegments(dialogue, segCount) {
 /**
  * Validates storyboard block duration (8-15s), single-scene rule, and 【镜头N】 -> 1-2 segment mapping.
  */
-export function validateStoryboardBlock(block = {}, built = null) {
-  const data = built || buildTimedSegments(block);
+export function validateStoryboardBlock(block = {}, built = null, opts = {}) {
+  const engine = cleanStr(opts.engine || block.engine || '').toLowerCase();
+  const data = built || buildTimedSegments(block, opts);
   const errors = [];
   const warnings = [];
   const totalSec = data.totalDurationSec;
 
-  if (totalSec < BLOCK_DURATION_MIN_SEC || totalSec > BLOCK_DURATION_MAX_SEC) {
+  if (engine === 'flow') {
+    // Flow generation segment: (0, 8s], no 8s floor — short single-scene
+    // action segments are legal, dialogue chars capped at 29 (warn >24).
+    const capSec = getSegmentCapSec('flow');
+    if (!(totalSec > 0) || totalSec > capSec + 1e-6) {
+      errors.push({
+        code: 'FLOW_SEGMENT_DURATION_OUT_OF_RANGE',
+        message: `Flow 生成段时长 ${totalSec}s 超出允许范围（0-${capSec} 秒），需拆段`,
+        totalDurationSec: totalSec,
+        maxSec: capSec,
+      });
+    }
+    const dialogueChars = data.shots.reduce(
+      (a, sh) => a + countDialogueUnits(sh.dialogue).effectiveChars, 0);
+    if (dialogueChars > FLOW_MAX_CHARS_HARD) {
+      errors.push({
+        code: 'FLOW_SEGMENT_CHARS_EXCEEDED',
+        message: `Flow 生成段台词 ${dialogueChars} 字超过硬上限 ${FLOW_MAX_CHARS_HARD} 字，需拆段`,
+        dialogueChars,
+        maxChars: FLOW_MAX_CHARS_HARD,
+      });
+    } else if (dialogueChars > FLOW_MAX_CHARS_RECOMMENDED) {
+      warnings.push({
+        code: 'FLOW_SEGMENT_CHARS_TIGHT',
+        message: `Flow 生成段台词 ${dialogueChars} 字超过推荐上限 ${FLOW_MAX_CHARS_RECOMMENDED} 字，语速偏紧`,
+        dialogueChars,
+      });
+    }
+    if (totalSec < 4.5 && block.segmentType !== 'action_only' && block.allowShort !== true
+      && dialogueChars > 0) {
+      warnings.push({
+        code: 'FLOW_SEGMENT_SHORT',
+        message: `Flow 生成段仅 ${totalSec}s 且有对白，易空尾，建议合并同场镜头或标记 allowShort`,
+        totalDurationSec: totalSec,
+      });
+    }
+  } else if (totalSec < BLOCK_DURATION_MIN_SEC || totalSec > BLOCK_DURATION_MAX_SEC) {
     errors.push({
       code: 'BLOCK_DURATION_OUT_OF_RANGE',
       message: `分镜段落总时长 ${totalSec}s 超出允许范围（${BLOCK_DURATION_MIN_SEC}-${BLOCK_DURATION_MAX_SEC} 秒）`,
@@ -524,10 +640,38 @@ export function validateStoryboardBlock(block = {}, built = null) {
 export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
   const firstShotRaw = Array.isArray(shotOrBlock.shots) ? shotOrBlock.shots[0] || {} : shotOrBlock;
   const sh = normalizeShotFields(firstShotRaw, 0);
-  const scene = sh.scene || (shotOrBlock.scene ? normalizeAtRef(shotOrBlock.scene) : '');
+  const blockSceneBare = cleanStr(shotOrBlock.scene || '').replace(/^@+/, '').split(/[·・]/)[0];
+  const scene = sh.scene || (blockSceneBare ? normalizeAtRef(blockSceneBare) : '');
   const chars = sh.characters.length > 0
     ? sh.characters
-    : uniqueStrings((shotOrBlock.characters || []).map(normalizeAtRef));
+    : uniqueStrings((shotOrBlock.characters || [])
+      .map((c) => normalizeAtRef(typeof c === 'string' ? c : (c?.name || ''))));
+  const sceneTimeOfDay = sh.timeOfDay
+    || cleanStr(shotOrBlock.timeOfDay || shotOrBlock.time || '');
+  // Manifest assets are first-class: no manual card reshaping required.
+  const lockOpts = {
+    ...opts,
+    characterCards: opts.characterCards || opts.manifest?.characters,
+    sceneCards: opts.sceneCards || opts.manifest?.scenes,
+    sceneTimeOfDay,
+  };
+  const sceneLockPreview = scene ? resolveSceneLock(scene, lockOpts) : null;
+  const genericLighting = /(自然侧光主照|侧逆暖光点亮轮廓|自然主光与层次轮廓光)/.test(sh.lighting);
+  const lighting = (sh.lighting && !genericLighting)
+    ? sh.lighting
+    : (sceneLockPreview?.lighting || sh.lighting || sh.atmosphere || shotOrBlock.atmosphere || '窗侧天光主照，室内明暗层次分明');
+  // First-frame body: static source action/posture/props, sanitized of
+  // dynamic process clauses. This is the picture, not just lock metadata.
+  const firstFrame = sanitizeFirstFrameAction(sh.firstFrameAction || sh.action)
+    || sanitizeFirstFrameAction(sh.visual.replace(/^[^：:]{0,24}[：:]/, ''));
+  const extrasText = sh.extras.length > 0
+    ? sh.extras.map((e) => `${e.label}${e.activity || ''}`).join('，')
+    : '';
+  const shotProps = mergePropRecords([
+    ...(Array.isArray(opts.props) ? opts.props : []),
+    ...sh.props,
+    ...((opts.autoExtractProps === true || opts.manifest) ? extractPropsFromText(sh.action) : []),
+  ]);
 
   const basePrompt = sh.image_prompt && !opts.forceRebuild
     ? sh.image_prompt
@@ -535,8 +679,11 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       `[首帧静态画面 / image_prompt]`,
       scene ? `场景锚点：${scene}${sh.sceneAnchor ? `（${sh.sceneAnchor}）` : ''}` : '场景锚点：待填',
       chars.length > 0 ? `出场人物：${chars.join(' ')}${sh.styling ? `（造型：${sh.styling}）` : ''}` : '出场人物：待填',
-      `构图景别：${sh.composition || `${sh.camera}，静态定格首帧构图`}`,
-      `光影影调：${sh.lighting || sh.atmosphere || shotOrBlock.atmosphere || '自然主光与层次轮廓光，画面干净清晰'}`,
+      ...(firstFrame ? [`首帧画面：${firstFrame}${sh.expression && !firstFrame.includes(sh.expression) ? `，${sh.expression}` : ''}`] : []),
+      ...(sh.blocking && chars.length > 1 ? [`站位视线：${sh.blocking}${sh.eyeline ? `，视线${sh.eyeline}` : ''}`] : []),
+      ...(extrasText ? [`群演背景：${extrasText}`] : []),
+      `构图景别：${sh.composition || `${sh.shotSize ? `${sh.shotSize} ` : ''}${sh.camera}，静态定格首帧构图`}`,
+      `光影影调：${lighting}`,
       `画面约束：静止首帧，人物姿态与道具位置清晰稳定，无动态残影与过程动作描述`,
     ].join('\n');
 
@@ -550,6 +697,8 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
     || Array.isArray(opts.sceneCards)
     || Boolean(opts.sceneInfo)
     || Array.isArray(opts.nodes)
+    || Boolean(opts.manifest)
+    || shotProps.length > 0
   );
 
   if (!shouldLock) {
@@ -557,6 +706,7 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       image_prompt: basePrompt,
       characterLocks: [],
       sceneLock: null,
+      propLocks: [],
       lockHash: '',
       warnings: [],
       validation: validateImagePromptLocks(basePrompt, { characters: [], scene: null }),
@@ -564,13 +714,13 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
   }
 
   return composeLockedImagePrompt(basePrompt, {
-    ...opts,
+    ...lockOpts,
     characters: chars,
     scene: scene || null,
+    props: shotProps,
     shotId: sh.shotId,
     shotStyling: sh.styling || cleanStr(shotOrBlock.styling || ''),
     sceneAnchor: sh.sceneAnchor || cleanStr(shotOrBlock.sceneAnchor || ''),
-    sceneTimeOfDay: cleanStr(firstShotRaw.timeOfDay || firstShotRaw.time || shotOrBlock.timeOfDay || shotOrBlock.time || ''),
   });
 }
 
@@ -616,8 +766,8 @@ export function buildVideoPrompt(block = {}, built = null) {
  * End-to-end generator producing dual prompts + full structured validation summary.
  */
 export function generateHuobaoDualPrompts(block = {}, opts = {}) {
-  const built = buildTimedSegments(block);
-  const blockValidation = validateStoryboardBlock(block, built);
+  const built = buildTimedSegments(block, opts);
+  const blockValidation = validateStoryboardBlock(block, built, opts);
 
   const shotDurationResults = built.shots.map((sh) => ({
     shotIndex: sh.shotIndex,
@@ -662,6 +812,8 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     || Array.isArray(opts.sceneCards)
     || Boolean(opts.sceneInfo)
     || Array.isArray(opts.nodes)
+    || Boolean(opts.manifest)
+    || Array.isArray(opts.props)
   );
   const lockWarnings = emitLockWarnings ? lockResult.warnings : [];
   const allWarnings = [
@@ -672,8 +824,10 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
   ];
 
   const headerChars = uniqueStrings(
-    built.shots.flatMap((s) => s.characters).concat((block.characters || []).map(normalizeAtRef))
+    built.shots.flatMap((s) => s.characters).concat((block.characters || [])
+      .map((c) => normalizeAtRef(typeof c === 'string' ? c : (c?.name || ''))))
   );
+  const sensitiveGate = evaluateSensitiveGate(complianceText, opts);
   const scenesUsed = blockValidation.scenesUsed;
 
   return {
@@ -698,7 +852,143 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     blockValidation,
     shotDurationResults,
     compliance,
+    sensitiveGate,
     errors: allErrors,
     warnings: allWarnings,
+  };
+}
+
+/**
+ * One-stop manifest -> locked prompts. Assets in manifest.characters /
+ * scenes / props (lock/age/wardrobe[]/lighting/timeOfDay) feed the locks
+ * directly; props are auto-extracted from shot actions and merged into a
+ * single registry so the same prop locks identically across shots.
+ * opts: { engine='flow', shots, segments, board, autoExtractProps=true,
+ *         includeSceneProps=false, strictPropFields=false }
+ */
+export function buildShotPromptsFromManifest(manifest = {}, opts = {}) {
+  const engine = cleanStr(opts.engine || 'flow').toLowerCase();
+  const rawShots = opts.shots || manifest.shots || opts.board?.shots || [];
+  const rawSegments = opts.segments || manifest.segments || opts.board?.segments || null;
+  const autoExtract = opts.autoExtractProps !== false;
+
+  const explicitProps = [...(manifest.props || []), ...(opts.props || [])];
+  const extracted = autoExtract
+    ? rawShots.flatMap((sh) => extractPropsFromText(cleanStr(sh.action || '')))
+    : [];
+  const sceneExtracted = (autoExtract && opts.includeSceneProps)
+    ? (manifest.scenes || []).flatMap((sc) => extractPropsFromText(cleanStr(sc.lock || '')))
+    : [];
+  // Scene-lock text also completes fields of action-mentioned props
+  // (空房间 lock 铁制大碗 -> 铁碗 material/size) without attaching scene-only props.
+  const sceneFieldFill = autoExtract
+    ? (manifest.scenes || []).flatMap((sc) => extractPropsFromText(cleanStr(sc.lock || '')))
+    : [];
+  const propCards = mergePropRecords([...explicitProps, ...extracted, ...sceneFieldFill, ...sceneExtracted])
+    .filter((pr) => explicitProps.some((e) => cleanStr(e.name) === pr.name)
+      || extracted.some((e) => e.name === pr.name)
+      || sceneExtracted.some((e) => e.name === pr.name));
+  const propByName = new Map(propCards.map((pr) => [pr.name, pr]));
+
+  const shotResults = rawShots.map((raw, idx) => {
+    const norm = normalizeShotFields(raw, idx);
+    const mentionedProps = mergePropRecords([
+      ...norm.props,
+      ...(autoExtract ? extractPropsFromText(norm.action) : []),
+    ]).map((pr) => propByName.get(pr.name) || pr);
+    const lockResult = buildImagePromptWithLocks(raw, {
+      ...opts,
+      engine,
+      manifest,
+      props: mentionedProps,
+      forceRebuild: opts.forceRebuild !== false,
+    });
+    const sensitiveGate = evaluateSensitiveGate(lockResult.image_prompt, opts);
+    return {
+      shotId: norm.shotId,
+      scene: norm.scene,
+      sceneLocation: norm.sceneLocation,
+      timeOfDay: norm.timeOfDay,
+      characters: norm.characters,
+      extras: norm.extras,
+      crowdMode: norm.crowdMode,
+      props: mentionedProps.map((pr) => pr.name),
+      action: norm.action,
+      dialogue: norm.dialogue,
+      durationSec: norm.durationSec,
+      segmentId: norm.segmentId,
+      image_prompt: lockResult.image_prompt,
+      characterLocks: lockResult.characterLocks,
+      sceneLock: lockResult.sceneLock,
+      propLocks: lockResult.propLocks,
+      lockHash: lockResult.lockHash,
+      warnings: lockResult.warnings,
+      validation: lockResult.validation,
+      sensitiveGate,
+    };
+  });
+
+  const segmentDefs = rawSegments && rawSegments.length > 0
+    ? rawSegments.map((seg) => ({
+      segmentId: cleanStr(seg.segmentId || seg.id),
+      segmentType: cleanStr(seg.segmentType || ''),
+      allowShort: seg.allowShort === true,
+      shots: Array.isArray(seg.shots) && seg.shots.length > 0
+        ? seg.shots
+        : rawShots.filter((sh) => cleanStr(sh.segmentId) === cleanStr(seg.segmentId || seg.id)),
+    }))
+    : [{ segmentId: 'SEG01', segmentType: '', allowShort: false, shots: rawShots }];
+
+  const segmentResults = segmentDefs.filter((seg) => seg.shots.length > 0).map((seg) => {
+    const segProps = mergePropRecords(seg.shots.flatMap((sh) => {
+      const norm = normalizeShotFields(sh, 0);
+      return [...norm.props, ...(autoExtract ? extractPropsFromText(norm.action) : [])];
+    })).map((pr) => propByName.get(pr.name) || pr);
+    const first = normalizeShotFields(seg.shots[0], 0);
+    const dual = generateHuobaoDualPrompts({
+      scene: first.scene,
+      characters: [...new Set(seg.shots.flatMap((sh) => normalizeShotFields(sh, 0).characters))],
+      shots: seg.shots,
+      segmentType: seg.segmentType,
+      allowShort: seg.allowShort,
+      engine,
+    }, { ...opts, engine, manifest, props: segProps, forceRebuild: true });
+    return {
+      segmentId: seg.segmentId,
+      segmentType: seg.segmentType,
+      durationSec: dual.meta.totalDurationSec,
+      timelineDurationSec: dual.meta.timelineDurationSec,
+      shotIds: seg.shots.map((sh, i) => normalizeShotFields(sh, i).shotId),
+      image_prompt: dual.image_prompt,
+      video_prompt: dual.video_prompt,
+      validation: dual.blockValidation,
+      sensitiveGate: dual.sensitiveGate,
+      ok: dual.ok,
+      errors: dual.errors,
+      warnings: dual.warnings,
+    };
+  });
+
+  const crossShotConsistency = checkCrossShotLockConsistency(shotResults);
+  const warnings = [
+    ...shotResults.flatMap((sh) => sh.warnings.map((w) => ({ ...w, shotId: sh.shotId }))),
+    ...segmentResults.flatMap((seg) => seg.warnings.map((w) => ({ ...w, segmentId: seg.segmentId }))),
+  ];
+  return {
+    engine,
+    propCards,
+    shots: shotResults,
+    segments: segmentResults,
+    crossShotConsistency,
+    warnings,
+    stats: {
+      shotCount: shotResults.length,
+      segmentCount: segmentResults.length,
+      propCount: propCards.length,
+      pendingPropFields: propCards.reduce(
+        (a, pr) => a + ['material', 'color', 'size'].filter((f) => !cleanStr(pr[f])).length, 0),
+      sensitiveWarnings: shotResults.reduce((a, sh) => a + sh.sensitiveGate.warningCount, 0),
+      sensitiveBlocked: shotResults.some((sh) => sh.sensitiveGate.blocked),
+    },
   };
 }

@@ -114,10 +114,21 @@ const SENSITIVE_RULES = Object.freeze([
 
   // --- minor_risk ---
   {
+    ruleId: 'mr_minor_exact_age',
+    category: 'minor_risk',
+    severity: 'medium',
+    scanScope: 'prompt_all',
+    pattern: /(?<![0-9])(?:[0-9]|1[0-7])\s*岁(?!\s*以上)|(?<![二三四五六七八九十百])(?:十[一二三四五六七]|十|[一二三四五六七八九])\s*岁(?!\s*以上)/g,
+    reason: '生图/视频提示词写确切未成年岁数易触发平台未成年审核（Flow 实测拦截），锁定块内同样生效。',
+    suggestion: '少年',
+    preserveNote: '年龄模糊化为年龄段，保留少年感与弱者处境；台词原文中的岁数不动，只改提示词与角色锁。',
+  },
+  {
     ruleId: 'mr_minor_harm',
     category: 'minor_risk',
     severity: 'high',
-    pattern: /(?:未成年|小学生|初中生|儿童|幼童|少女)(?:[^。！？\n]{0,10})(?:裸露|性感|诱惑|殴打|霸凌|凌虐|血泊|持刀|自杀|抽烟|喝酒)/g,
+    scanScope: 'prompt_all',
+    pattern: /(?:未成年|小学生|初中生|儿童|幼童|少女|少年)(?:[^。！？\n]{0,10})(?:裸露|赤裸|赤膊|性感|诱惑|殴打|霸凌|凌虐|血泊|持刀|自杀|抽烟|喝酒)/g,
     reason: '未成年角色与成人化、暴力或危险行为并置，极易触发严格风控。',
     suggestion: '将人物设定调整为成年角色，或改为克制的校园争执远景背影与情绪特写',
     preserveNote: '保留青春冲突或弱者处境的叙事功能，规避未成年敏感风险。',
@@ -183,9 +194,20 @@ const SENSITIVE_RULES = Object.freeze([
 
   // --- explicit_content ---
   {
+    ruleId: 'ec_bare_chest',
+    category: 'explicit_content',
+    severity: 'medium',
+    scanScope: 'prompt_all',
+    pattern: /赤裸上半身|赤裸上身|裸露上身|赤裸|赤膊|光着膀子|光膀子|袒胸露背|裸身/g,
+    reason: '赤裸/赤膊等裸露上身表述在生图/视频平台易触发审核，锁定块内同样会被模型读到。',
+    suggestion: '粗布短打敞怀，露出古铜色肩线与汗光',
+    preserveNote: '用正向着装描写保留粗粝汉子形象与力量感，或改背影远景/门框遮挡空镜。',
+  },
+  {
     ruleId: 'ec_explicit_sex',
     category: 'explicit_content',
     severity: 'high',
+    scanScope: 'prompt_all',
     pattern: /赤身裸体|全身裸露|激情床戏|脱光衣服|做爱|露点|走光特写/g,
     reason: '直白的裸露或情色动作描述属于生图/视频平台明确禁止项。',
     suggestion: '暖色台灯映照窗帘轻曳，镜头停留在叠放整齐的外衣与交叠的影子',
@@ -325,6 +347,17 @@ export function detectSensitivePhrases(inputText = '', options = {}) {
   const ignoredSet = normalizeIgnoredSet(options.ignoredIds);
   const metadataRanges = skipMetadata ? buildMetadataMask(originalText) : [];
 
+  // Dialogue verbatim protection: hits inside quoted dialogue are reported
+  // but never auto-rewritten (台词原文一个标点不动).
+  const dialogueRanges = [];
+  {
+    const dqRe = /[“「『"]([^”」』"\n]*)[”」』"]/g;
+    let dm;
+    while ((dm = dqRe.exec(originalText)) !== null) {
+      dialogueRanges.push({ start: dm.index, end: dm.index + dm[0].length });
+    }
+  }
+
   const rawMatches = [];
   for (let rIdx = 0; rIdx < SENSITIVE_RULES.length; rIdx += 1) {
     const rule = SENSITIVE_RULES[rIdx];
@@ -338,9 +371,13 @@ export function detectSensitivePhrases(inputText = '', options = {}) {
         re.lastIndex += 1;
         continue;
       }
-      if (skipMetadata && overlapsRange(start, end, metadataRanges)) {
+      // Scoped scanning: body rules keep the metadata-lock exemption;
+      // prompt_all rules (minor age / bare chest / explicit) pierce lock
+      // blocks because the image model reads them too.
+      if (skipMetadata && rule.scanScope !== 'prompt_all' && overlapsRange(start, end, metadataRanges)) {
         continue;
       }
+      const inDialogue = overlapsRange(start, end, dialogueRanges);
       rawMatches.push({
         ruleId: rule.ruleId,
         category: rule.category,
@@ -353,6 +390,9 @@ export function detectSensitivePhrases(inputText = '', options = {}) {
         reason: rule.reason,
         suggestion: rule.suggestion,
         preserveNote: rule.preserveNote,
+        inMetadata: overlapsRange(start, end, metadataRanges),
+        inDialogue,
+        autoRewriteAllowed: !inDialogue,
       });
       if (m.index === re.lastIndex) re.lastIndex += 1;
     }
@@ -414,6 +454,9 @@ export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = []
   if (!target || typeof target.start !== 'number' || typeof target.end !== 'number') {
     return { text: source, applied: false, reason: 'finding_not_found' };
   }
+  if (target.autoRewriteAllowed === false) {
+    return { text: source, applied: false, reason: 'dialogue_verbatim_protected' };
+  }
   const replacement = typeof target.suggestion === 'string' ? target.suggestion : '';
   if (!replacement) {
     return { text: source, applied: false, reason: 'empty_suggestion' };
@@ -449,7 +492,7 @@ export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
 
   const candidates = findings
     .filter((f) => {
-      if (!f || f.ignored) return false;
+      if (!f || f.ignored || f.autoRewriteAllowed === false) return false;
       if (f.id && ignoredSet.has(String(f.id))) return false;
       if (typeof f.start !== 'number' || typeof f.end !== 'number') return false;
       if (!f.suggestion || typeof f.suggestion !== 'string') return false;
@@ -486,13 +529,22 @@ export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
   };
 }
 
-/** Save/order gate: high severity must be rewritten or explicitly confirmed. */
+/**
+ * Save/order gate: high severity blocks unless explicitly confirmed;
+ * medium severity (exact minor age, bare chest) warns with rewrite
+ * suggestions and only blocks under opts.blockOnMedium (strict pre-gen mode).
+ */
 export function evaluateSensitiveGate(text='', opts={}) {
   const report = detectSensitivePhrases(text, opts);
   const highCount = report.summary?.high ?? report.highCount ?? report.findings?.filter((f)=>f.severity==='high'&&!f.ignored).length ?? 0;
+  const mediumCount = report.summary?.medium ?? report.mediumCount ?? 0;
   const confirmed = opts.confirmed === true || opts.sensitiveConfirmed === true;
-  return { ok: highCount===0 || confirmed, blocked: highCount>0 && !confirmed,
-    highCount, mediumCount: report.summary?.medium ?? report.mediumCount ?? 0, findings: report.findings || [], report };
+  const blocked = !confirmed && (highCount > 0 || (opts.blockOnMedium === true && mediumCount > 0));
+  return { ok: !blocked, blocked,
+    warn: mediumCount > 0, warningCount: mediumCount,
+    highCount, mediumCount,
+    suggestions: (report.findings || []).filter((f) => !f.ignored),
+    findings: report.findings || [], report };
 }
 export default {
   SENSITIVE_CATEGORIES,

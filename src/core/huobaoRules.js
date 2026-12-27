@@ -31,6 +31,18 @@ export function getSegmentCapSec(engine = 'flow') {
   const key = String(engine || 'flow').trim().toLowerCase().replace(/[\s-]/g, '_');
   return SEGMENT_CAPS_SEC[key] ?? FLOW_CLIP_SEC;
 }
+// Dialogue char caps per generation segment (aligned with emptyTailGuard:
+// hard = floor((capSec - 1.5) * 4.5), recommended = floor((capSec - 2) * 4.0)).
+export const FLOW_MAX_CHARS_HARD = Math.floor((FLOW_CLIP_SEC - 1.5) * 4.5); // 29 @ 8s
+export const FLOW_MAX_CHARS_RECOMMENDED = Math.floor((FLOW_CLIP_SEC - 2.0) * 4.0); // 24 @ 8s
+export function getSegmentCharCaps(engine = 'flow') {
+  const capSec = getSegmentCapSec(engine);
+  return {
+    capSec,
+    hard: Math.max(0, Math.floor((capSec - 1.5) * 4.5)),
+    recommended: Math.max(0, Math.floor((capSec - 2.0) * 4.0)),
+  };
+}
 export function classifyDurationLayer(durationSec, engine = 'flow') {
   const d = Number(durationSec);
   if (!Number.isFinite(d) || d <= 0) return { layer: 'invalid', ok: false, capSec: getSegmentCapSec(engine) };

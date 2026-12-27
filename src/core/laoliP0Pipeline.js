@@ -11,6 +11,8 @@
  * 所有函数不修改入参，不使用随机数/时钟/IO/模型调用。
  */
 
+import { deriveWardrobeFromLock, extractPropsFromText, timeBucketOf } from './imagePromptLock.js';
+
 export const LAOLI_P0_SCHEMA_VERSION = '1.0.0';
 
 export const NINE_FIELDS = Object.freeze([
@@ -284,7 +286,7 @@ function normalizeKnownCharacters(rawChars) {
   const names = [];
   const aliasToName = new Map();
   const profileMap = new Map();
-  if (!Array.isArray(rawChars)) return { names, aliasToName, profileMap };
+  if (!Array.isArray(rawChars)) return { names, aliasToName, profileMap, descriptorAliases: new Set() };
   for (const item of rawChars) {
     if (typeof item === 'string') {
       const n = cleanStr(item);
@@ -304,8 +306,10 @@ function normalizeKnownCharacters(rawChars) {
       profileMap.set(n, {
         name: n,
         aliases,
+        age: item.age ?? '',
         ageBand: cleanStr(item.ageBand) || ageBandFromAge(item.age) || ageBandFromLockText(lockText),
-        wardrobe: cleanStr(Array.isArray(item.wardrobe) ? item.wardrobe.join('、') : (item.wardrobe || item.outfit)),
+        wardrobe: cleanStr(Array.isArray(item.wardrobe) ? item.wardrobe.join('、') : (item.wardrobe || item.outfit))
+          || deriveWardrobeFromLock(lockText),
         voice: cleanStr(item.voice),
         role: cleanStr(item.role),
         lock: lockText,
@@ -322,12 +326,16 @@ function normalizeKnownCharacters(rawChars) {
     ['中年人', (p) => p.ageBand === '中年'],
     ['老者', (p) => p.ageBand === '老年'],
   ];
+  const descriptorAliases = new Set();
   for (const [alias, pred] of descriptors) {
     if (aliasToName.has(alias)) continue;
     const hits = names.filter((n) => pred(profileMap.get(n) || {}));
-    if (hits.length === 1) aliasToName.set(alias, hits[0]);
+    if (hits.length === 1) {
+      aliasToName.set(alias, hits[0]);
+      descriptorAliases.add(alias);
+    }
   }
-  return { names, aliasToName, profileMap };
+  return { names, aliasToName, profileMap, descriptorAliases };
 }
 
 function isValidSpeakerCandidate(name) {
@@ -357,6 +365,55 @@ function resolveKnownInText(snippet, known) {
     }
   }
   return best ? known.aliasToName.get(best) : '';
+}
+
+const CROWD_RE = /(周围|四周|旁边|围观|满堂|满座|堂下|席间|身后|门口)?的?(杂役|围观)?(汉子|人群|众人|百姓|宾客|路人|弟子|衙役|兵丁|小厮|丫鬟|观众|大家)(们)?/g;
+const CROWD_INHERENT = new Set(['人群', '众人', '百姓', '宾客', '观众', '大家']);
+/**
+ * Resolves ALL co-frame characters in a snippet (not just the last mention):
+ * crowd phrases are masked first so 周围汉子 never resolves to a named 汉子,
+ * then explicit names/aliases, then unique descriptor aliases (少年/汉子).
+ * Returns names in first-appearance order plus crowd extras.
+ */
+function resolveAllKnownInText(snippet, known) {
+  const text = cleanStr(snippet);
+  const extras = [];
+  const masked = [];
+  if (!text) return { names: [], extras };
+  CROWD_RE.lastIndex = 0;
+  let cm;
+  while ((cm = CROWD_RE.exec(text)) !== null) {
+    const [full, qualifier, , noun, men] = cm;
+    if (!qualifier && !men && !CROWD_INHERENT.has(noun)) continue;
+    const tail = text.slice(cm.index + full.length).split(/[，。！？；]/)[0] || '';
+    extras.push({
+      label: full,
+      activity: cleanStr(tail).slice(0, 12),
+      where: qualifier || '背景',
+    });
+    masked.push([cm.index, cm.index + full.length]);
+  }
+  const inMasked = (s, e) => masked.some(([a, b]) => s < b && e > a);
+  const hits = [];
+  const aliases = [...known.aliasToName.entries()]
+    .sort((a, b) => b[0].length - a[0].length);
+  const taken = [...masked];
+  for (const [alias, name] of aliases) {
+    let from = 0;
+    for (;;) {
+      const idx = text.indexOf(alias, from);
+      if (idx < 0) break;
+      from = idx + alias.length;
+      if (inMasked(idx, idx + alias.length)) continue;
+      if (taken.some(([a, b]) => idx < b && idx + alias.length > a)) continue;
+      taken.push([idx, idx + alias.length]);
+      hits.push({ name, alias, start: idx, descriptor: Boolean(known.descriptorAliases?.has(alias)) });
+    }
+  }
+  hits.sort((a, b) => a.start - b.start);
+  const names = [];
+  for (const h of hits) if (!names.includes(h.name)) names.push(h.name);
+  return { names, extras };
 }
 
 function refineCandidateName(raw, known) {
@@ -785,9 +842,10 @@ export function generateScriptFromNovel(text, options = {}) {
           }
           const actionText = s.text;
           if (!isPureSpeechTag(actionText)) {
-            // Track any known character mentioned in narration
-            const knownHit = resolveKnownInText(actionText, known);
-            if (knownHit) discoveredNames.add(knownHit);
+            // Track ALL known characters mentioned in narration (co-frame),
+            // not just the last one — 韩老三领少年 must keep both.
+            const resolved = resolveAllKnownInText(actionText, known);
+            for (const n of resolved.names) discoveredNames.add(n);
             allBeats.push({
               beatId: `B${String(allBeats.length + 1).padStart(3, '0')}`,
               index: allBeats.length,
@@ -798,6 +856,8 @@ export function generateScriptFromNovel(text, options = {}) {
               dialogue: '',
               action: actionText,
               rawText: actionText,
+              mentionedCharacters: resolved.names,
+              extras: resolved.extras,
               sourceSpan: { start: baseOffset + tok.start + s.start, end: baseOffset + tok.start + s.end },
             });
           }
@@ -893,8 +953,9 @@ export function generateScriptFromNovel(text, options = {}) {
     const scCharsSet = new Set();
     for (const b of curBeats) {
       if (b.speaker) scCharsSet.add(b.speaker);
-      const hit = resolveKnownInText(b.rawText, known);
-      if (hit) scCharsSet.add(hit);
+      for (const n of (b.mentionedCharacters || resolveAllKnownInText(b.rawText, known).names)) {
+        scCharsSet.add(n);
+      }
     }
     if (scCharsSet.size === 0 && discoveredNames.size > 0) {
       scCharsSet.add([...discoveredNames][0]);
@@ -981,10 +1042,12 @@ export function generateScriptFromNovel(text, options = {}) {
     characterProfiles[name] = {
       name,
       aliases: base.aliases || [],
+      age: base.age ?? '',
       ageBand,
       wardrobe,
       voice,
       role: base.role || '',
+      lock: base.lock || '',
     };
   }
 
@@ -1127,7 +1190,7 @@ function pickDistinctPerf(usedSet, index, isDialogue) {
 }
 
 function buildDefaultColorTone(timeOfDay, opts = {}) {
-  const isNight = /夜|晚|黑|晨|晓/.test(cleanStr(timeOfDay));
+  const isNight = timeBucketOf(timeOfDay) === 'NIGHT';
   return {
     palette: cleanStr(opts.palette) || (isNight ? '冷蓝灰与琥珀点光' : '低饱和暖灰与木棕'),
     colorTempK: finiteNum(opts.colorTempK) ?? (isNight ? 3600 : 5400),
@@ -1136,6 +1199,45 @@ function buildDefaultColorTone(timeOfDay, opts = {}) {
     grain: finiteNum(opts.grain) ?? (isNight ? 0.28 : 0.16),
     halation: finiteNum(opts.halation) ?? (isNight ? 0.22 : 0.12),
   };
+}
+
+/**
+ * Lighting from physical sources, never a generic template: explicit scene
+ * lighting wins, then anchor words in scene/action text (油灯/月光/小窗),
+ * then a time-bucket x INT/EXT fallback with a named source direction.
+ */
+function deriveSceneLighting({ location = '', timeOfDay = '', intExt = '', sceneLighting = '', anchorText = '' } = {}) {
+  const explicit = cleanStr(sceneLighting);
+  const bucket = timeBucketOf(timeOfDay);
+  const text = `${location} ${anchorText}`;
+  // Explicit card lighting only wins when its bucket agrees with the shot:
+  // a night card's 月光 must not light a daytime shot at the same location.
+  if (explicit) {
+    const explicitNight = /(月光|夜色|烛光)/.test(explicit);
+    const explicitDay = /(日光|天光|午后|阳光)/.test(explicit);
+    if (!(explicitNight && bucket !== 'NIGHT') && !(explicitDay && bucket === 'NIGHT')) return explicit;
+  }
+  const parts = [];
+  if (/(油灯|煤油灯|烛火|灯笼|火把|篝火)/.test(text)) {
+    parts.push(bucket === 'DAY' && /(昏暗|破庙|暗)/.test(`${timeOfDay} ${text}`)
+      ? '油灯昏黄侧光主照，破窗天光漫射对冲，近亮远暗'
+      : '油灯昏黄点光主照，墙面投影拉长，环境暗部偏冷');
+  }
+  if (bucket === 'NIGHT' && /(月光|月色|残月|浅潭|水面|瀑布|河|湖|溪)/.test(text)) {
+    parts.push(/(浅潭|水面|瀑布|河|湖|溪|潭)/.test(text)
+      ? '冷银月光主照，水面波纹反光托亮轮廓'
+      : '冷银月光斜照，暗部保留蓝灰层次');
+  }
+  if (/(小窗|破窗|窗棂|门缝)/.test(text) && !parts.length) {
+    parts.push(bucket === 'NIGHT' ? '冷蓝夜色透过小窗弱填，室内保留暗部'
+      : bucket === 'DUSK' ? '暖橙低角度斜光透过小窗，浮尘可见'
+        : '小窗斜射天光，浮尘在光束中可见');
+  }
+  if (parts.length) return parts.join('；');
+  if (bucket === 'NIGHT') return intExt === 'EXT' ? '冷蓝夜空天光勾勒轮廓，地面保留暗部层次' : '弱暖室内实用光主照，冷暗部压住背景';
+  if (bucket === 'DUSK') return '低角度暖橙侧逆光，影子拉长';
+  if (bucket === 'DAWN') return '清晨青灰天光斜入，薄雾散射';
+  return intExt === 'EXT' ? '自然日光斜照，竹影/树影落在地面' : '窗侧天光主照，室内明暗层次分明';
 }
 
 function extractPostureHint(text, fallback) {
@@ -1197,7 +1299,10 @@ function collapseSceneBeats(sceneBeats, location, stats) {
     }
     const b = { ...beat };
     if (pendingLabel) {
-      b.action = [pendingLabel, cleanStr(b.action || (b.type !== 'dialogue' ? b.text : ''))].filter(Boolean).join('；');
+      // Location label is metadata, not action text: keep it aside instead
+      // of gluing "杂役大殿。；" back onto the next beat's action.
+      b.locationLabel = pendingLabel;
+      b.sourceLocationTags = [...(b.sourceLocationTags || []), pendingLabel];
       pendingLabel = '';
     }
     usable.push(b);
@@ -1212,6 +1317,10 @@ function collapseSceneBeats(sceneBeats, location, stats) {
       // Lead-in action rides on the dialogue shot instead of its own silent shot.
       folded.push({
         ...next,
+        locationLabel: beat.locationLabel || next.locationLabel || '',
+        sourceLocationTags: [...new Set([...(beat.sourceLocationTags || []), ...(next.sourceLocationTags || [])])],
+        mentionedCharacters: [...new Set([...(beat.mentionedCharacters || []), ...(next.mentionedCharacters || [])])],
+        extras: [...(beat.extras || []), ...(next.extras || [])],
         action: [cleanStr(beat.action || beat.text), cleanStr(next.action)].filter(Boolean).join('；'),
         sourceBeatIds: [beat.beatId, next.beatId].filter(Boolean),
       });
@@ -1236,6 +1345,10 @@ function collapseSceneBeats(sceneBeats, location, stats) {
         stats.mergedSilentGroups += 1;
         folded.push({
           ...group[0],
+          locationLabel: group.map((g) => g.locationLabel).filter(Boolean)[0] || group[0].locationLabel || '',
+          sourceLocationTags: [...new Set(group.flatMap((g) => g.sourceLocationTags || []))],
+          mentionedCharacters: [...new Set(group.flatMap((g) => g.mentionedCharacters || []))],
+          extras: group.flatMap((g) => g.extras || []),
           action: group.map((g) => cleanStr(g.action || g.text)).filter(Boolean).join('；'),
           text: group.map((g) => cleanStr(g.text)).filter(Boolean).join('；'),
           mergedBeatCount: group.length,
@@ -1261,6 +1374,19 @@ export function generateStoryboardFromScript(script, options = {}) {
   const maxSegmentShots = Number.isFinite(Number(opts.maxSegmentShots)) && Number(opts.maxSegmentShots) >= 2
     ? Math.floor(Number(opts.maxSegmentShots))
     : 4;
+  // Segment = one generation call. Default Flow unit: <=8s and <=29 dialogue
+  // chars; huobao/h3 engines raise the cap to 15s. Explicit opts win.
+  const engine = cleanStr(opts.engine || opts.targetEngine || 'flow').toLowerCase();
+  const maxSegmentSec = Number.isFinite(Number(opts.maxSegmentSec)) && Number(opts.maxSegmentSec) > 0
+    ? Number(opts.maxSegmentSec)
+    : (engine === 'flow' ? 8 : 15);
+  const maxSegmentDialogueChars = Number.isFinite(Number(opts.maxSegmentDialogueChars)) && Number(opts.maxSegmentDialogueChars) > 0
+    ? Number(opts.maxSegmentDialogueChars)
+    : Math.floor((maxSegmentSec - 1.5) * 4.5);
+  const knownForBoard = normalizeKnownCharacters([
+    ...(Array.isArray(script?.characters) ? script.characters : []),
+    ...Object.entries(profiles).map(([name, p]) => ({ name, ...(p || {}) })),
+  ]);
 
   const shots = [];
   const segments = [];
@@ -1274,7 +1400,7 @@ export function generateStoryboardFromScript(script, options = {}) {
         name,
         posture: '站立',
         holding: [],
-        wardrobe: cleanStr(p.wardrobe) || '常服',
+        wardrobe: cleanStr(p.wardrobe) || deriveWardrobeFromLock(p.lock) || '常服',
         ageBand: cleanStr(p.ageBand) || '青年',
         voice: cleanStr(p.voice) || '自然清亮，节奏稳健',
       });
@@ -1303,11 +1429,21 @@ export function generateStoryboardFromScript(script, options = {}) {
         })) : []);
 
     const colorTone = buildDefaultColorTone(timeOfDay, opts);
-    const lighting = /夜|晚|黑/.test(timeOfDay)
-      ? `${location}侧逆暖光点亮轮廓，环境暗部偏冷`
-      : `${location}自然侧光主照，层次分明`;
+    const sceneCard = [...(opts.sceneCards || []), ...(opts.manifest?.scenes || []), ...(opts.scenes || [])]
+      .find((c) => c && (cleanStr(c.name) === location || cleanStr(c.location) === location));
+    const sceneAnchorText = [
+      cleanStr(sc.lock), cleanStr(sc.anchors), cleanStr(sceneCard?.lock), cleanStr(sceneCard?.anchors),
+      ...sceneBeats.map((b) => cleanStr(b.action || b.text)),
+    ].filter(Boolean).join(' ');
     const usedPerf = new Set();
     const sceneShots = [];
+    const axisSideMap = new Map();
+    const sideFor = (name) => {
+      if (!axisSideMap.has(name)) {
+        axisSideMap.set(name, axisSideMap.size % 2 === 0 ? 'left' : 'right');
+      }
+      return axisSideMap.get(name);
+    };
 
     // 0-2s opening hook rule: fold brief pre-dialogue establishing action beats into the first dialogue shot
     // so the very first shot opens with action + dialogue simultaneously (never losing dialogue or exceeding 2s).
@@ -1317,9 +1453,13 @@ export function generateStoryboardFromScript(script, options = {}) {
       if (firstDlgIdx > 0) {
         const leadActions = effectiveBeats.slice(0, firstDlgIdx).map((b) => cleanStr(b.action || b.text)).filter(Boolean);
         const firstDlgBeat = effectiveBeats[firstDlgIdx];
+        const leadBeats = effectiveBeats.slice(0, firstDlgIdx);
         effectiveBeats = [
           {
             ...firstDlgBeat,
+            locationLabel: leadBeats.map((b) => b.locationLabel).filter(Boolean)[0] || firstDlgBeat.locationLabel || '',
+            mentionedCharacters: [...new Set([...leadBeats.flatMap((b) => b.mentionedCharacters || []), ...(firstDlgBeat.mentionedCharacters || [])])],
+            extras: [...leadBeats.flatMap((b) => b.extras || []), ...(firstDlgBeat.extras || [])],
             action: [...leadActions, cleanStr(firstDlgBeat.action)].filter(Boolean).join('；'),
           },
           ...effectiveBeats.slice(firstDlgIdx + 1),
@@ -1347,7 +1487,26 @@ export function generateStoryboardFromScript(script, options = {}) {
           wardrobe: charState.wardrobe,
           ageBand: charState.ageBand,
         };
-        const sourceAction = cleanStr(beat.action || (isDialogue ? perf.action : beat.text));
+        const hasSourceAction = Boolean(cleanStr(beat.action || (!isDialogue ? beat.text : '')));
+        const sourceAction = hasSourceAction
+          ? cleanStr(beat.action || beat.text)
+          : perf.action;
+        const actionSource = hasSourceAction ? 'source' : 'template';
+        const resolvedFrame = resolveAllKnownInText(sourceAction, knownForBoard);
+        const mentioned = [...new Set([...(beat.mentionedCharacters || []), ...resolvedFrame.names])];
+        const extras = [...(beat.extras || []), ...resolvedFrame.extras]
+          .filter((e, i, arr) => arr.findIndex((x) => x.label === e.label) === i);
+        const leadActor = isDialogue ? speaker : (mentioned[0] || speaker);
+        const coFrameNames = [...new Set([leadActor, ...(isDialogue ? [speaker] : []), ...mentioned])];
+        const crowdMode = extras.length > 0
+          ? (extras.some((e) => /(哄笑|围观|议论|惊呼|起哄|让道)/.test(e.activity || '')) ? 'A' : 'B')
+          : 'C';
+        const shotProps = extractPropsFromText(sourceAction);
+        const lighting = deriveSceneLighting({
+          location, timeOfDay, intExt: sc.intExt,
+          sceneLighting: cleanStr(sc.lighting || sceneCard?.lighting),
+          anchorText: `${sceneAnchorText} ${sourceAction}`,
+        });
         const nextPosture = extractPostureHint(sourceAction, charState.posture);
         const nextHolding = extractHoldingChange(sourceAction, charState.holding);
         const stateChanged = nextPosture !== prevEntry.posture
@@ -1383,7 +1542,7 @@ export function generateStoryboardFromScript(script, options = {}) {
 
         const shotSize = SHOT_SIZE_CYCLE[globalShotIdx % SHOT_SIZE_CYCLE.length];
         const camera = CAMERA_CYCLE[globalShotIdx % CAMERA_CYCLE.length];
-        const side = scChars.indexOf(speaker) % 2 === 0 ? 'left' : 'right';
+        const side = sideFor(leadActor);
         const shotId = `SH${String(globalShotIdx + 1).padStart(3, '0')}`;
         const eyeline = side === 'left' ? '右望对手' : '左望对手';
         const tone = TONE_POOL[globalShotIdx % TONE_POOL.length];
@@ -1398,7 +1557,9 @@ export function generateStoryboardFromScript(script, options = {}) {
           sceneNumber,
           scene: `${location}·${timeOfDay}`,
           timeOfDay,
-          visual: `${location}${timeOfDay}，${shotSize}呈现${speaker}${perf.action}，背景可见${sc.intExt === 'EXT' ? '开阔街景与天色' : '室内陈设与门窗光影'}`,
+          visual: hasSourceAction
+            ? `${location}${timeOfDay}，${shotSize}：${sourceAction}`
+            : `${location}${timeOfDay}，${shotSize}呈现${speaker}${perf.action}，背景可见${sc.intExt === 'EXT' ? `${location}环境与天色` : '室内陈设与门窗光影'}`,
           state: `${speaker}：${prevEntry.posture}→${exitState.posture}，持物[${exitState.holding.join('/') || '无'}]，服装[${exitState.wardrobe}]，年龄段[${exitState.ageBand}]`,
           lighting,
           colorTone: { ...colorTone },
@@ -1413,26 +1574,41 @@ export function generateStoryboardFromScript(script, options = {}) {
           dialogueStartSec: partText ? 0.2 : null,
           expression: perf.expression,
           action: sourceAction || perf.action,
-          eyeline: partText ? eyeline : EYELINE_POOL[globalShotIdx % EYELINE_POOL.length],
+          eyeline: coFrameNames.length > 1 ? eyeline : (partText ? eyeline : EYELINE_POOL[globalShotIdx % EYELINE_POOL.length]),
           tone,
-          blocking: `${speaker}位于画面${side === 'left' ? '左侧' : '右侧'}，主轴线保持稳定`,
+          blocking: coFrameNames.map((n) => `${n}位于画面${sideFor(n) === 'left' ? '左侧' : '右侧'}`).join('，') + '，主轴线保持稳定',
           entrance: bIdx === 0 && pIdx === 0 ? `${speaker}入镜落位` : '承接上镜位置',
           exit: bIdx === effectiveBeats.length - 1 && isLastPart ? '定格留白收尾' : '保持朝向切下镜',
           transition: bIdx === 0 && pIdx === 0 && scenes.indexOf(sc) > 0 ? '场景切换' : '硬切',
           speaker: partText ? speaker : '',
-          characters: [
-            {
-              name: speaker,
-              screenSide: side,
-              eyeline: side === 'left' ? 'right' : 'left',
-              posture: prevEntry.posture,
-              holding: [...prevEntry.holding],
-              wardrobe: prevEntry.wardrobe,
-              ageBand: prevEntry.ageBand,
-              entryState: prevEntry,
-              exitState,
-            },
-          ],
+          characters: coFrameNames.map((name) => {
+            const st = getCharState(name);
+            const entry = name === speaker ? prevEntry : {
+              posture: st.posture, holding: [...st.holding], wardrobe: st.wardrobe, ageBand: st.ageBand,
+            };
+            const exit = name === speaker ? exitState : { ...entry, holding: [...entry.holding] };
+            const nSide = sideFor(name);
+            return {
+              name,
+              screenSide: nSide,
+              eyeline: nSide === 'left' ? 'right' : 'left',
+              posture: entry.posture,
+              holding: [...entry.holding],
+              wardrobe: entry.wardrobe,
+              ageBand: entry.ageBand,
+              entryState: entry,
+              exitState: exit,
+            };
+          }),
+          leadActor,
+          extras,
+          crowdMode,
+          crowdDirective: crowdMode === 'C' ? '除画内具名角色外无其他人物' : '',
+          props: shotProps,
+          actionSource,
+          locationLabel: beat.locationLabel || '',
+          coFrameSummary: coFrameNames.map((n) => `${n}（${sideFor(n) === 'left' ? '左' : '右'}）`).join('与')
+            + (extras.length ? `，背景群演：${extras.map((e) => e.label).join('、')}` : ''),
           stateChanged,
           stateChangeNote: stateChanged ? `动作过渡：${sourceAction}` : '',
           splitGroupId,
@@ -1450,10 +1626,36 @@ export function generateStoryboardFromScript(script, options = {}) {
       }
     }
 
-    // Group sceneShots into segments WITHOUT ever ending a segment on a continuation split shot
+    // Group into generation segments: atomic split-dialogue groups are never
+    // separated, segment duration/dialogue chars respect the engine cap
+    // (Flow 8s/29字), and a segment never ends on a continuation clause.
+    const atomicGroups = [];
+    for (const sh of sceneShots) {
+      const lastGroup = atomicGroups[atomicGroups.length - 1];
+      if (lastGroup && sh.splitGroupId && lastGroup[0].splitGroupId === sh.splitGroupId) {
+        lastGroup.push(sh);
+      } else {
+        atomicGroups.push([sh]);
+      }
+    }
+    const groupDur = (g) => round2(g.reduce((a, x) => a + x.durationSec, 0));
+    const groupChars = (g) => g.reduce((a, x) => a + countSpokenUnits(x.dialogue).effectiveChars, 0);
     let bucket = [];
+    let bucketCompressTo = 0;
     const flushSegment = () => {
       if (bucket.length === 0) return;
+      if (bucketCompressTo > 0) {
+        const total = groupDur(bucket);
+        const scale = bucketCompressTo / total;
+        let acc = 0;
+        bucket.forEach((sh, i) => {
+          sh.durationSec = i === bucket.length - 1
+            ? round2(bucketCompressTo - acc)
+            : round2(sh.durationSec * scale);
+          acc = round2(acc + sh.durationSec);
+        });
+        bucketCompressTo = 0;
+      }
       globalSegIdx += 1;
       const segmentId = `SEG${String(globalSegIdx).padStart(2, '0')}`;
       let segDur = 0;
@@ -1461,6 +1663,8 @@ export function generateStoryboardFromScript(script, options = {}) {
         sh.segmentId = segmentId;
         segDur = round2(segDur + sh.durationSec);
       }
+      const dialogueChars = groupChars(bucket);
+      const hasDialogue = dialogueChars > 0;
       segments.push({
         segmentId,
         sceneId,
@@ -1468,21 +1672,59 @@ export function generateStoryboardFromScript(script, options = {}) {
         durationSec: segDur,
         shotIds: bucket.map((s) => s.shotId),
         shots: bucket,
+        engine,
+        maxSegmentSec,
+        dialogueChars,
+        hasDialogue,
+        segmentType: hasDialogue ? 'dialogue' : 'action_only',
+        allowShort: segDur < 4.5,
+        durationOverflow: segDur > maxSegmentSec + 1e-6 || dialogueChars > maxSegmentDialogueChars,
+        boundaryType: 'GENERATION_ONLY_BOUNDARY',
       });
       bucket = [];
     };
-
-    for (let i = 0; i < sceneShots.length; i += 1) {
-      const sh = sceneShots[i];
-      bucket.push(sh);
-      const canCloseHere = !sh.continuation;
-      if (bucket.length >= maxSegmentShots && canCloseHere) {
+    const compressible = (shotsArr) => {
+      const total = groupDur(shotsArr);
+      if (total <= maxSegmentSec) return false;
+      const scale = maxSegmentSec / total;
+      return shotsArr.every((sh) => {
+        const scaled = sh.durationSec * scale;
+        if (scaled < 1.2) return false;
+        const chars = countSpokenUnits(sh.dialogue).effectiveChars;
+        return chars === 0 || chars / scaled <= 4.5;
+      });
+    };
+    for (const group of atomicGroups) {
+      if (bucket.length > 0) {
+        const cand = [...bucket, ...group];
+        const overShots = cand.length > maxSegmentShots;
+        const overChars = groupChars(cand) > maxSegmentDialogueChars;
+        const overDur = groupDur(cand) > maxSegmentSec + 1e-6;
+        if (overShots || overChars || (overDur && !compressible(cand))) {
+          flushSegment();
+        } else if (overDur && compressible(cand)) {
+          bucket = cand;
+          bucketCompressTo = maxSegmentSec;
+          flushSegment();
+          continue;
+        }
+      }
+      bucket.push(...group);
+      if (bucket.length >= maxSegmentShots && !bucket[bucket.length - 1].continuation) {
         flushSegment();
       }
     }
     flushSegment();
+    if (segments.length > 0) segments[segments.length - 1].boundaryType = 'SCENE_END';
   }
 
+  {
+    let acc = 0;
+    for (const sh of shots) {
+      sh.startSec = round2(acc);
+      acc = round2(acc + sh.durationSec);
+    }
+  }
   const totalDurationSec = round2(shots.reduce((sum, s) => sum + s.durationSec, 0));
   const clock = rhythmClock(totalDurationSec);
 
