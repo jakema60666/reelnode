@@ -221,10 +221,16 @@ function isApiConfigured() {
 let webBridgeMode = true;
 const WEB_PROVIDERS = {
   'nano-banana-3-web': { label: 'Nano Banana 3 · Gemini 网页', url: 'https://gemini.google.com/app', ext: 'png', kind: 'image' },
+  'gpt-image': { label: 'GPT Image · GPT 生图 (Override)', url: 'https://chatgpt.com/', ext: 'png', kind: 'image' },
   'veo-web': { label: 'Veo · Gemini 网页', url: 'https://gemini.google.com/app', ext: 'mp4', kind: 'video' },
   'omni-flow-web': { label: 'Omni · Google Flow', url: 'https://labs.google/fx/tools/flow', ext: 'mp4', kind: 'video' },
   'flow-veo-web': { label: 'Veo · Google Flow', url: 'https://labs.google/fx/tools/flow', ext: 'mp4', kind: 'video' },
 };
+function normalizeImageEngineOverride(val) {
+  const v = String(val || '').trim().toLowerCase();
+  if (v === 'gpt-image' || v === 'gpt-image-1' || v === 'gpt_image' || v === 'gptimage') return 'gpt-image';
+  return '';
+}
 let wbDraft = null;
 let wbAccounts = [
   { id: 'acc_0', label: '账号 A', authUserIndex: 0, chromeProfileName: 'Default', cdpPort: 9222, status: 'ready', dispatchesToday: 0 },
