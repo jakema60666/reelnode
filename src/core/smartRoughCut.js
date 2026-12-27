@@ -20,14 +20,19 @@ import {
   getTimelineDurationSec,
   generateSrtFromTimeline,
 } from './timelineEditor.js';
+import {
+  CHINESE_CHARS_PER_SEC_NOMINAL,
+  DIALOGUE_CUT_BUFFER_SEC,
+  LATIN_WORD_TO_CJK_WEIGHT,
+} from './huobaoRules.js';
 
 export const DEFAULT_ROUGH_CUT_PARAMS = Object.freeze({
   silenceThresholdDb: -32,
   minSilenceSec: 0.45,
   minKeepSpeechSec: 0.25,
   paddingMs: 80,
-  charsPerSec: 4.0,
-  dialogueBufferSec: 0.25,
+  charsPerSec: CHINESE_CHARS_PER_SEC_NOMINAL,
+  dialogueBufferSec: DIALOGUE_CUT_BUFFER_SEC,
   clampToSource: true,
   autoSubtitles: true,
   bgmMode: 'auto', // 'auto' | 'trim' | 'loop'
@@ -417,8 +422,8 @@ export function countDialogueUnits(text = '') {
   return {
     cjkChars: cjkMatches.length,
     latinWords: latinWords.length,
-    // 1 English word ~= 1.6 Chinese character speaking duration
-    effectiveChars: round3(cjkMatches.length + latinWords.length * 1.6),
+    // Unified English/digit token weight from huobaoRules.js
+    effectiveChars: round3(cjkMatches.length + latinWords.length * LATIN_WORD_TO_CJK_WEIGHT),
     cleanText: clean,
   };
 }

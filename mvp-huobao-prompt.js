@@ -10,26 +10,45 @@
 'use strict';
 
 (function () {
-  const SEGMENT_SEC = 3;
-  const BLOCK_MIN_SEC = 8;
-  const BLOCK_MAX_SEC = 15;
-  const SHOT_MIN_SEC = 4;
-  const SHOT_MAX_SEC = 12;
-  const CJK_CPS_MIN = 3.5;
-  const CJK_CPS_MAX = 4.5;
-  const ACTION_BUFFER_SEC = 1.0;
+  // Mirrors src/core/huobaoRules.js (Single Source of Truth); strictly verified by tests/r56-huobao-rule-consistency.test.mjs
+  const _SHARED = (typeof window !== 'undefined' && window.ReelNodeHuobaoRules) || null;
+  const SEGMENT_SEC = _SHARED ? _SHARED.SEGMENT_SEC : 3;
+  const BLOCK_MIN_SEC = _SHARED ? _SHARED.BLOCK_DURATION_MIN_SEC : 8;
+  const BLOCK_MAX_SEC = _SHARED ? _SHARED.BLOCK_DURATION_MAX_SEC : 15;
+  const SHOT_MIN_SEC = _SHARED ? _SHARED.SHOT_DURATION_MIN_SEC : 4;
+  const SHOT_MAX_SEC = _SHARED ? _SHARED.SHOT_DURATION_MAX_SEC : 12;
+  const SHOT_DEFAULT_SEC = _SHARED ? _SHARED.SHOT_DURATION_DEFAULT_SEC : 6;
+  const SHOT_SEG_REC_MIN = _SHARED ? _SHARED.SHOT_SEGMENT_RECOMMENDED_MIN : 1;
+  const SHOT_SEG_REC_MAX = _SHARED ? _SHARED.SHOT_SEGMENT_RECOMMENDED_MAX : 2;
+  const SHOT_SEG_HARD_MAX = _SHARED ? _SHARED.SHOT_SEGMENT_HARD_MAX : Math.max(1, Math.ceil(SHOT_MAX_SEC / SEGMENT_SEC));
+  const CJK_CPS_MIN = _SHARED ? _SHARED.CHINESE_CHARS_PER_SEC_MIN : 3.5;
+  const CJK_CPS_MAX = _SHARED ? _SHARED.CHINESE_CHARS_PER_SEC_MAX : 4.5;
+  const CJK_CPS_NOMINAL = _SHARED ? _SHARED.CHINESE_CHARS_PER_SEC_NOMINAL : 4.0;
+  const ACTION_BUFFER_SEC = _SHARED ? _SHARED.DEFAULT_ACTION_BUFFER_SEC : 1.0;
+  const LATIN_WORD_TO_CJK_WEIGHT = _SHARED ? _SHARED.LATIN_WORD_TO_CJK_WEIGHT : 1.5;
 
-  const PSYCHOLOGY_TERMS = [
+  const PSYCHOLOGY_TERMS = _SHARED ? _SHARED.PSYCHOLOGY_TERMS : [
     '心中暗想', '内心', '感到', '觉得', '意识到', '思绪',
     '暗自', '心想', '心里', '仿佛觉得', '暗想', '心头一紧', '心中一惊', '脑海里',
+    '恍然大悟', '犹豫不决地想',
   ];
-  const METAPHOR_PATTERNS = [
+  const METAPHOR_PATTERNS = _SHARED ? _SHARED.METAPHOR_PATTERNS.map((p) => p.regex) : [
     /如同/g, /宛如/g, /犹如/g, /好似/g, /仿佛/g, /宛若/g, /恰似/g,
     /像[^，。！？；\n]{1,14}一样/g,
     /似[^，。！？；\n]{1,14}般/g,
     /如[^，。！？；\n]{1,14}般/g,
   ];
-  const STATIC_MOTION_TERMS = ['转身跑', '飞快', '猛地推开', '急速', '一边走一边', '逐渐', '缓缓走来', '开口说', '说完', '然后', '接着'];
+  const STATIC_MOTION_TERMS = _SHARED ? _SHARED.STATIC_IMAGE_MOTION_TERMS : [
+    '转身跑', '飞快', '猛地推开', '急速', '一边走一边', '逐渐', '缓缓走来', '开口说', '说完', '然后', '接着',
+  ];
+
+  function stripNonComplianceMetadata(text) {
+    return String(text ?? '')
+      .replace(/\[\[(?:CHAR_LOCK|SCENE_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi, '')
+      .replace(/^[ \t]*画面约束：[^\n]*$/gim, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
 
   function cleanStr(v) {
     return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
@@ -64,7 +83,7 @@
     if (!raw) return { cjkChars: 0, latinTokens: 0, effectiveChars: 0 };
     const cjk = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
     const latin = (raw.match(/[A-Za-z0-9]+/g) || []).length;
-    return { cjkChars: cjk, latinTokens: latin, effectiveChars: cjk + latin * 1.5 };
+    return { cjkChars: cjk, latinTokens: latin, effectiveChars: Math.round((cjk + latin * LATIN_WORD_TO_CJK_WEIGHT) * 1000) / 1000 };
   }
 
   function estimateDialogueDuration(dialogue) {
@@ -237,7 +256,7 @@
       action: cleanStr(sh.action || ''),
       dialogue: cleanStr(sh.dialogue || ''),
       atmosphere: cleanStr(sh.atmosphere || block.atmosphere || '环境光影稳定'),
-      durationSec: Number(sh.durationSec) || 6,
+      durationSec: Number(sh.durationSec) || SHOT_DEFAULT_SEC,
       composition: cleanStr(sh.composition || ''),
       lighting: cleanStr(sh.lighting || ''),
     }));
@@ -338,8 +357,8 @@
       errors.push({ code: 'CROSS_SCENE_FORBIDDEN', message: `禁止跨场景：检测到 ${scenesUsed.join('、')}` });
     }
     shotMappings.forEach((m) => {
-      if (m.segmentCount < 1 || m.segmentCount > 2) {
-        warnings.push({ code: 'SHOT_SEGMENT_MAPPING_INVALID', message: `${m.shotLabel} 映射 ${m.segmentCount} 段（建议 1-2 个 3 秒段）` });
+      if (m.segmentCount < SHOT_SEG_REC_MIN || m.segmentCount > SHOT_SEG_REC_MAX) {
+        warnings.push({ code: 'SHOT_SEGMENT_MAPPING_INVALID', message: `${m.shotLabel} 映射 ${m.segmentCount} 个 ${SEGMENT_SEC} 秒段（推荐 ${SHOT_SEG_REC_MIN}-${SHOT_SEG_REC_MAX} 段 ≤${SHOT_SEG_REC_MAX * SEGMENT_SEC}s，长镜上限 ${SHOT_SEG_HARD_MAX} 段 / ${SHOT_MAX_SEC}s）` });
       }
     });
 
@@ -356,7 +375,8 @@
       return est;
     });
 
-    const combined = `${image_prompt}\n${video_prompt}`;
+    const combined = stripNonComplianceMetadata(`${image_prompt}\n${video_prompt}`);
+    const imageScan = stripNonComplianceMetadata(image_prompt);
     const psychHits = PSYCHOLOGY_TERMS.filter((t) => combined.includes(t));
     if (psychHits.length) {
       warnings.push({ code: 'psychology_forbidden', message: `心理描写词：${psychHits.join('、')}` });
@@ -370,7 +390,7 @@
     if (uniqMeta.length) {
       warnings.push({ code: 'metaphor_forbidden', message: `文学比喻词：${uniqMeta.join('、')}` });
     }
-    const motionHits = STATIC_MOTION_TERMS.filter((t) => image_prompt.includes(t));
+    const motionHits = STATIC_MOTION_TERMS.filter((t) => imageScan.includes(t));
     if (motionHits.length) {
       warnings.push({ code: 'static_image_motion_term', message: `首帧含过程词：${motionHits.join('、')}` });
     }
@@ -527,7 +547,7 @@
             </div>
           </div>
           <div class="hb-shot-grid">
-            <div class="hb-field"><label>时长(s)</label><input class="hb-input" type="number" min="1" max="20" step="1" data-hb-field="durationSec" value="${safeAttr(sh.durationSec)}"></div>
+            <div class="hb-field"><label>时长(${SHOT_MIN_SEC}-${SHOT_MAX_SEC}s)</label><input class="hb-input" type="number" min="${SHOT_MIN_SEC}" max="${SHOT_MAX_SEC}" step="1" data-hb-field="durationSec" value="${safeAttr(sh.durationSec)}"></div>
             <div class="hb-field"><label>场景@</label><input class="hb-input" data-hb-field="scene" value="${safeAttr(sh.scene)}"></div>
             <div class="hb-field"><label>景别运镜</label><input class="hb-input" data-hb-field="camera" value="${safeAttr(sh.camera)}"></div>
             <div class="hb-field"><label>角色动作表情</label><input class="hb-input" data-hb-field="action" value="${safeAttr(sh.action)}"></div>
@@ -543,7 +563,7 @@
       ...res.warnings.map((w) => `<span class="hb-badge warn">[${safeHtml(w.code)}] ${safeHtml(w.message)}</span>`),
     ];
     if (valChips.length === 0) {
-      valChips.push('<span class="hb-badge ok">全部 6 项规则校验通过：同场景 / 8-15s / 4-12s 估时 / 3s 连续分段 / 禁心理与比喻 / 无新增台词</span>');
+      valChips.push(`<span class="hb-badge ok">全部 6 项规则校验通过：同场景 / ${BLOCK_MIN_SEC}-${BLOCK_MAX_SEC}s / ${SHOT_MIN_SEC}-${SHOT_MAX_SEC}s 估时（${CJK_CPS_MIN}-${CJK_CPS_MAX} 字/秒，中值 ${CJK_CPS_NOMINAL.toFixed(1)}，缓冲 ${ACTION_BUFFER_SEC.toFixed(1)}s）/ 推荐 ${SHOT_SEG_REC_MIN}-${SHOT_SEG_REC_MAX}×${SEGMENT_SEC}s 段（上限 ${SHOT_SEG_HARD_MAX} 段）/ 禁心理与比喻 / 无新增台词</span>`);
     }
 
     body.innerHTML = `
@@ -554,7 +574,7 @@
           <button class="btn" id="btnHbAddShot" type="button">+ 添加镜头</button>
         </div>
         <div class="hb-toolbar-group">
-          <span class="hb-badge info">段落总时长：${res.totalSec}s（要求 8-15s）</span>
+          <span class="hb-badge info">段落总时长：${res.totalSec}s（要求 ${BLOCK_MIN_SEC}-${BLOCK_MAX_SEC}s）</span>
           ${statusBadge}
         </div>
       </div>
@@ -652,7 +672,7 @@
         </div>
         <div class="hb-preview-card">
           <div class="hb-preview-head">
-            <span>video_prompt（每 3 秒连续分段 + 【镜头N】映射）</span>
+            <span>video_prompt（每 ${SEGMENT_SEC} 秒连续分段 + 【镜头N】映射，推荐 ${SHOT_SEG_REC_MIN}-${SHOT_SEG_REC_MAX} 段 / 上限 ${SHOT_SEG_HARD_MAX} 段）</span>
             <button class="btn" id="btnCopyVidPrompt" type="button" style="padding:2px 8px;font-size:11px;">复制 video_prompt</button>
           </div>
           <pre class="hb-pre" id="hbVideoPromptOut">${safeHtml(res.video_prompt)}</pre>
@@ -788,10 +808,29 @@
     composeImagePromptLocks,
     computeLockHash,
     estimateDialogueDuration,
+    stripNonComplianceMetadata,
     openModal,
     closeModal,
     PRESET_CLEAN,
     PRESET_VIOLATION,
+    RULES: {
+      SEGMENT_SEC,
+      BLOCK_MIN_SEC,
+      BLOCK_MAX_SEC,
+      SHOT_MIN_SEC,
+      SHOT_MAX_SEC,
+      SHOT_DEFAULT_SEC,
+      SHOT_SEG_REC_MIN,
+      SHOT_SEG_REC_MAX,
+      SHOT_SEG_HARD_MAX,
+      CJK_CPS_MIN,
+      CJK_CPS_MAX,
+      CJK_CPS_NOMINAL,
+      ACTION_BUFFER_SEC,
+      LATIN_WORD_TO_CJK_WEIGHT,
+      PSYCHOLOGY_TERMS,
+      STATIC_MOTION_TERMS,
+    },
   };
   window.renderHuobaoInspectorSection = renderHuobaoInspectorSection;
 

@@ -19,60 +19,65 @@ import {
 
 export { validateImagePromptLocks, checkCrossShotLockConsistency };
 
-export const SEGMENT_SEC = 3;
-export const BLOCK_DURATION_MIN_SEC = 8;
-export const BLOCK_DURATION_MAX_SEC = 15;
-export const SHOT_DURATION_MIN_SEC = 4;
-export const SHOT_DURATION_MAX_SEC = 12;
-export const CHINESE_CHARS_PER_SEC_MIN = 3.5;
-export const CHINESE_CHARS_PER_SEC_MAX = 4.5;
-export const DEFAULT_ACTION_BUFFER_SEC = 1.0;
+import {
+  SEGMENT_SEC,
+  BLOCK_DURATION_MIN_SEC,
+  BLOCK_DURATION_MAX_SEC,
+  SHOT_DURATION_MIN_SEC,
+  SHOT_DURATION_MAX_SEC,
+  SHOT_DURATION_DEFAULT_SEC,
+  SHOT_SEGMENT_RECOMMENDED_MIN,
+  SHOT_SEGMENT_RECOMMENDED_MAX,
+  SHOT_SEGMENT_HARD_MIN,
+  SHOT_SEGMENT_HARD_MAX,
+  BLOCK_SINGLE_SCENE_ONLY,
+  EPISODE_MULTI_SCENE_ALLOWED,
+  CHINESE_CHARS_PER_SEC_MIN,
+  CHINESE_CHARS_PER_SEC_MAX,
+  CHINESE_CHARS_PER_SEC_NOMINAL,
+  DEFAULT_ACTION_BUFFER_SEC,
+  DIALOGUE_CUT_BUFFER_SEC,
+  LATIN_WORD_TO_CJK_WEIGHT,
+  PSYCHOLOGY_TERMS,
+  METAPHOR_PATTERNS,
+  STATIC_IMAGE_MOTION_TERMS,
+  HUOBAO_RULES,
+  HUOBAO_RULES_SUMMARY,
+  stripNonComplianceMetadata,
+  getSegmentCountForShot,
+  countDialogueUnits,
+  estimateDialogueDuration,
+} from './huobaoRules.js';
 
-export const PSYCHOLOGY_TERMS = Object.freeze([
-  '心中暗想',
-  '内心',
-  '感到',
-  '觉得',
-  '意识到',
-  '思绪',
-  '暗自',
-  '心想',
-  '心里',
-  '仿佛觉得',
-  '暗想',
-  '心头一紧',
-  '心中一惊',
-  '脑海里',
-  '恍然大悟',
-  '犹豫不决地想',
-]);
-
-export const METAPHOR_PATTERNS = Object.freeze([
-  { id: 'rutong', label: '如同', regex: /如同/g },
-  { id: 'wanru', label: '宛如', regex: /宛如/g },
-  { id: 'youru', label: '犹如', regex: /犹如/g },
-  { id: 'haosi', label: '好似', regex: /好似/g },
-  { id: 'fangfu', label: '仿佛', regex: /仿佛/g },
-  { id: 'wanruo', label: '宛若', regex: /宛若/g },
-  { id: 'qiasi', label: '恰似', regex: /恰似/g },
-  { id: 'xiang_yiyang', label: '像…一样', regex: /像[^，。！？；\n]{1,14}一样/g },
-  { id: 'si_ban', label: '似…般', regex: /似[^，。！？；\n]{1,14}般/g },
-  { id: 'ru_ban', label: '如…般', regex: /如[^，。！？；\n]{1,14}般/g },
-]);
-
-const STATIC_IMAGE_MOTION_TERMS = Object.freeze([
-  '转身跑',
-  '飞快',
-  '猛地推开',
-  '急速',
-  '一边走一边',
-  '逐渐',
-  '缓缓走来',
-  '开口说',
-  '说完',
-  '然后',
-  '接着',
-]);
+export {
+  SEGMENT_SEC,
+  BLOCK_DURATION_MIN_SEC,
+  BLOCK_DURATION_MAX_SEC,
+  SHOT_DURATION_MIN_SEC,
+  SHOT_DURATION_MAX_SEC,
+  SHOT_DURATION_DEFAULT_SEC,
+  SHOT_SEGMENT_RECOMMENDED_MIN,
+  SHOT_SEGMENT_RECOMMENDED_MAX,
+  SHOT_SEGMENT_HARD_MIN,
+  SHOT_SEGMENT_HARD_MAX,
+  BLOCK_SINGLE_SCENE_ONLY,
+  EPISODE_MULTI_SCENE_ALLOWED,
+  CHINESE_CHARS_PER_SEC_MIN,
+  CHINESE_CHARS_PER_SEC_MAX,
+  CHINESE_CHARS_PER_SEC_NOMINAL,
+  DEFAULT_ACTION_BUFFER_SEC,
+  DIALOGUE_CUT_BUFFER_SEC,
+  LATIN_WORD_TO_CJK_WEIGHT,
+  PSYCHOLOGY_TERMS,
+  METAPHOR_PATTERNS,
+  STATIC_IMAGE_MOTION_TERMS,
+  HUOBAO_RULES,
+  HUOBAO_RULES_SUMMARY,
+  stripNonComplianceMetadata,
+  getSegmentCountForShot,
+  countDialogueUnits,
+  estimateDialogueDuration,
+};
 
 function cleanStr(v) {
   return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
@@ -150,8 +155,8 @@ export function normalizeShotFields(shot = {}, index = 0) {
   );
   const sceneRaw = cleanStr(shot.scene || shot.sceneRef || shot.sceneName || '');
   const scene = sceneRaw ? normalizeAtRef(sceneRaw) : '';
-  const durationSecRaw = Number(shot.durationSec ?? shot.duration ?? 6);
-  const durationSec = Number.isFinite(durationSecRaw) && durationSecRaw > 0 ? durationSecRaw : 6;
+  const durationSecRaw = Number(shot.durationSec ?? shot.duration ?? SHOT_DURATION_DEFAULT_SEC);
+  const durationSec = Number.isFinite(durationSecRaw) && durationSecRaw > 0 ? durationSecRaw : SHOT_DURATION_DEFAULT_SEC;
   const emotionBeat = normalizeEmotionBeat(shot.emotionBeat);
 
   return {
@@ -173,57 +178,6 @@ export function normalizeShotFields(shot = {}, index = 0) {
     emotionBeat,
     image_prompt: cleanStr(shot.image_prompt || shot.imagePrompt || ''),
     video_prompt: cleanStr(shot.video_prompt || shot.videoPrompt || ''),
-  };
-}
-
-/**
- * Counts spoken Chinese characters and English/digit words inside dialogue.
- */
-export function countDialogueUnits(dialogue = '') {
-  const text = cleanStr(dialogue).replace(/[「」『』“”"'，。！？；：、,.!?;:()（）\-—…\s]/g, '');
-  if (!text) return { cjkChars: 0, latinTokens: 0, effectiveChars: 0 };
-  const cjkMatches = text.match(/[\u4e00-\u9fff]/g) || [];
-  const latinMatches = cleanStr(dialogue).match(/[A-Za-z0-9]+/g) || [];
-  const cjkChars = cjkMatches.length;
-  const latinTokens = latinMatches.length;
-  return {
-    cjkChars,
-    latinTokens,
-    effectiveChars: cjkChars + latinTokens * 1.5,
-  };
-}
-
-/**
- * Estimates speaking duration for a dialogue line (Chinese 3.5-4.5 chars/s + action buffer).
- */
-export function estimateDialogueDuration(dialogue = '', opts = {}) {
-  const minRate = Number(opts.minCharsPerSec ?? CHINESE_CHARS_PER_SEC_MIN);
-  const maxRate = Number(opts.maxCharsPerSec ?? CHINESE_CHARS_PER_SEC_MAX);
-  const bufferSec = Number(opts.actionBufferSec ?? DEFAULT_ACTION_BUFFER_SEC);
-  const units = countDialogueUnits(dialogue);
-  if (units.effectiveChars === 0) {
-    const base = Math.max(0, Math.round(bufferSec * 10) / 10);
-    return {
-      ...units,
-      actionBufferSec: bufferSec,
-      minRate,
-      maxRate,
-      minSec: base,
-      maxSec: base,
-      recommendedSec: Math.max(SHOT_DURATION_MIN_SEC, base),
-    };
-  }
-  const minSec = Math.round((units.effectiveChars / maxRate + bufferSec) * 10) / 10;
-  const maxSec = Math.round((units.effectiveChars / minRate + bufferSec) * 10) / 10;
-  const recommendedSec = Math.round(((minSec + maxSec) / 2) * 10) / 10;
-  return {
-    ...units,
-    actionBufferSec: bufferSec,
-    minRate,
-    maxRate,
-    minSec,
-    maxSec,
-    recommendedSec,
   };
 }
 
@@ -309,6 +263,7 @@ function normalizeForQuoteMatch(s) {
  */
 export function validatePromptCompliance(text = '', opts = {}) {
   const source = cleanStr(text);
+  const scanTarget = stripNonComplianceMetadata(source);
   const errors = [];
   const warnings = [];
   const psychologyHits = [];
@@ -316,7 +271,7 @@ export function validatePromptCompliance(text = '', opts = {}) {
   const unapprovedDialogues = [];
 
   for (const term of PSYCHOLOGY_TERMS) {
-    if (source.includes(term)) {
+    if (scanTarget.includes(term)) {
       psychologyHits.push(term);
     }
   }
@@ -329,7 +284,7 @@ export function validatePromptCompliance(text = '', opts = {}) {
   }
 
   for (const pat of METAPHOR_PATTERNS) {
-    const matches = source.match(pat.regex);
+    const matches = scanTarget.match(pat.regex);
     if (matches && matches.length > 0) {
       metaphorHits.push(...matches);
     }
@@ -391,18 +346,9 @@ export function validatePromptCompliance(text = '', opts = {}) {
  * Checks whether a single image_prompt contains obvious dynamic motion words.
  */
 export function detectStaticImageMotionTerms(imagePrompt = '') {
-  const s = cleanStr(imagePrompt);
+  const s = stripNonComplianceMetadata(imagePrompt);
   if (!s) return [];
   return STATIC_IMAGE_MOTION_TERMS.filter((t) => s.includes(t));
-}
-
-/**
- * Computes how many 3-second segments a shot maps to (clamped rule check expects 1-2).
- */
-export function getSegmentCountForShot(durationSec) {
-  const d = Number(durationSec);
-  if (!Number.isFinite(d) || d <= 0) return 1;
-  return Math.max(1, Math.ceil(d / SEGMENT_SEC));
 }
 
 /**
@@ -539,13 +485,15 @@ export function validateStoryboardBlock(block = {}, built = null) {
   }
 
   for (const map of data.shotMappings) {
-    if (map.segmentCount < 1 || map.segmentCount > 2) {
+    if (map.segmentCount < SHOT_SEGMENT_RECOMMENDED_MIN || map.segmentCount > SHOT_SEGMENT_RECOMMENDED_MAX) {
       warnings.push({
         code: 'SHOT_SEGMENT_MAPPING_INVALID',
-        message: `${map.shotLabel} 映射了 ${map.segmentCount} 个 3 秒段（建议映射 1-2 个 3 秒段）`,
+        message: `${map.shotLabel} 映射了 ${map.segmentCount} 个 ${SEGMENT_SEC} 秒段（推荐 ${SHOT_SEGMENT_RECOMMENDED_MIN}-${SHOT_SEGMENT_RECOMMENDED_MAX} 段 ≤${SHOT_SEGMENT_RECOMMENDED_MAX * SEGMENT_SEC}s，长镜上限 ${SHOT_SEGMENT_HARD_MAX} 段 / ${SHOT_DURATION_MAX_SEC}s）`,
         shotLabel: map.shotLabel,
         segmentCount: map.segmentCount,
         segments: map.segments,
+        recommendedMax: SHOT_SEGMENT_RECOMMENDED_MAX,
+        hardMax: SHOT_SEGMENT_HARD_MAX,
       });
     }
   }
