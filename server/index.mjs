@@ -124,6 +124,7 @@ import {
   dispatchBridgeBatch,
 } from './webBridge.mjs';
 import { buildGraphFromStory } from './storyImporter.mjs';
+import { parseScriptRequest, importScriptToProject } from './scriptImporter.mjs';
 import {
   createAgentTask,
   seedAgentTasksFromProject,
@@ -1921,6 +1922,38 @@ const server = http.createServer(async (req, res) => {
       }
       eventBus.emit(projectId, { op: 'bridge_dispatch_batch', count: result.dispatchedCount }, String(req.headers['x-client-id'] || 'bridge'));
       return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // JB-1: Structured script parser & canvas importer
+  if (url.pathname === '/api/script/parse' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const out = parseScriptRequest(body);
+      if (!out.ok) {
+        return sendJson(res, out.statusCode || 400, { ok: false, error: out.error });
+      }
+      return sendJson(res, 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/script/import' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projCheck = assertSafeSegment(String(body.projectId || 'story_project'));
+      if (!projCheck.ok) {
+        return sendJson(res, 400, { ok: false, error: projCheck.error });
+      }
+      const out = await importScriptToProject(store, lockDir, projCheck.value, body);
+      if (!out.ok) {
+        return sendJson(res, out.statusCode || 400, { ok: false, error: out.error });
+      }
+      eventBus.emit('graph:updated', { projectId: projCheck.value, source: 'script_import' });
+      return sendJson(res, 200, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
