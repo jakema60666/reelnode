@@ -908,11 +908,11 @@ const server = http.createServer(async (req, res) => {
     const modality = url.searchParams.get('modality') || '';
     return sendJson(res, 200, listQueueTasks(config.dataDir, { modality }));
   }
-  if (url.pathname === '/api/queue' && req.method === 'POST') {
+  if ((url.pathname === '/api/queue' || url.pathname === '/api/queue/enqueue') && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = enqueueQueueTask(config.dataDir, body, { autoStart: body.autoStart !== false });
-      return sendJson(res, out.status || 201, out);
+      const out = enqueueQueueTask(config.dataDir, body || {}, { autoStart: body?.autoStart !== false });
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -931,7 +931,13 @@ const server = http.createServer(async (req, res) => {
   const qRetryMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/retry$/);
   if (qRetryMatch && req.method === 'POST') {
     const taskId = decodeURIComponent(qRetryMatch[1]);
-    const out = retryQueueTask(config.dataDir, taskId, { autoStart: true });
+    let body = {};
+    try { body = await readJsonBody(req); } catch { /* optional body */ }
+    const out = retryQueueTask(config.dataDir, taskId, {
+      autoStart: body?.autoStart !== false,
+      engineOverride: body?.engineOverride,
+      fallbackToDefault: body?.fallbackToDefault === true,
+    });
     return sendJson(res, out.status || (out.ok ? 200 : 400), out);
   }
 
