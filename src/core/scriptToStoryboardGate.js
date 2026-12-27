@@ -18,7 +18,7 @@
  *   { sceneId, sceneNumber, shotId, shotNumber, category, severity: 'error'|'warning', message, suggestion }
  */
 
-import { FLOW_CLIP_SEC } from './huobaoRules.js';
+import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits } from './huobaoRules.js';
 import { evaluateDialogueDensity, WARN_RETENTION, BLOCK_RETENTION } from './dialogueDensity.js';
 
 export const VALID_SHOT_SIZES = Object.freeze([
@@ -65,7 +65,8 @@ function collectSourceScriptDialogues(scriptScenes) {
  * @param {object} [opts]
  */
 export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [], opts = {}) {
-  const maxClipSec = Number.isFinite(Number(opts.maxClipSec)) ? Number(opts.maxClipSec) : FLOW_CLIP_SEC;
+  const targetEngine = opts.targetEngine || opts.engine || 'flow';
+  const maxClipSec = Number.isFinite(Number(opts.maxClipSec)) ? Number(opts.maxClipSec) : getSegmentCapSec(targetEngine);
   const scenes = Array.isArray(scriptInput)
     ? scriptInput
     : (Array.isArray(scriptInput?.scenes) ? scriptInput.scenes : []);
@@ -284,7 +285,83 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
         suggestion: `使用 flowDurationPlanner 自动拆分为多个 ≤ ${maxClipSec}s 的连续子段（不得删减对白）。`,
       });
     }
+    if (Number.isFinite(dur) && dur > 0) {
+      // cut-layer advisory (2-5s) only for shots declared as cuts or <= hard cut max
+      if ((sh.layer === 'cut' || sh.cut === true) && (dur < CUT_DURATION_MIN_SEC || dur > CUT_DURATION_MAX_SEC)) {
+        pushIssue({sceneId:scInfo?.sceneId||rawSceneId,sceneNumber:scInfo?.sceneNumber??rawSceneNum,shotId,shotNumber,
+          category:'cut_duration',severity:dur>CUT_DURATION_HARD_MAX_SEC?'error':'warning',
+          message:`切镜 ${shotId} 时长 ${dur}s 偏离 cut 建议 ${CUT_DURATION_MIN_SEC}-${CUT_DURATION_MAX_SEC}s`,
+          suggestion:'cut 围着 3s 打，爆点可放宽至 6s。'});
+      }
+      // dialogue capacity: can the line be spoken inside durationSec?
+      const dlgText = cleanStr(sh.dialogue);
+      const units = countDialogueUnits(dlgText);
+      if (units.effectiveChars > 0) {
+        const est = estimateDialogueDuration(dlgText, { actionBufferSec: 0.5 });
+        if (dur < units.effectiveChars / 4.5 + 0.5) {
+          pushIssue({sceneId:scInfo?.sceneId||rawSceneId,sceneNumber:scInfo?.sceneNumber??rawSceneNum,shotId,shotNumber,
+            category:'dialogue_capacity',severity:'error',
+            message:`镜头 ${shotId} 台词 ${units.effectiveChars} 字塞不进 ${dur}s（需 ≥${(units.effectiveChars/4.5+0.5).toFixed(1)}s，语速上限 4.5 字/秒）`,
+            suggestion:'拆镜或延长时长，禁止超速塞词。'});
+        } else if (dur < units.effectiveChars / 4.0 + 1.0) {
+          pushIssue({sceneId:scInfo?.sceneId||rawSceneId,sceneNumber:scInfo?.sceneNumber??rawSceneNum,shotId,shotNumber,
+            category:'dialogue_capacity',severity:'warning',
+            message:`镜头 ${shotId} 台词留白不足（${dur}s / ${units.effectiveChars} 字）`,
+            suggestion:'预留 1-2s 表演余量。'});
+        }
+      }
+      // crowd gate
+      const onScreen = Array.isArray(sh.characters) ? sh.characters.filter(Boolean) : [];
+      if (onScreen.length > 3 && !cleanStr(sh.crowdPlan || sh.note)) {
+        pushIssue({sceneId:scInfo?.sceneId||rawSceneId,sceneNumber:scInfo?.sceneNumber??rawSceneNum,shotId,shotNumber,
+          category:'crowd',severity:onScreen.length>5?'error':'warning',
+          message:`镜头 ${shotId} 同框 ${onScreen.length} 人超过 3 人且无调度说明`,
+          suggestion:'拆镜或在 crowdPlan 写明调度方案，防串脸双胞胎。'});
+      }
+      // characters subset of scene
+      const sceneObj = scenes.find((sc)=>cleanStr(sc?.sceneId||sc?.id)===(scInfo?.sceneId||rawSceneId));
+      if (sceneObj && Array.isArray(sceneObj.characters) && onScreen.length) {
+        const allowed = new Set(sceneObj.characters.map(cleanStr));
+        const outsiders = onScreen.map(cleanStr).filter((c)=>c && !allowed.has(c));
+        if (outsiders.length) pushIssue({sceneId:scInfo?.sceneId||rawSceneId,sceneNumber:scInfo?.sceneNumber??rawSceneNum,shotId,shotNumber,
+          category:'refs_subset',severity:'error',
+          message:`镜头 ${shotId} 出现未登记于本场的人物：${outsiders.join('、')}`,
+          suggestion:'先在剧本场次 characters 登记，或移出本镜。'});
+      }
+      // multi-camera-move warning
+      const moves = ['推','拉','摇','移','跟','升','降','环绕'].filter((m)=>camera.includes(m));
+      if (moves.length > 2) pushIssue({sceneId:scInfo?.sceneId||rawSceneId,sceneNumber:scInfo?.sceneNumber??rawSceneNum,shotId,shotNumber,
+        category:'camera_move',severity:'warning',
+        message:`镜头 ${shotId} 运镜叠加过多（${moves.join('/')}）`,suggestion:'单镜只保留 1 个主运镜。'});
+    }
   });
+
+  // beats exact coverage (only when shots declare beats:[start,end])
+  if (shots.some((sh)=>Array.isArray(sh?.beats))) {
+    let cursor = null;
+    for (const sh of shots) {
+      if (!Array.isArray(sh?.beats) || sh.beats.length < 2) continue;
+      const [a,b] = sh.beats.map(Number);
+      if (cursor !== null && a !== cursor + 1) {
+        pushIssue({category:'beats_coverage',severity:'error',
+          message:`节拍认领不连续：期望从 ${cursor+1} 开始，实际 ${a}（空洞/重叠）`,
+          suggestion:'每拍恰好认领一次、按顺序连续。'});
+      }
+      cursor = b;
+    }
+  }
+  // episode total duration deviation
+  const targetSeconds = Number(opts.targetSeconds ?? scriptInput?.targetSeconds);
+  const totalDurationSec = shots.reduce((sum,sh)=>sum+(Number(sh?.durationSec??sh?.duration)||0),0);
+  if (Number.isFinite(targetSeconds) && targetSeconds > 0 && totalDurationSec > 0) {
+    const dev = Math.abs(totalDurationSec-targetSeconds)/targetSeconds;
+    if (dev > 0.25) pushIssue({category:'episode_duration',severity:'error',
+      message:`整集分镜总时长 ${totalDurationSec}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}% >25%`,
+      suggestion:'增删段落对齐剧本目标时长。'});
+    else if (dev > 0.15) pushIssue({category:'episode_duration',severity:'warning',
+      message:`整集分镜总时长 ${totalDurationSec}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}%`,
+      suggestion:'建议对齐 ±15% 内。'});
+  }
 
   // 5. 100% scene coverage check
   const missingScenes = [];
@@ -357,7 +434,7 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     sceneCoverage,
     missingScenes,
     shotCount: shots.length,
-    maxClipSec,
+    maxClipSec, targetEngine, totalDurationSec: shots.reduce((a,sh)=>a+(Number(sh?.durationSec??sh?.duration)||0),0),
     dialogueDensity,
     summary: blocked
       ? `剧本转分镜门禁阻断：${errorCount} 项严重错误（覆盖率 ${(sceneCoverage * 100).toFixed(0)}%）`

@@ -420,7 +420,16 @@ export function evaluateDialogueDensity(sourceInput, targetShotsInput, opts = {}
     warnings.push(issue);
   }
 
+  const verbatim = evaluateDialogueVerbatim(sourceInput, targetShotsInput, opts);
+  if (source.charCount > 0 && verbatim.errorCount > 0 && status === 'pass') {
+    status = opts.verbatimStrict ? 'block' : 'warn';
+    const issue={code:'DIALOGUE_VERBATIM_MISMATCH',severity:opts.verbatimStrict?'error':'warning',
+      message:`逐句台词指纹不匹配：${verbatim.errorCount} 句相似度 <0.80（等长换词/错位），最低 ${(verbatim.minSimilarity*100).toFixed(1)}%。`,
+      affectedShotIds:[],suggestion:'逐字恢复原台词，或显式确认改写。'};
+    issues.push(issue); warnings.push(issue);
+  }
   return {
+    verbatim,
     ok: status !== 'block',
     passed: status === 'pass',
     blocked: status === 'block',
@@ -448,4 +457,30 @@ export function evaluateDialogueDensity(sourceInput, targetShotsInput, opts = {}
     issues,
     warnings,
   };
+}
+
+// ---- Deep-reference P0: verbatim line fingerprint (catches equal-length rewrites) ----
+function normLine(t){return cleanStr(t).replace(/[「」『』“”"'\s]/g,'');}
+function lcsLen(a,b){const A=[...a],B=[...b];let prev=new Array(B.length+1).fill(0);
+ for(const ca of A){let cur=[0];for(let j=0;j<B.length;j++)cur.push(ca===B[j]?prev[j]+1:Math.max(prev[j+1],cur[j]));prev=cur;}
+ return prev[B.length];}
+export function dialogueLineSimilarity(a,b){const x=normLine(a),y=normLine(b);
+ if(!x&&!y)return 1; if(!x||!y)return 0; return round3(lcsLen(x,y)/Math.max([...x].length,[...y].length));}
+export function evaluateDialogueVerbatim(sourceInput,targetInput,opts={}){
+ const src=normalizeDialogueInput(sourceInput).entries.map(e=>e.text).filter(Boolean);
+ const tgt=normalizeDialogueInput(targetInput).entries.map(e=>e.text).filter(Boolean);
+ const warn=Number(opts.verbatimWarn??0.95), block=Number(opts.verbatimBlock??0.80);
+ const joined=tgt.map(normLine).join('');
+ const lines=src.map((line,i)=>{let best=0,bestIdx=-1;
+   if(joined.includes(normLine(line))) best=1;
+   tgt.forEach((t,j)=>{const s=dialogueLineSimilarity(line,t);if(s>best){best=s;bestIdx=j;}});
+   if(best<1 && joined) best=Math.max(best, round3(lcsLen(normLine(line),joined)/Math.max(1,[...normLine(line)].length)));
+   return {index:i,line,similarity:best,matchedIndex:bestIdx,
+     status:best<block?'error':best<warn?'warning':'pass'};});
+ const unauthorized=tgt.filter(t=>!src.some(s=>dialogueLineSimilarity(s,t)>=block));
+ const minSimilarity=lines.length?Math.min(...lines.map(l=>l.similarity)):1;
+ return {lines,unauthorized,minSimilarity:round3(minSimilarity),
+   errorCount:lines.filter(l=>l.status==='error').length,
+   warningCount:lines.filter(l=>l.status==='warning').length,
+   blocked:lines.some(l=>l.status==='error')||unauthorized.length>0};
 }
