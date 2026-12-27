@@ -1,3 +1,5 @@
+import { CHINESE_CHARS_PER_SEC_NOMINAL } from '../src/core/huobaoRules.js';
+
 export const H3_LIMITS = {
   minDurationSec: 4,
   maxDurationSec: 15,
@@ -357,15 +359,15 @@ export function compileH3JobSpec(input = {}) {
     const cjkMatches = dialogue.match(/[\u4e00-\u9fff]/g) || [];
     const cjkChars = cjkMatches.length;
     const charsPerSec = Math.round((cjkChars / durationSec) * 100) / 100;
-    if (charsPerSec > 4.0) {
-      const suggestedMinSec = Math.ceil((cjkChars / 4.0) * 10) / 10;
+    if (charsPerSec > CHINESE_CHARS_PER_SEC_NOMINAL) {
+      const suggestedMinSec = Math.ceil((cjkChars / CHINESE_CHARS_PER_SEC_NOMINAL) * 10) / 10;
       warnings.push({
         code: 'DIALOGUE_TOO_FAST_SWALLOW_RISK',
         charsPerSec,
         cjkChars,
         durationSec,
         suggestedMinSec,
-        message: `Chinese dialogue pacing is ${charsPerSec} CJK chars/sec (> 4.0); risk of swallowed syllables. Lengthen durationSec to at least ${suggestedMinSec}s or split the shot.`,
+        message: `Chinese dialogue pacing is ${charsPerSec} CJK chars/sec (> ${CHINESE_CHARS_PER_SEC_NOMINAL.toFixed(1)}); risk of swallowed syllables. Lengthen durationSec to at least ${suggestedMinSec}s or split the shot.`,
       });
     }
   }
