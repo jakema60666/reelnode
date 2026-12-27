@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="./mvp-character-wardrobe.css" />
   <link rel="stylesheet" href="./mvp-dual-view-style.css" />
   <link rel="stylesheet" href="./mvp-script-importer.css" />
+  <link rel="stylesheet" href="./mvp-sensitive-rewrite.css" />
 </head>
 <body>
 <div id="app">
@@ -69,6 +70,7 @@
         <button class="btn" id="btnScriptImport" title="结构化剧本导入器（拆解角色/场景/分镜/引用/缺失校验）" aria-label="剧本导入"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg><span>导入剧本</span></button>
         <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列" aria-label="生成队列"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span id="queueBadge" class="yp-badge">0</span></button>
         <button class="btn btn-icon" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验" aria-label="分段提示词"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 3 3-3 3"/></svg></button>
+        <button class="btn btn-icon" id="btnSensitiveCheck" title="敏感表述检测与安全改写建议（只读检测，仅手动确认后替换）" aria-label="敏感表述改写"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
         <button class="btn btn-icon" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）" aria-label="声音链路"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
         <button class="btn btn-icon" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）" aria-label="四视图回填"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg></button>
         <button class="btn btn-icon" id="btnChapterPipeline" title="章节流水线状态机进度面板（8 阶段门禁 / 阻断 / 打回 / 审计时间线）" aria-label="章节流水线"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h4l2 6h4l2 6h4"/><circle cx="4" cy="6" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="18" r="2"/></svg></button>
@@ -518,6 +520,9 @@
 <!-- JB-1: Structured Script Importer Modal -->
 <div class="modal-backdrop" id="scriptImportModal"></div>
 
+<!-- JB-5: Sensitive Phrase Detection & Opt-In Rewrite Modal -->
+<div class="modal-backdrop" id="sensitiveRewriteModal"></div>
+
 <!-- P6: Lightweight 3D Director Stage Modal -->
 <div class="modal-backdrop" id="directorStageModal">
   <div class="modal ds-modal">
@@ -554,5 +559,6 @@
   <script src="./mvp-character-wardrobe.js"></script>
   <script src="./mvp-dual-view-style.js"></script>
   <script src="./mvp-script-importer.js"></script>
+  <script src="./mvp-sensitive-rewrite.js"></script>
 </body>
 </html>
