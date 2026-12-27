@@ -14,6 +14,9 @@
  * 5. Lease mutual exclusion & checkpoint/resume helpers
  */
 
+import { FLOW_CLIP_SEC } from './huobaoRules.js';
+
+export const FLOW_MAX_SEGMENT_SEC = FLOW_CLIP_SEC;
 export const DEFAULT_LEASE_MS = 120_000;
 export const DEFAULT_MAX_ATTEMPTS = 3;
 export const DEFAULT_BACKOFF_BASE_MS = 2_000;
@@ -462,6 +465,22 @@ export function computeCheckpointResume(task) {
  * Enriches any raw queue task with normalized executor protocol fields
  * while preserving the default fixed mapping or a valid whitelisted image override.
  */
+/**
+ * Normalizes optional Flow video duration constraint payload without changing default engine mapping.
+ */
+export function normalizeFlowVideoPayload(payload = {}) {
+  const obj = payload && typeof payload === 'object' ? payload : {};
+  const rawMax = Number(obj.maxSegmentSec);
+  const maxSegmentSec = Number.isFinite(rawMax) && rawMax > 0 && rawMax <= FLOW_MAX_SEGMENT_SEC
+    ? rawMax
+    : FLOW_MAX_SEGMENT_SEC;
+  const out = { maxSegmentSec };
+  if (obj.flowPlan && typeof obj.flowPlan === 'object') {
+    out.flowPlan = obj.flowPlan;
+  }
+  return out;
+}
+
 export function normalizeExecutorFields(raw = {}) {
   const resolvedCheck = resolveTaskEngine(raw);
   const engine = resolvedCheck.ok ? resolvedCheck : resolveTaskEngine(raw.modality, '');
@@ -527,5 +546,6 @@ export function normalizeExecutorFields(raw = {}) {
     checkpoint,
     idempotencyKey: String(raw.idempotencyKey || '').trim(),
     result: raw.result && typeof raw.result === 'object' ? raw.result : null,
+    ...(engine.provider === 'flow' ? normalizeFlowVideoPayload(raw) : {}),
   };
 }
