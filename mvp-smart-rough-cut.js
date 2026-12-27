@@ -16,6 +16,16 @@
   const STORAGE_KEY_SNAPSHOT = 'reelnode_rough_cut_undo_v1';
   const MIN_DUR = 0.1;
 
+  const BGM_PRESETS = [
+    { id: 'light_suspense', label: '轻悬疑脉冲', freqBase: 110.0, freqHarmonic: 164.81, freqPulse: 220.0, pulseHz: 2.0, lowpassHz: 780, durationSec: 12 },
+    { id: 'warm_narrative', label: '暖调叙事', freqBase: 130.81, freqHarmonic: 196.0, freqPulse: 261.63, pulseHz: 0.75, lowpassHz: 920, durationSec: 12 },
+    { id: 'tense_drive', label: '紧张推进', freqBase: 146.83, freqHarmonic: 174.61, freqPulse: 293.66, pulseHz: 3.2, lowpassHz: 1100, durationSec: 12 },
+  ];
+
+  function getBgmPreset(id) {
+    return BGM_PRESETS.find((pr) => pr.id === String(id || '').trim()) || BGM_PRESETS[0];
+  }
+
   const DEMO_TIMESTAMPS_SHOTS = [
     {
       id: 'shot_rc_1',
@@ -253,21 +263,32 @@
         : (bgmDurationSec && bgmDurationSec < totalDurationSec - 0.05 ? 'loop' : 'trim');
 
     const subtitleClips = params.autoSubtitles
-      ? alignedLines.map((l, idx) => ({
-          id: `sub_${l.id || idx + 1}`,
-          trackId: 'track_sub_1',
-          startSec: l.startSec,
-          durationSec: l.durationSec,
-          sourceInSec: 0,
-          sourceOutSec: l.durationSec,
-          label: l.text,
-          text: l.text,
-          speaker: l.speaker || '',
-          shotId: l.shotId,
-          sourceRef: `shot:${l.shotId}`,
-          locked: false,
-          muted: false,
-        }))
+      ? alignedLines
+          .map((l, idx) => {
+            let s = round3(Math.max(0, Number(l.startSec) || 0));
+            let d = round3(Math.max(MIN_DUR, Number(l.durationSec) || MIN_DUR));
+            if (totalDurationSec > 0) {
+              if (s >= totalDurationSec) s = round3(Math.max(0, totalDurationSec - MIN_DUR));
+              if (s + d > totalDurationSec) d = round3(Math.max(MIN_DUR, totalDurationSec - s));
+            }
+            return { raw: l, idx, s, d };
+          })
+          .sort((a, b) => a.s - b.s || a.idx - b.idx)
+          .map(({ raw: l, idx, s, d }) => ({
+            id: `sub_${l.id || idx + 1}`,
+            trackId: 'track_sub_1',
+            startSec: s,
+            durationSec: d,
+            sourceInSec: 0,
+            sourceOutSec: d,
+            label: l.text,
+            text: l.text,
+            speaker: l.speaker || '',
+            shotId: l.shotId,
+            sourceRef: `shot:${l.shotId}`,
+            locked: false,
+            muted: false,
+          }))
       : [];
 
     const voiceClips = alignedLines.map((l, idx) => ({
@@ -285,6 +306,12 @@
       muted: false,
     }));
 
+    const chosenPreset = params.bgmSourceType === 'preset' ? getBgmPreset(params.bgmPreset) : null;
+    const bgmSourceRef = params.bgmPath
+      ? params.bgmPath
+      : (chosenPreset ? `bgm:preset:${chosenPreset.id}` : 'bgm:preset:light_suspense');
+    const bgmTitle = params.bgmLabel
+      || (chosenPreset ? `BGM · ${chosenPreset.label}` : '主背景音乐 (BGM)');
     const bgmClip = totalDurationSec > 0 ? {
       id: 'bgm_auto_main',
       trackId: 'track_bgm_1',
@@ -292,13 +319,16 @@
       durationSec: totalDurationSec,
       sourceInSec: 0,
       sourceOutSec: totalDurationSec,
-      label: `主背景音乐 (BGM · ${fitAction === 'loop' ? '循环' : '裁切'})`,
-      sourceRef: 'bgm:rain_night',
+      label: `${bgmTitle} (${fitAction === 'loop' ? '循环' : '裁切'})`,
+      sourceRef: bgmSourceRef,
       locked: false,
       muted: false,
       roughCutBgm: {
         fitAction,
         bgmMode: params.bgmMode,
+        bgmPreset: chosenPreset ? chosenPreset.id : null,
+        bgmSourceType: params.bgmSourceType || 'preset',
+        bgmLabel: bgmTitle,
         fadeInSec: round3(Math.min(params.fadeInSec, totalDurationSec / 2)),
         fadeOutSec: round3(Math.min(params.fadeOutSec, totalDurationSec / 2)),
         volume: params.bgmVolume,
@@ -340,6 +370,183 @@
 
   let lastPlan = null;
   let undoSnapshot = null;
+  let localBgmObjectUrl = '';
+  let localBgmFileName = '';
+
+  const audioEngine = {
+    ctx: null,
+    masterGain: null,
+    filter: null,
+    osc1: null,
+    osc2: null,
+    osc3: null,
+    lfo: null,
+    lfoGain: null,
+    htmlAudio: null,
+    mode: 'none', // 'webaudio' | 'html' | 'none'
+    activePresetId: '',
+    auditioning: false,
+    playing: false,
+  };
+
+  function ensureAudioCtx() {
+    if (audioEngine.ctx) return audioEngine.ctx;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      audioEngine.ctx = new AudioCtx();
+    } catch {
+      return null;
+    }
+    return audioEngine.ctx;
+  }
+
+  function stopBgmPlayback() {
+    if (audioEngine.osc1) { try { audioEngine.osc1.stop(); } catch {} audioEngine.osc1 = null; }
+    if (audioEngine.osc2) { try { audioEngine.osc2.stop(); } catch {} audioEngine.osc2 = null; }
+    if (audioEngine.osc3) { try { audioEngine.osc3.stop(); } catch {} audioEngine.osc3 = null; }
+    if (audioEngine.lfo) { try { audioEngine.lfo.stop(); } catch {} audioEngine.lfo = null; }
+    if (audioEngine.htmlAudio) {
+      try { audioEngine.htmlAudio.pause(); } catch {}
+    }
+    audioEngine.playing = false;
+    audioEngine.mode = 'none';
+    audioEngine.auditioning = false;
+    const btn = document.getElementById('rcBtnAuditionBgm');
+    if (btn) {
+      btn.classList.remove('playing');
+      btn.textContent = '试听 BGM';
+    }
+  }
+
+  function startWebAudioPreset(presetId, targetGain) {
+    const preset = getBgmPreset(presetId);
+    const ctx = ensureAudioCtx();
+    if (!ctx) return false;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    if (audioEngine.playing && audioEngine.mode === 'webaudio' && audioEngine.activePresetId === preset.id) {
+      if (audioEngine.masterGain) {
+        audioEngine.masterGain.gain.setTargetAtTime(Math.max(0, Math.min(1, targetGain)) * 0.28, ctx.currentTime, 0.06);
+      }
+      return true;
+    }
+    stopBgmPlayback();
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(Math.max(0, Math.min(1, targetGain)) * 0.28, ctx.currentTime);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(preset.lowpassHz, ctx.currentTime);
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = preset.id === 'warm_narrative' ? 'sine' : 'triangle';
+    osc1.frequency.setValueAtTime(preset.freqBase, ctx.currentTime);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(preset.freqHarmonic, ctx.currentTime);
+
+    const osc3 = ctx.createOscillator();
+    osc3.type = preset.id === 'tense_drive' ? 'sawtooth' : 'sine';
+    osc3.frequency.setValueAtTime(preset.freqPulse, ctx.currentTime);
+
+    const osc1Gain = ctx.createGain(); osc1Gain.gain.value = 0.45;
+    const osc2Gain = ctx.createGain(); osc2Gain.gain.value = 0.30;
+    const osc3Gain = ctx.createGain(); osc3Gain.gain.value = 0.14;
+
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(preset.pulseHz, ctx.currentTime);
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.setValueAtTime(0.08, ctx.currentTime);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc3Gain.gain);
+
+    osc1.connect(osc1Gain).connect(filter);
+    osc2.connect(osc2Gain).connect(filter);
+    osc3.connect(osc3Gain).connect(filter);
+    filter.connect(masterGain).connect(ctx.destination);
+
+    osc1.start();
+    osc2.start();
+    osc3.start();
+    lfo.start();
+
+    audioEngine.masterGain = masterGain;
+    audioEngine.filter = filter;
+    audioEngine.osc1 = osc1;
+    audioEngine.osc2 = osc2;
+    audioEngine.osc3 = osc3;
+    audioEngine.lfo = lfo;
+    audioEngine.lfoGain = lfoGain;
+    audioEngine.mode = 'webaudio';
+    audioEngine.activePresetId = preset.id;
+    audioEngine.playing = true;
+    return true;
+  }
+
+  function startHtmlAudioUrl(url, targetGain) {
+    if (!url) return false;
+    if (!audioEngine.htmlAudio) {
+      audioEngine.htmlAudio = new Audio();
+      audioEngine.htmlAudio.loop = true;
+      audioEngine.htmlAudio.preload = 'auto';
+    }
+    const a = audioEngine.htmlAudio;
+    if (a.src !== url) a.src = url;
+    a.volume = Math.max(0, Math.min(1, targetGain));
+    if (audioEngine.mode === 'webaudio') {
+      if (audioEngine.osc1) { try { audioEngine.osc1.stop(); } catch {} audioEngine.osc1 = null; }
+      if (audioEngine.osc2) { try { audioEngine.osc2.stop(); } catch {} audioEngine.osc2 = null; }
+      if (audioEngine.osc3) { try { audioEngine.osc3.stop(); } catch {} audioEngine.osc3 = null; }
+      if (audioEngine.lfo) { try { audioEngine.lfo.stop(); } catch {} audioEngine.lfo = null; }
+    }
+    a.play().catch(() => {});
+    audioEngine.mode = 'html';
+    audioEngine.playing = true;
+    return true;
+  }
+
+  function updateAudioGain(targetGain) {
+    const g = Math.max(0, Math.min(1, targetGain));
+    if (audioEngine.mode === 'webaudio' && audioEngine.masterGain && audioEngine.ctx) {
+      audioEngine.masterGain.gain.setTargetAtTime(g * 0.28, audioEngine.ctx.currentTime, 0.05);
+    } else if (audioEngine.mode === 'html' && audioEngine.htmlAudio) {
+      audioEngine.htmlAudio.volume = g;
+    }
+  }
+
+  function resolveCurrentBgmSelection(panel) {
+    const selEl = panel ? panel.querySelector('#rcBgmPreset') : document.getElementById('rcBgmPreset');
+    const urlEl = panel ? panel.querySelector('#rcBgmCustomUrl') : document.getElementById('rcBgmCustomUrl');
+    const val = selEl ? selEl.value : 'light_suspense';
+    if (val === 'custom_url') {
+      const customUrl = urlEl ? urlEl.value.trim() : '';
+      return { bgmSourceType: 'url', bgmPreset: '', bgmPath: customUrl, bgmLabel: customUrl ? `自定义 BGM (${customUrl.slice(0, 22)})` : '自定义 BGM URL' };
+    }
+    if (val === 'local_file') {
+      return { bgmSourceType: 'local', bgmPreset: '', bgmPath: localBgmObjectUrl || '', bgmLabel: localBgmFileName ? `本地 BGM · ${localBgmFileName}` : '本地音频文件' };
+    }
+    const preset = getBgmPreset(val);
+    return { bgmSourceType: 'preset', bgmPreset: preset.id, bgmPath: '', bgmLabel: `BGM · ${preset.label}` };
+  }
+
+  function updateDuckIndicator(panel, isDucked, baseVol, effVol) {
+    const el = panel ? panel.querySelector('#rcAudioDuckIndicator') : document.getElementById('rcAudioDuckIndicator');
+    if (!el) return;
+    const basePct = Math.round(clamp(baseVol, 0, 1) * 100);
+    const effPct = Math.round(clamp(effVol, 0, 1) * 100);
+    if (isDucked) {
+      el.textContent = `对白 100% | BGM ${effPct}% (闪避自 ${basePct}%)`;
+      el.className = 'rn-rc-duck-indicator ducking';
+    } else {
+      el.textContent = `对白 待机 | BGM ${basePct}%`;
+      el.className = 'rn-rc-duck-indicator';
+    }
+  }
 
   try {
     const savedSnap = localStorage.getItem(STORAGE_KEY_SNAPSHOT);
@@ -359,6 +566,9 @@
   }
 
   function readParams(panel) {
+    const volRange = panel.querySelector('#rcBgmVolRange');
+    const volVal = volRange ? clamp(Number(volRange.value) / 100, 0, 1) : 0.22;
+    const sel = resolveCurrentBgmSelection(panel);
     return {
       silenceThresholdDb: Number(panel.querySelector('#rcThresholdDb').value) || -32,
       minSilenceSec: Number(panel.querySelector('#rcMinSilence').value) || 0.45,
@@ -366,9 +576,13 @@
       paddingMs: Number(panel.querySelector('#rcPaddingMs').value) || 80,
       autoSubtitles: panel.querySelector('#rcAutoSubs').checked,
       bgmMode: panel.querySelector('#rcBgmMode').value || 'auto',
+      bgmSourceType: sel.bgmSourceType,
+      bgmPreset: sel.bgmPreset,
+      bgmPath: sel.bgmPath,
+      bgmLabel: sel.bgmLabel,
       fadeInSec: Number(panel.querySelector('#rcFadeIn').value) || 0,
       fadeOutSec: Number(panel.querySelector('#rcFadeOut').value) || 0,
-      bgmVolume: Number(panel.querySelector('#rcBgmVol').value) || 0.28,
+      bgmVolume: round3(volVal),
       duckingEnabled: panel.querySelector('#rcDucking').checked,
       loudnormEnabled: panel.querySelector('#rcLoudnorm').checked,
     };
@@ -435,7 +649,15 @@
         const resp = await fetch('/api/timeline/rough-cut/plan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId: 'default', shots, params, bgmDurationSec }),
+          body: JSON.stringify({
+            projectId: 'default',
+            shots,
+            params,
+            bgmPreset: params.bgmPreset || undefined,
+            bgmPath: params.bgmPath || undefined,
+            bgmLabel: params.bgmLabel || undefined,
+            bgmDurationSec,
+          }),
         });
         const data = await resp.json();
         if (data && data.ok) {
@@ -583,18 +805,38 @@
           <div class="rn-rc-card-title">字幕(S1) & BGM(A2) 自动铺轨</div>
           <div class="rn-rc-row">
             <label class="rn-rc-field"><input type="checkbox" id="rcAutoSubs" checked /> 字幕铺轨</label>
-            <label class="rn-rc-field">BGM
+            <label class="rn-rc-field">BGM预设
+              <select id="rcBgmPreset">
+                <option value="light_suspense">轻悬疑脉冲</option>
+                <option value="warm_narrative">暖调叙事</option>
+                <option value="tense_drive">紧张推进</option>
+                <option value="custom_url">自定义音频 URL</option>
+                <option value="local_file">本地音频文件</option>
+              </select>
+            </label>
+            <label class="rn-rc-field">适配
               <select id="rcBgmMode">
                 <option value="auto">自动适配</option>
                 <option value="trim">超出裁切</option>
                 <option value="loop">不足循环</option>
               </select>
             </label>
+            <button type="button" class="rn-tl-btn rn-rc-audition-btn" id="rcBtnAuditionBgm">试听 BGM</button>
+          </div>
+          <div class="rn-rc-bgm-extra">
+            <label class="rn-rc-field">音量
+              <input type="range" id="rcBgmVolRange" min="0" max="100" step="1" value="22" />
+              <span class="rn-rc-vol-label" id="rcBgmVolLabel">22%</span>
+            </label>
             <label class="rn-rc-field">淡入(s) <input type="number" id="rcFadeIn" min="0" max="10" step="0.1" value="0.8" /></label>
             <label class="rn-rc-field">淡出(s) <input type="number" id="rcFadeOut" min="0" max="10" step="0.1" value="1.2" /></label>
-            <label class="rn-rc-field">音量 <input type="number" id="rcBgmVol" min="0" max="2" step="0.05" value="0.28" /></label>
             <label class="rn-rc-field"><input type="checkbox" id="rcDucking" checked /> 人声Ducking</label>
             <label class="rn-rc-field"><input type="checkbox" id="rcLoudnorm" checked /> Loudnorm</label>
+          </div>
+          <div class="rn-rc-bgm-extra">
+            <label class="rn-rc-field" id="rcBgmUrlWrap" style="display:none;">URL <input type="url" id="rcBgmCustomUrl" placeholder="https://.../bgm.mp3" /></label>
+            <label class="rn-tl-btn rn-rc-file-btn" id="rcBgmFileWrap" style="display:none;">选择本地音频<input type="file" id="rcBgmLocalFile" accept="audio/*" /></label>
+            <span class="rn-rc-duck-indicator" id="rcAudioDuckIndicator">对白 待机 | BGM 22%</span>
           </div>
         </div>
       </div>
@@ -611,6 +853,110 @@
     panel.querySelector('#rcBtnPreview').addEventListener('click', () => runPreview(panel));
     panel.querySelector('#rcBtnApply').addEventListener('click', () => runApply(panel));
     panel.querySelector('#rcBtnUndo').addEventListener('click', () => runUndo(panel));
+
+    const presetSel = panel.querySelector('#rcBgmPreset');
+    const urlWrap = panel.querySelector('#rcBgmUrlWrap');
+    const fileWrap = panel.querySelector('#rcBgmFileWrap');
+    const volRange = panel.querySelector('#rcBgmVolRange');
+    const volLabel = panel.querySelector('#rcBgmVolLabel');
+    const auditionBtn = panel.querySelector('#rcBtnAuditionBgm');
+    const localFileInput = panel.querySelector('#rcBgmLocalFile');
+
+    const syncBgmSourceUi = () => {
+      const v = presetSel.value;
+      urlWrap.style.display = v === 'custom_url' ? 'inline-flex' : 'none';
+      fileWrap.style.display = v === 'local_file' ? 'inline-flex' : 'none';
+    };
+    syncBgmSourceUi();
+
+    presetSel.addEventListener('change', () => {
+      syncBgmSourceUi();
+      const params = readParams(panel);
+      if (audioEngine.playing) {
+        if (params.bgmSourceType === 'preset') {
+          startWebAudioPreset(params.bgmPreset, params.bgmVolume);
+        } else if (params.bgmPath) {
+          startHtmlAudioUrl(params.bgmPath, params.bgmVolume);
+        }
+      }
+      updateDuckIndicator(panel, false, params.bgmVolume, params.bgmVolume);
+    });
+
+    localFileInput.addEventListener('change', () => {
+      const file = localFileInput.files && localFileInput.files[0];
+      if (!file) return;
+      if (localBgmObjectUrl) {
+        try { URL.revokeObjectURL(localBgmObjectUrl); } catch {}
+      }
+      localBgmObjectUrl = URL.createObjectURL(file);
+      localBgmFileName = file.name;
+      if (audioEngine.playing) {
+        startHtmlAudioUrl(localBgmObjectUrl, readParams(panel).bgmVolume);
+      }
+    });
+
+    volRange.addEventListener('input', () => {
+      const pct = Math.round(clamp(Number(volRange.value), 0, 100));
+      volLabel.textContent = `${pct}%`;
+      const vol = pct / 100;
+      updateAudioGain(vol);
+      updateDuckIndicator(panel, false, vol, vol);
+    });
+
+    auditionBtn.addEventListener('click', () => {
+      if (audioEngine.auditioning && audioEngine.playing) {
+        stopBgmPlayback();
+        return;
+      }
+      const params = readParams(panel);
+      let ok = false;
+      if (params.bgmSourceType === 'preset') {
+        ok = startWebAudioPreset(params.bgmPreset, params.bgmVolume);
+      } else if (params.bgmPath) {
+        ok = startHtmlAudioUrl(params.bgmPath, params.bgmVolume);
+      }
+      if (ok) {
+        audioEngine.auditioning = true;
+        auditionBtn.classList.add('playing');
+        auditionBtn.textContent = '停止试听';
+      }
+    });
+
+    window.addEventListener('rn:timeline-render', (ev) => {
+      const detail = (ev && ev.detail) || {};
+      const tlState = detail.state;
+      const isPlaying = Boolean(detail.isPlaying);
+      if (!tlState) return;
+      const bgmTrack = (tlState.tracks || []).find((tr) => tr.type === 'bgm');
+      const bgmClip = (tlState.clips || []).find((c) => c.trackId === (bgmTrack ? bgmTrack.id : 'track_bgm_1') && !c.muted);
+      const rc = bgmClip && bgmClip.roughCutBgm;
+      const tNow = Math.max(0, Number(tlState.playheadSec) || 0);
+      const params = readParams(panel);
+      const baseVol = rc && rc.volume !== undefined ? clamp(Number(rc.volume), 0, 1) : params.bgmVolume;
+      const duckWin = (rc && rc.duckingEnabled !== false && Array.isArray(rc.duckingWindows)) ? rc.duckingWindows : [];
+      const isDucked = duckWin.some((w) => tNow >= Number(w.startSec) - 1e-6 && tNow <= Number(w.endSec) + 1e-6);
+      const duckLinear = rc && Number.isFinite(Number(rc.duckingLinear)) ? Number(rc.duckingLinear) : dbToLinear(-10);
+      const effVol = round3(baseVol * (isDucked ? duckLinear : 1));
+      updateDuckIndicator(panel, isDucked, baseVol, effVol);
+
+      if (isPlaying && bgmClip && !(bgmTrack && bgmTrack.muted)) {
+        const srcRef = String(bgmClip.sourceRef || '');
+        if (srcRef.startsWith('http') || srcRef.startsWith('blob:')) {
+          startHtmlAudioUrl(srcRef, effVol);
+        } else {
+          const pid = (rc && rc.bgmPreset)
+            || (srcRef.startsWith('bgm:preset:') ? srcRef.slice('bgm:preset:'.length) : '')
+            || params.bgmPreset
+            || 'light_suspense';
+          startWebAudioPreset(pid, effVol);
+        }
+      } else if (!isPlaying && !audioEngine.auditioning && audioEngine.playing) {
+        stopBgmPlayback();
+      } else if (audioEngine.playing) {
+        updateAudioGain(effVol);
+      }
+    });
+
     renderSummary(panel, lastPlan, null);
   }
 
@@ -642,5 +988,7 @@
       if (btn) btn.classList.add('active');
     },
     getLastPlan: () => lastPlan,
+    getBgmPresets: () => BGM_PRESETS.slice(),
+    stopBgm: stopBgmPlayback,
   };
 })();
