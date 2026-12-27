@@ -14,7 +14,7 @@
   border-top: 1px solid rgba(56, 189, 248, 0.24);
   border-bottom: 1px solid rgba(148, 163, 184, 0.16);
   flex: 0 0 auto;
-  max-height: 220px;
+  max-height: 280px;
   overflow-y: auto;
   overflow-x: hidden;
   box-sizing: border-box;
@@ -174,4 +174,75 @@
 .rn-rc-error {
   font-size: 11px;
   color: #fca5a5;
+}
+
+/* Real BGM preset, volume slider & ducking indicator (Jubao #7) */
+.rn-rc-bgm-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.rn-rc-field input[type="text"],
+.rn-rc-field input[type="url"] {
+  background: #131c2a;
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 11px;
+  min-width: 170px;
+  max-width: 240px;
+  box-sizing: border-box;
+}
+
+.rn-rc-field input[type="range"] {
+  width: 96px;
+  accent-color: #a78bfa;
+}
+
+.rn-rc-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.rn-rc-file-btn input[type="file"] {
+  display: none;
+}
+
+.rn-rc-vol-label {
+  font-variant-numeric: tabular-nums;
+  color: #ddd6fe;
+  font-weight: 600;
+  min-width: 30px;
+}
+
+.rn-rc-duck-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  color: #ddd6fe;
+  font-variant-numeric: tabular-nums;
+}
+
+.rn-rc-duck-indicator.ducking {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.rn-rc-audition-btn.playing {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.6);
+  color: #6ee7b7;
 }

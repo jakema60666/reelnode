@@ -490,3 +490,73 @@
 
 .rn-tl-status.ok { color: #6ee7b7; }
 .rn-tl-status.err { color: #fca5a5; }
+
+/* Real-time subtitle & audio status preview bar (Jubao #7) */
+.rn-tl-sub-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  background: linear-gradient(90deg, #0b1220 0%, #111a2d 50%, #0b1220 100%);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.28);
+  min-height: 36px;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+}
+
+.rn-tl-sub-preview-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.rn-tl-sub-tag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.rn-tl-sub-preview-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fef3c7;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rn-tl-sub-preview-text.empty {
+  font-weight: 400;
+  font-style: italic;
+  color: #64748b;
+  text-shadow: none;
+}
+
+.rn-tl-audio-status {
+  font-size: 11px;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.rn-tl-audio-status.ducking {
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.12);
+}
