@@ -175,6 +175,9 @@ export function normalizeShotFields(shot = {}, index = 0) {
     durationSec,
     bgmPrompt: cleanStr(shot.bgmPrompt || ''),
     sfx: cleanStr(shot.sfx || ''),
+    soundscape: cleanStr(shot.soundscape || ''),
+    reactionAction: cleanStr(shot.reactionAction || ''),
+    exitAction: cleanStr(shot.exitAction || ''),
     emotionBeat,
     image_prompt: cleanStr(shot.image_prompt || shot.imagePrompt || ''),
     video_prompt: cleanStr(shot.video_prompt || shot.videoPrompt || ''),
@@ -384,10 +387,18 @@ export function buildTimedSegments(block = {}) {
 
       const charList = sh.characters.length > 0 ? sh.characters.join(' ') : '';
       const segDialogue = dialogueParts[k] || '';
-      const actionLine = k === 0
-        ? (sh.action || `${charList ? `${charList} ` : ''}动作自然定格后起势`).trim()
-        : `${sh.action ? `${sh.action}（延续动作与微表情推进）` : '动作延续并完成表情收束'}`;
-      const dialogueText = segDialogue ? `对白：“${segDialogue}”` : '无对白';
+      // Empty-tail guard: every segment gets a NEW beat (setup -> advance/reaction
+      // -> payoff/exit), never a copied action with a continuation note, and a
+      // dialogue-free segment carries a concrete soundscape instead of a literal
+      // silence marker the model would obey. See emptyTailGuard.js.
+      const beatPhases = [
+        (sh.action || `${charList ? `${charList} ` : ''}迈步入镜并抬手触发动作`).trim(),
+        sh.reactionAction || '切到对方反应：转头看向说话人，手上动作不停',
+        sh.exitAction || '结果落地：迈步走向下一处，动作进行中切出',
+      ];
+      const actionLine = beatPhases[Math.min(k, beatPhases.length - 1)];
+      const segSound = sh.sfx || sh.soundscape || '环境底噪持续，衣物摩擦与脚步声随动作响起';
+      const dialogueText = segDialogue ? `对白：“${segDialogue}”` : `声景：${segSound}`;
       const atmoText = sh.atmosphere || block.atmosphere || '环境光影稳定，空气感自然';
 
       const parts = [
