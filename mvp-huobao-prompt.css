@@ -181,6 +181,10 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.hb-val-list .hb-badge {
+  white-space: normal;
+  line-height: 1.4;
+}
 .hb-insp-box {
   margin-top: 10px;
   padding: 8px;
