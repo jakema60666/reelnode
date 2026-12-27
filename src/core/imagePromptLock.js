@@ -20,6 +20,7 @@
 
 export const CHAR_LOCK_BLOCK_REGEX = /\[\[CHAR_LOCK:[\s\S]*?\]\]/gi;
 export const SCENE_LOCK_BLOCK_REGEX = /\[\[SCENE_LOCK:[\s\S]*?\]\]/gi;
+// PROP_LOCK regex exported below with resolvePropLock
 
 function cleanStr(v) {
   return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
@@ -73,9 +74,10 @@ export function computeLockHash(input = '') {
  */
 export function stripImagePromptLocks(prompt = '') {
   return String(prompt ?? '')
-    .replace(/^[ \t]*\[\[(?:CHAR_LOCK|SCENE_LOCK):[\s\S]*?\]\][ \t]*\r?\n?/gim, '')
+    .replace(/^[ \t]*\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK):[\s\S]*?\]\][ \t]*\r?\n?/gim, '')
     .replace(CHAR_LOCK_BLOCK_REGEX, '')
     .replace(SCENE_LOCK_BLOCK_REGEX, '')
+    .replace(/\[\[PROP_LOCK:[\s\S]*?\]\]/gi, '')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -464,9 +466,11 @@ export function composeLockedImagePrompt(basePrompt = '', opts = {}) {
   }
 
   const sceneLock = opts.scene ? resolveSceneLock(opts.scene, opts) : null;
+  const propLocks = (Array.isArray(opts.props)?opts.props:[]).map((pr)=>resolvePropLock(pr,opts)).filter((pr)=>pr.name);
   const lockBlocks = [
     ...(sceneLock && sceneLock.block ? [sceneLock.block] : []),
     ...characterLocks.map((c) => c.block).filter(Boolean),
+    ...propLocks.map((pr) => pr.block).filter(Boolean),
   ];
 
   // Insert lock blocks right after [首帧静态画面 / image_prompt] header if present;
@@ -507,6 +511,7 @@ export function composeLockedImagePrompt(basePrompt = '', opts = {}) {
     image_prompt,
     characterLocks,
     sceneLock,
+    propLocks,
     lockHash,
     warnings,
     validation,
@@ -636,7 +641,18 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
     }
   }
 
-  const totalChecks = resolvedChars.length * 3 + (resolvedScene ? 3 : 0);
+  const propInputs = Array.isArray(opts.props) ? opts.props : [];
+  for (const pr of propInputs) {
+    const lock = resolvePropLock(pr, opts);
+    if (lock.name && !prompt.includes(lock.block)) missing.push({code:'unapplied_prop_lock',field:'prop_lock',entity:lock.name,
+      message:`image_prompt 缺少道具「${lock.name}」的 [[PROP_LOCK]] 锁定块`});
+    else if (lock.name) checkedItems.push({entity:lock.name,field:'prop_lock',ok:true});
+  }
+  if (opts.sceneSheet) {
+    const sheet = validateSceneSheetPrompt(prompt);
+    for (const i of sheet.issues) if (i.severity==='error') missing.push({code:i.code,field:'scene_sheet',entity:resolvedScene?.name||'场景',message:i.message});
+  }
+  const totalChecks = resolvedChars.length * 3 + (resolvedScene ? 3 : 0) + propInputs.length;
   const passedChecks = checkedItems.length;
   const consistencyScore = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : 100;
 
@@ -720,4 +736,39 @@ export function checkCrossShotLockConsistency(shotLockResults = []) {
     byCharacter,
     byScene,
   };
+}
+
+// ---- Deep-reference P0/P1: prop lock, scene empty-sheet, stale marking ----
+export const PROP_LOCK_BLOCK_REGEX = /\[\[PROP_LOCK:[\s\S]*?\]\]/gi;
+export function resolvePropLock(refOrObj, context = {}) {
+  const obj = refOrObj && typeof refOrObj === 'object' ? refOrObj : { name: cleanStr(refOrObj) };
+  const name = stripAt(obj.name || obj.propId || obj.id || '');
+  const material = cleanStr(obj.material), color = cleanStr(obj.color),
+    size = cleanStr(obj.size || obj.scale), wear = cleanStr(obj.wear || obj.condition);
+  const missingFields = ['material','color','size'].filter((f)=>!cleanStr(obj[f]||(f==='size'?obj.scale:'')))
+    .map((field)=>({code:'missing_prop_field',field,entity:name,message:`道具「${name}」缺少 ${field} 锁定字段`}));
+  const canonical = [name,material,color,size,wear].join('|');
+  const lockHash = computeLockHash(canonical);
+  const block = name ? `[[PROP_LOCK: ${name} | 材质:${material||'待填'} | 颜色:${color||'待填'} | 尺寸:${size||'待填'}${wear?` | 磨损:${wear}`:''} | #${lockHash}]]` : '';
+  return { name, material, color, size, wear, missingFields, complete: missingFields.length===0, lockHash, block };
+}
+export function buildPropSheetPrompt(prop = {}) {
+  const lock = resolvePropLock(prop);
+  return `${lock.block}\n纯白背景单品静物，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${lock.name}，材质${lock.material||'待填'}，颜色${lock.color||'待填'}，尺寸${lock.size||'待填'}。No text, no watermark.`;
+}
+export function validateSceneSheetPrompt(prompt = '') {
+  const text = cleanStr(prompt); const issues = [];
+  if (!/无人物|空场景|没有任何人物/.test(text)) issues.push({code:'scene_sheet_not_empty',severity:'error',message:'场景设定图缺少「无人物/空场景」声明'});
+  const layers = ['前景','中景','后景','出入口'].filter((k)=>text.includes(k));
+  if (layers.length < 3) issues.push({code:'scene_sheet_layers',severity:'warning',message:`场景设定图前/中/后景/出入口仅覆盖 ${layers.length}/4`});
+  if (/(男子|女子|少年|少女|老人|路人)(站|走|坐|跑)/.test(text)) issues.push({code:'scene_sheet_person_action',severity:'warning',message:'场景设定图疑似混入人物动作'});
+  return { ok: !issues.some((i)=>i.severity==='error'), layers, issues };
+}
+export function markShotStaleOnActionChange(prevShot = {}, nextShot = {}) {
+  const changed = cleanStr(prevShot.action) !== cleanStr(nextShot.action)
+    || cleanStr(prevShot.dialogue) !== cleanStr(nextShot.dialogue);
+  if (!changed) return { ...nextShot, stale: Boolean(nextShot.stale), staleFields: nextShot.staleFields || [] };
+  return { ...nextShot, stale: true,
+    staleFields: ['image_prompt','video_prompt','sfx'],
+    actionHash: computeLockHash(cleanStr(nextShot.action)+'|'+cleanStr(nextShot.dialogue)) };
 }

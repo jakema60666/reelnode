@@ -51,7 +51,7 @@ export const SENSITIVE_CATEGORIES = Object.freeze({
   }),
 });
 
-export const METADATA_LOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK)(?::[\s\S]*?)?\]\]/gi;
+export const METADATA_LOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK)(?::[\s\S]*?)?\]\]/gi;
 
 const SENSITIVE_RULES = Object.freeze([
   // --- violence_gore ---
@@ -486,6 +486,14 @@ export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
   };
 }
 
+/** Save/order gate: high severity must be rewritten or explicitly confirmed. */
+export function evaluateSensitiveGate(text='', opts={}) {
+  const report = detectSensitivePhrases(text, opts);
+  const highCount = report.summary?.high ?? report.highCount ?? report.findings?.filter((f)=>f.severity==='high'&&!f.ignored).length ?? 0;
+  const confirmed = opts.confirmed === true || opts.sensitiveConfirmed === true;
+  return { ok: highCount===0 || confirmed, blocked: highCount>0 && !confirmed,
+    highCount, mediumCount: report.summary?.medium ?? report.mediumCount ?? 0, findings: report.findings || [], report };
+}
 export default {
   SENSITIVE_CATEGORIES,
   METADATA_LOCK_RE,
@@ -493,4 +501,5 @@ export default {
   detectSensitivePhrases,
   applyRewriteSuggestion,
   applyAllRewriteSuggestions,
+  evaluateSensitiveGate,
 };
