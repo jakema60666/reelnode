@@ -53,6 +53,112 @@ function formatAnchors(raw) {
   return cleanStr(raw);
 }
 
+/** Time-of-day bucket shared by scene locks, lighting derivation and cross-shot checks. */
+export function timeBucketOf(timeOfDay = '') {
+  const s = cleanStr(timeOfDay);
+  if (/(?:天黑后|入夜|夜晚|夜里|深夜|午夜|半夜|夜幕|凌晨|^夜$)/.test(s)) return 'NIGHT';
+  if (/(?:傍晚|黄昏|日落|天黑前|暮色)/.test(s)) return 'DUSK';
+  if (/(?:清晨|破晓|黎明|晨光|晓)/.test(s)) return 'DAWN';
+  return 'DAY';
+}
+
+const WARDROBE_PHRASE_RE = /(?:短打|长衫|长袍|长褂|袍子|长裤|短裤|裤子|裙|衣衫|衣裳|上衣|外衣|衫|褂|甲胄|铠甲|披风|斗篷|大衣|风衣|外套|马甲|坎肩|背心|围裙|腰带|束带|僧衣|道袍|校服|制服|西装|衬衫|布鞋|草鞋|皮靴|靴子|鞋履|冠帽|帽子|头巾|手套|赤裸上半身|赤裸上身|赤膊|光着膀子|光膀子|坦胸)/;
+/**
+ * Derives wardrobe phrases from a free-text character lock (manifest `lock`)
+ * by keeping only clauses that name clothing / bare-chest state. Never invents:
+ * no clothing clause -> '' (caller keeps 待填 / explicit wardrobe wins).
+ */
+export function deriveWardrobeFromLock(lockText = '') {
+  const clauses = cleanStr(lockText).split(/[，,；;。]+/).map(cleanStr).filter(Boolean);
+  return uniqueStrings(clauses.filter((c) => WARDROBE_PHRASE_RE.test(c))).join('、');
+}
+
+const PROP_LEXICON = Object.freeze([
+  ['破陶盆', ['破旧陶盆', '破陶盆', '陶盆', '破盆']],
+  ['铁碗', ['铁制大碗', '铁大碗', '铁碗']],
+  ['水缸', ['巨大水缸', '大水缸', '水缸']],
+  ['水桶', ['大水桶', '水桶']],
+  ['扁担', ['扁担']],
+  ['油灯', ['煤油灯', '油灯']],
+  ['灯笼', ['灯笼']],
+  ['铁索', ['铁索', '铁链']],
+  ['绳索', ['绳索', '麻绳']],
+  ['匕首', ['匕首']],
+  ['令牌', ['令牌']],
+  ['玉佩', ['玉佩']],
+  ['账册', ['账册', '账本']],
+  ['钥匙', ['钥匙']],
+  ['锄头', ['锄头']],
+  ['斧头', ['斧头']],
+  ['铜盆', ['铜盆']],
+  ['瓷碗', ['瓷碗']],
+  ['木碗', ['木碗']],
+  ['酒壶', ['酒壶']],
+  ['茶壶', ['茶壶']],
+  ['木箱', ['木箱']],
+  ['包袱', ['包袱']],
+  ['雨伞', ['雨伞', '油纸伞']],
+  ['拐杖', ['拐杖']],
+  ['竹篙', ['竹篙']],
+  ['宝剑', ['宝剑', '长剑']],
+  ['短刀', ['短刀']],
+  ['玉简', ['玉简']],
+  ['符箓', ['符箓']],
+  ['古匣', ['造化古匣', '古匣']],
+]);
+const PROP_MATERIAL_RE = /(黑陶|青瓷|陶|瓷|铁制|生铁|熟铁|铁|青铜|铜|木|竹|石|玉|金|银|布|麻|皮)/;
+const PROP_COLOR_RE = /(黑乎乎|漆黑|黝黑|黑|灰|青灰|青|白|朱红|红|昏黄|黄|金|银|棕|褐|绿|蓝)/;
+const PROP_SIZE_RE = /(巨大|庞大|硕大|一人高|大|小)/;
+const PROP_WEAR_RE = /(破旧|陈旧|生锈|锈蚀|裂纹|缺口|压弯|破|旧)/;
+/**
+ * Deterministic prop extraction from action/scene text. Only lexicon props
+ * actually mentioned are returned; material/color/size/wear come solely from
+ * modifiers adjacent to the mention (or the name itself) — missing stays ''.
+ */
+export function extractPropsFromText(text = '') {
+  const src = cleanStr(text);
+  if (!src) return [];
+  const found = new Map();
+  for (const [name, aliases] of PROP_LEXICON) {
+    for (const alias of aliases) {
+      let from = 0;
+      for (;;) {
+        const idx = src.indexOf(alias, from);
+        if (idx < 0) break;
+        from = idx + alias.length;
+        const before = src.slice(Math.max(0, idx - 8), idx).split(/[，。！？；：、\s]/).pop() || '';
+        const after = src.slice(idx + alias.length, idx + alias.length + 4);
+        const windowText = `${before}${alias}`;
+        const rec = found.get(name) || { name, material: '', color: '', size: '', wear: '', firstIndex: idx };
+        rec.firstIndex = Math.min(rec.firstIndex, idx);
+        if (!rec.material) rec.material = (PROP_MATERIAL_RE.exec(windowText) || [])[1] || '';
+        if (rec.material === '铁制') rec.material = '铁';
+        if (!rec.color) rec.color = (PROP_COLOR_RE.exec(before) || [])[1] || '';
+        if (!rec.size) rec.size = (PROP_SIZE_RE.exec(windowText) || [])[1] || '';
+        if (!rec.wear) rec.wear = (PROP_WEAR_RE.exec(`${before}${after}`) || [])[1] || '';
+        found.set(name, rec);
+      }
+    }
+  }
+  return [...found.values()]
+    .sort((a, b) => a.firstIndex - b.firstIndex)
+    .map(({ firstIndex, ...rest }) => rest);
+}
+/** Merges prop records by name, filling only missing fields (explicit cards win when listed first). */
+export function mergePropRecords(records = []) {
+  const byName = new Map();
+  for (const r of records || []) {
+    if (!r || !cleanStr(r.name)) continue;
+    const name = stripAt(r.name);
+    const cur = byName.get(name) || { name, material: '', color: '', size: '', wear: '' };
+    for (const f of ['material', 'color', 'size', 'wear']) {
+      if (!cur[f] && cleanStr(r[f])) cur[f] = cleanStr(r[f]);
+    }
+    byName.set(name, cur);
+  }
+  return [...byName.values()];
+}
+
 /**
  * Deterministic 32-bit FNV-1a hex fingerprint (8 lowercase hex chars).
  * Zero external dependencies, identical in Node ESM and browser runtimes.
@@ -122,6 +228,7 @@ function findCharacterRecord(ref, context = {}) {
   const lists = [];
   if (Array.isArray(context.characterCards)) lists.push(...context.characterCards);
   if (Array.isArray(context.characters)) lists.push(...context.characters);
+  if (Array.isArray(context.manifest?.characters)) lists.push(...context.manifest.characters);
   if (Array.isArray(context.nodes)) {
     lists.push(...context.nodes.filter((n) => n && n.type === 'character_card'));
   }
@@ -179,12 +286,13 @@ function findSceneRecord(ref, context = {}) {
   if (context.sceneInfo && typeof context.sceneInfo === 'object') lists.push(context.sceneInfo);
   if (Array.isArray(context.sceneCards)) lists.push(...context.sceneCards);
   if (Array.isArray(context.scenes)) lists.push(...context.scenes);
+  if (Array.isArray(context.manifest?.scenes)) lists.push(...context.manifest.scenes);
   if (Array.isArray(context.nodes)) {
     lists.push(...context.nodes.filter((n) => n && n.type === 'scene_card'));
   }
 
-  for (const item of lists) {
-    if (!item || typeof item !== 'object') continue;
+  const matches = lists.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
     const candidates = [
       item.name,
       item.location,
@@ -196,9 +304,19 @@ function findSceneRecord(ref, context = {}) {
       item.data?.name,
       item.title ? cleanStr(item.title).replace(/\s*[·\-]\s*场景卡.*$/, '') : '',
     ].map(normalizeKey).filter(Boolean);
-    if (candidates.includes(key)) return item;
+    // Shot refs may carry a time suffix (后山瀑布浅潭·日) for a bare scene card.
+    return candidates.includes(key)
+      || candidates.some((c) => key.startsWith(`${c}·`) || key.startsWith(`${c}・`));
+  });
+  if (matches.length <= 1) return matches[0] || null;
+  // Composite (location + time bucket) match wins over bare-name first hit.
+  const shotTime = cleanStr(context.sceneTimeOfDay || '');
+  if (shotTime) {
+    const bucket = timeBucketOf(shotTime);
+    const exact = matches.find((item) => timeBucketOf(item.timeOfDay ?? item.time ?? item.data?.timeOfDay ?? '') === bucket);
+    if (exact) return exact;
   }
-  return null;
+  return matches[0];
 }
 
 /**
@@ -227,8 +345,10 @@ export function resolveCharacterLock(refOrObj, context = {}) {
   );
   const wardrobeChar = findWardrobeCharacter(card?.characterId || card?.id || rawName, name, context);
 
-  // Age: strict lookup, never fabricate
-  const age = cleanStr(
+  // Age: strict lookup, never fabricate. Manifest cards carry numeric age
+  // and/or a free-text `lock`; both are first-class sources.
+  const lockText = cleanStr(card?.lock ?? card?.data?.lock ?? '');
+  let age = cleanStr(
     card?.age
       ?? card?.data?.age
       ?? card?.lockChecklist?.age
@@ -236,6 +356,16 @@ export function resolveCharacterLock(refOrObj, context = {}) {
       ?? wardrobeChar?.age
       ?? ''
   );
+  if (/^\d{1,3}$/.test(age)) age = `${age}岁`;
+  if (!age && lockText) {
+    const m = /(\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁/.exec(lockText);
+    if (m) age = `${m[1]}岁`;
+    else if (/(?:老年|老者|老人)/.test(lockText)) age = '老年';
+    else if (/(?:中年|壮年|粗壮汉子)/.test(lockText)) age = '中年';
+    else if (/(?:少年|少女)/.test(lockText)) age = '少年';
+    else if (/(?:青年|年轻)/.test(lockText)) age = '青年';
+  }
+  if (!age) age = cleanStr(card?.ageBand ?? card?.data?.ageBand ?? '');
 
   // Appearance / immutable signature traits (merge Q4 locked traits + card appearance)
   const lockedTraitsSource = Array.isArray(wardrobeChar?.traits)
@@ -253,10 +383,8 @@ export function resolveCharacterLock(refOrObj, context = {}) {
       ?? card?.data?.appearance
       ?? card?.lockChecklist?.appearance
       ?? card?.data?.lockChecklist?.appearance
-      ?? card?.description
-      ?? card?.data?.description
       ?? ''
-  );
+  ) || lockText || cleanStr(card?.description ?? card?.data?.description ?? '');
   const appearanceParts = uniqueStrings([
     ...(rawAppearance ? [rawAppearance] : []),
     ...lockedTraitTags.filter((tag) => !rawAppearance.includes(tag)),
@@ -296,9 +424,16 @@ export function resolveCharacterLock(refOrObj, context = {}) {
         ?? card?.data?.outfit
         ?? card?.lockChecklist?.outfit
         ?? card?.data?.lockChecklist?.outfit
-        ?? context.shotStyling
         ?? ''
     );
+  }
+  if (!outfit) {
+    // Manifest wardrobe may be an array; otherwise derive clothing clauses
+    // from the lock text (never copy the whole lock into outfit).
+    const wardrobeRaw = card?.wardrobe ?? card?.data?.wardrobe;
+    outfit = cleanStr(Array.isArray(wardrobeRaw) ? wardrobeRaw.join('、') : wardrobeRaw)
+      || deriveWardrobeFromLock(lockText)
+      || cleanStr(context.shotStyling ?? '');
   }
 
   const missingFields = [];
@@ -382,17 +517,33 @@ export function resolveSceneLock(refOrObj, context = {}) {
       ?? name
       ?? ''
   );
-  const timeOfDay = cleanStr(
+  const cardTimeOfDay = cleanStr(
     card?.timeOfDay
       ?? card?.time
       ?? card?.data?.timeOfDay
       ?? card?.data?.time
       ?? card?.data?.lockChecklist?.timeOfDay
       ?? card?.lockChecklist?.timeOfDay
-      ?? context.sceneTimeOfDay
       ?? ''
   );
-  const anchors = formatAnchors(
+  const shotTimeOfDay = cleanStr(context.sceneTimeOfDay ?? '');
+  // The shot's explicit time beats the scene card's default time: one location
+  // card (后山瀑布浅潭·夜) must not relock a daytime shot to night.
+  const preferShot = context.preferShotTimeOfDay !== false;
+  const timeOfDay = (preferShot && shotTimeOfDay) ? shotTimeOfDay : (cardTimeOfDay || shotTimeOfDay);
+  const warnings = [];
+  if (shotTimeOfDay && cardTimeOfDay && timeBucketOf(shotTimeOfDay) !== timeBucketOf(cardTimeOfDay)) {
+    warnings.push({
+      code: 'scene_time_conflict',
+      field: 'timeOfDay',
+      entity: name || location || '场景',
+      message: `场景「${name || location}」卡片时间「${cardTimeOfDay}」与本镜时间「${shotTimeOfDay}」冲突，已按本镜时间锁定，建议拆分时段变体场景卡`,
+      cardTimeOfDay,
+      shotTimeOfDay,
+    });
+  }
+  const sceneLockText = cleanStr(card?.lock ?? card?.data?.lock ?? '');
+  let anchors = formatAnchors(
     card?.anchors
       ?? card?.data?.anchors
       ?? card?.data?.lockChecklist?.anchors
@@ -400,6 +551,11 @@ export function resolveSceneLock(refOrObj, context = {}) {
       ?? context.sceneAnchor
       ?? ''
   );
+  if (!anchors && sceneLockText) {
+    const m = /(?:空镜)?锚点\s*[：:]\s*([^\n。]+)/.exec(sceneLockText);
+    if (m) anchors = uniqueStrings(m[1].split(/[/、，,]+/)).join('、');
+  }
+  const lighting = cleanStr(card?.lighting ?? card?.data?.lighting ?? context.sceneLighting ?? '');
 
   const missingFields = [];
   if (!location) {
@@ -428,7 +584,7 @@ export function resolveSceneLock(refOrObj, context = {}) {
   }
 
   const label = name || location;
-  const canonical = `SCENE|${label}|location=${location}|time=${timeOfDay}|anchors=${anchors}`;
+  const canonical = `SCENE|${label}|location=${location}|time=${timeOfDay}|anchors=${anchors}${lighting ? `|lighting=${lighting}` : ''}`;
   const lockHash = computeLockHash(canonical);
   const block = label || location || timeOfDay || anchors
     ? `[[SCENE_LOCK: ${label || '未填场景'} | 地点:${location || '待填'} | 时间:${timeOfDay || '待填'} | 锚点:${anchors || '待填'} | fp=${lockHash}]]`
@@ -440,6 +596,8 @@ export function resolveSceneLock(refOrObj, context = {}) {
     location,
     timeOfDay,
     anchors,
+    lighting,
+    warnings,
     missingFields,
     complete: missingFields.length === 0,
     lockHash,
@@ -466,7 +624,10 @@ export function composeLockedImagePrompt(basePrompt = '', opts = {}) {
   }
 
   const sceneLock = opts.scene ? resolveSceneLock(opts.scene, opts) : null;
-  const propLocks = (Array.isArray(opts.props)?opts.props:[]).map((pr)=>resolvePropLock(pr,opts)).filter((pr)=>pr.name);
+  const propInputs = Array.isArray(opts.props) ? opts.props
+    : (Array.isArray(opts.manifest?.props) ? opts.manifest.props : []);
+  const propLocks = mergePropRecords(propInputs.map((pr) => (typeof pr === 'string' ? { name: pr } : pr)))
+    .map((pr) => resolvePropLock(pr, opts)).filter((pr) => pr.name);
   const lockBlocks = [
     ...(sceneLock && sceneLock.block ? [sceneLock.block] : []),
     ...characterLocks.map((c) => c.block).filter(Boolean),
@@ -490,15 +651,22 @@ export function composeLockedImagePrompt(basePrompt = '', opts = {}) {
   const sortedCharHashes = [...characterLocks]
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
     .map((c) => `${c.name}:${c.lockHash}`);
+  const sortedPropHashes = [...propLocks]
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    .map((p) => `${p.name}:${p.lockHash}`);
   const combinedCanonical = [
     sceneLock ? `S:${sceneLock.name}:${sceneLock.lockHash}` : 'S:',
     ...sortedCharHashes.map((h) => `C:${h}`),
+    // Only appended when props exist: no-prop lockHash stays byte-identical.
+    ...sortedPropHashes.map((h) => `P:${h}`),
   ].join('|');
   const lockHash = computeLockHash(combinedCanonical);
 
   const warnings = [
     ...(sceneLock ? sceneLock.missingFields : []),
+    ...(sceneLock?.warnings || []),
     ...characterLocks.flatMap((c) => c.missingFields),
+    ...propLocks.flatMap((p) => p.missingFields),
   ];
 
   const validation = validateImagePromptLocks(image_prompt, {
@@ -641,12 +809,19 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
     }
   }
 
-  const propInputs = Array.isArray(opts.props) ? opts.props : [];
+  const propInputs = mergePropRecords(
+    (Array.isArray(opts.props) ? opts.props : (Array.isArray(opts.manifest?.props) ? opts.manifest.props : []))
+      .map((pr) => (typeof pr === 'string' ? { name: pr } : pr)),
+  );
+  const resolvedProps = [];
   for (const pr of propInputs) {
     const lock = resolvePropLock(pr, opts);
-    if (lock.name && !prompt.includes(lock.block)) missing.push({code:'unapplied_prop_lock',field:'prop_lock',entity:lock.name,
+    if (!lock.name) continue;
+    resolvedProps.push(lock);
+    if (!prompt.includes(lock.block)) missing.push({code:'unapplied_prop_lock',field:'prop_lock',entity:lock.name,
       message:`image_prompt 缺少道具「${lock.name}」的 [[PROP_LOCK]] 锁定块`});
-    else if (lock.name) checkedItems.push({entity:lock.name,field:'prop_lock',ok:true});
+    else checkedItems.push({entity:lock.name,field:'prop_lock',ok:true});
+    if (opts.strictPropFields === true) missing.push(...lock.missingFields);
   }
   if (opts.sceneSheet) {
     const sheet = validateSceneSheetPrompt(prompt);
@@ -661,9 +836,13 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
   const sortedCharHashes = [...resolvedChars]
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
     .map((c) => `${c.name}:${c.lockHash}`);
+  const sortedPropHashes = [...resolvedProps]
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    .map((p) => `${p.name}:${p.lockHash}`);
   const lockHash = computeLockHash([
     resolvedScene ? `S:${resolvedScene.name}:${resolvedScene.lockHash}` : 'S:',
     ...sortedCharHashes.map((h) => `C:${h}`),
+    ...sortedPropHashes.map((h) => `P:${h}`),
   ].join('|'));
 
   return {
@@ -686,6 +865,7 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
 export function checkCrossShotLockConsistency(shotLockResults = []) {
   const byCharacter = {};
   const byScene = {};
+  const byProp = {};
   const drifts = [];
 
   shotLockResults.forEach((res, idx) => {
@@ -710,8 +890,30 @@ export function checkCrossShotLockConsistency(shotLockResults = []) {
       }
     }
 
+    for (const pr of (res.propLocks || [])) {
+      const key = normalizeKey(pr.name);
+      if (!key) continue;
+      if (!byProp[key]) {
+        byProp[key] = { name: pr.name, lockHash: pr.lockHash, block: pr.block, shots: [shotLabel] };
+      } else {
+        byProp[key].shots.push(shotLabel);
+        if (byProp[key].lockHash !== pr.lockHash || byProp[key].block !== pr.block) {
+          drifts.push({
+            entityType: 'prop',
+            name: pr.name,
+            shot: shotLabel,
+            expectedHash: byProp[key].lockHash,
+            actualHash: pr.lockHash,
+            message: `道具「${pr.name}」在 ${shotLabel} 中的锁定指纹发生漂移（${byProp[key].lockHash} -> ${pr.lockHash}）`,
+          });
+        }
+      }
+    }
+
     if (res.sceneLock && res.sceneLock.name) {
-      const key = normalizeKey(res.sceneLock.name);
+      // Same location at a different time bucket is a legal day->night
+      // progression, not lock drift.
+      const key = `${normalizeKey(res.sceneLock.name)}|${timeBucketOf(res.sceneLock.timeOfDay || '')}`;
       if (!byScene[key]) {
         byScene[key] = { name: res.sceneLock.name, lockHash: res.sceneLock.lockHash, block: res.sceneLock.block, shots: [shotLabel] };
       } else {
@@ -735,13 +937,23 @@ export function checkCrossShotLockConsistency(shotLockResults = []) {
     drifts,
     byCharacter,
     byScene,
+    byProp,
   };
 }
 
 // ---- Deep-reference P0/P1: prop lock, scene empty-sheet, stale marking ----
 export const PROP_LOCK_BLOCK_REGEX = /\[\[PROP_LOCK:[\s\S]*?\]\]/gi;
 export function resolvePropLock(refOrObj, context = {}) {
-  const obj = refOrObj && typeof refOrObj === 'object' ? refOrObj : { name: cleanStr(refOrObj) };
+  let obj = refOrObj && typeof refOrObj === 'object' ? refOrObj : { name: cleanStr(refOrObj) };
+  const lookupName = stripAt(obj.name || obj.propId || obj.id || '');
+  const cardLists = [
+    ...(Array.isArray(context.props) ? context.props : []),
+    ...(Array.isArray(context.propCards) ? context.propCards : []),
+    ...(Array.isArray(context.manifest?.props) ? context.manifest.props : []),
+  ];
+  const card = cardLists.find((c) => c && typeof c === 'object'
+    && normalizeKey(c.name || c.propId || c.id) === normalizeKey(lookupName));
+  if (card && card !== obj) obj = { ...card, ...Object.fromEntries(Object.entries(obj).filter(([, v]) => cleanStr(v))) };
   const name = stripAt(obj.name || obj.propId || obj.id || '');
   const material = cleanStr(obj.material), color = cleanStr(obj.color),
     size = cleanStr(obj.size || obj.scale), wear = cleanStr(obj.wear || obj.condition);
