@@ -199,13 +199,18 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
   const checks = [];
 
   const pushCheck = (id, label, ok, reason = '', moduleRef = '') => {
-    checks.push({ id, label, ok: Boolean(ok), reason: ok ? '通过' : reason, moduleRef });
+    checks.push({ id, label, ok: Boolean(ok), status: ok ? 'pass' : 'fail', reason: ok ? '通过' : reason, moduleRef });
   };
+  // Deep-reference: never silently skip a gate — record explicit skipped status.
+  const pushSkipped = (id, label, moduleRef = '') => {
+    checks.push({ id, label, ok: true, status: 'skipped', reason: '未提供基准数据，显式跳过（非通过）', moduleRef });
+  };
+  const provided = (k) => (rawContext && k in rawContext) || (state?.gateContext && k in state.gateContext);
 
   if (targetStage === 'assets_ready') {
     pushCheck('script_loaded', '剧本已载入', ctx.scriptLoaded !== false, '剧本尚未就绪，无法进入资产准备阶段', 'script');
     const n2sBlocked = Boolean(ctx.novelToScriptReport?.blocked || ctx.novelToScriptBlocked === true);
-    if (ctx.novelToScriptReport || ctx.novelToScriptBlocked !== undefined) {
+    if (provided('novelToScriptReport') || provided('novelToScriptBlocked')) {
       pushCheck(
         'novel_to_script_gate',
         '小说转剧本门禁通过（对白/冲突/钩子/场次结构）',
@@ -213,6 +218,8 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
         ctx.novelToScriptReport?.summary || '小说转剧本门禁未通过',
         'novel-to-script'
       );
+    } else if (!provided('novelToScriptReport') && !provided('novelToScriptBlocked')) {
+      pushSkipped('novel_to_script_gate','小说转剧本门禁通过（对白/冲突/钩子/场次结构）','novel-to-script');
     }
   }
 
@@ -242,7 +249,7 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
       ctx.continuityReport?.errorCount ?? ctx.continuity?.errorCount ?? ctx.continuityErrors ?? 0
     );
     const sbContBlocked = Boolean(ctx.continuityReport?.blocked || ctx.continuity?.blocked || sbContErrs > 0);
-    if (ctx.continuityReport || ctx.continuity || ctx.continuityErrors !== undefined) {
+    if (provided('continuityReport') || provided('continuity') || provided('continuityErrors')) {
       pushCheck(
         'continuity_check',
         '段间剧情连贯校验无严重断裂',
@@ -250,9 +257,9 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
         `检测到 ${sbContErrs || 1} 项严重剧情连贯断裂（error），已拦截进入分镜就绪`,
         'continuity'
       );
-    }
+    } else pushSkipped('continuity_check','段间剧情连贯校验无严重断裂','continuity');
     const sbDensityBlocked = Boolean(ctx.dialogueDensity?.blocked || ctx.dialogueDensityBlocked === true);
-    if (ctx.dialogueDensity || ctx.dialogueDensityBlocked !== undefined) {
+    if (provided('dialogueDensity') || provided('dialogueDensityBlocked')) {
       pushCheck(
         'dialogue_density_gate',
         '原对白密度保留率门禁通过',
@@ -260,10 +267,10 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
         ctx.dialogueDensity?.issues?.[0]?.message || '对白密度保留率低于阻断阈值且未显式确认删改',
         'dialogue-density'
       );
-    }
+    } else pushSkipped('dialogue_density_gate','原对白密度保留率门禁通过','dialogue-density');
 
     const s2sbBlocked = Boolean(ctx.scriptToStoryboardReport?.blocked || ctx.scriptToStoryboardBlocked === true);
-    if (ctx.scriptToStoryboardReport || ctx.scriptToStoryboardBlocked !== undefined) {
+    if (provided('scriptToStoryboardReport') || provided('scriptToStoryboardBlocked')) {
       pushCheck(
         'script_to_storyboard_gate',
         '剧本转分镜门禁通过（覆盖率/五字段/顺序/Flow ≤8s）',
@@ -271,7 +278,13 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
         ctx.scriptToStoryboardReport?.summary || '剧本转分镜门禁未通过',
         'script-to-storyboard'
       );
-    }
+    } else pushSkipped('script_to_storyboard_gate','剧本转分镜门禁通过（覆盖率/五字段/顺序/segment上限）','script-to-storyboard');
+    // sensitive high-severity save/order block
+    const sensHigh = Number(ctx.sensitiveHighCount ?? ctx.sensitiveReport?.highCount ?? 0);
+    if (provided('sensitiveHighCount') || provided('sensitiveReport') || sensHigh>0) {
+      pushCheck('sensitive_high_gate','高危敏感表述已改写/确认', sensHigh===0 || ctx.sensitiveConfirmed===true,
+        `存在 ${sensHigh} 项 high 敏感表述未改写未确认，阻断下单`,'sensitive');
+    } else pushSkipped('sensitive_high_gate','高危敏感表述已改写/确认','sensitive');
   }
 
   if (targetStage === 'images_generated') {
@@ -333,7 +346,7 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
       ctx.continuityReport?.errorCount ?? ctx.continuity?.errorCount ?? ctx.continuityErrors ?? 0
     );
     const qcContBlocked = Boolean(ctx.continuityReport?.blocked || ctx.continuity?.blocked || qcContErrs > 0);
-    if (ctx.continuityReport || ctx.continuity || ctx.continuityErrors !== undefined) {
+    if (provided('continuityReport') || provided('continuity') || provided('continuityErrors')) {
       pushCheck(
         'continuity_check',
         '整集段间连贯终检无严重断裂',
@@ -341,9 +354,9 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
         `检测到 ${qcContErrs || 1} 项严重剧情连贯断裂（error），已拦截进入 QC 通过`,
         'continuity'
       );
-    }
+    } else pushSkipped('continuity_check','整集段间连贯终检无严重断裂','continuity');
     const qcDensityBlocked = Boolean(ctx.dialogueDensity?.blocked || ctx.dialogueDensityBlocked === true);
-    if (ctx.dialogueDensity || ctx.dialogueDensityBlocked !== undefined) {
+    if (provided('dialogueDensity') || provided('dialogueDensityBlocked')) {
       pushCheck(
         'dialogue_density_gate',
         '整集对白密度终检门禁通过',
@@ -351,7 +364,7 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
         ctx.dialogueDensity?.issues?.[0]?.message || '对白密度保留率低于阻断阈值且未显式确认删改',
         'dialogue-density'
       );
-    }
+    } else pushSkipped('dialogue_density_gate','整集对白密度终检门禁通过','dialogue-density');
   }
 
   if (targetStage === 'exported') {
@@ -382,9 +395,21 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
       '成片导出资源尚未准备就绪',
       'export'
     );
+    const coreProvided = ['novelToScriptReport','scriptToStoryboardReport','continuityReport','dialogueDensity']
+      .filter((k)=>provided(k));
+    if (ctx.requireCoreGates === true && coreProvided.length < 4) {
+      pushCheck('core_gates_not_skipped','核心门禁不得跳过',false,
+        `核心门禁数据缺失（已提供 ${coreProvided.length}/4），skipped 不得进入 exported`,'gates');
+    } else if (coreProvided.length < 4) {
+      pushSkipped('core_gates_not_skipped','核心门禁不得跳过','gates');
+    }
+    if (ctx.rights === 'internal_test_only' && ctx.internalExport !== true) {
+      pushCheck('rights_gate','版权声明门禁',false,'rights=internal_test_only 仅限内部测试，阻断对外导出/发布','rights');
+    }
   }
 
   const failed = checks.filter((c) => !c.ok);
+  const skipped = checks.filter((c) => c.status === 'skipped');
   const blockers = failed.map((c) => c.reason);
   const gateSummary = failed.length === 0
     ? `${checks.length}/${checks.length} 门禁通过`
@@ -394,7 +419,8 @@ export function evaluateStageGuards(targetStage, rawContext = {}, state = null) 
     ok: failed.length === 0,
     targetStage,
     checks,
-    passed: checks.filter((c) => c.ok),
+    passed: checks.filter((c) => c.ok && c.status !== 'skipped'),
+    skipped,
     failed,
     blockers,
     gateSummary,

@@ -20,6 +20,24 @@ export const SEGMENT_SEC = 3;
 // Flow video execution unit bounds (#6: single source of truth across planner, executor, export, and UI):
 export const FLOW_CLIP_SEC = 8;
 export const FLOW_CLIP_MIN_MERGE_SEC = 3;
+// Deep-reference three-layer duration contract (shuohao segment/cut + huobao block):
+// cut = in-segment edit point, segment = one generation task, block = storyboard paragraph.
+export const CUT_DURATION_MIN_SEC = 2;
+export const CUT_DURATION_MAX_SEC = 5;
+export const CUT_DURATION_HARD_MIN_SEC = 1.5;
+export const CUT_DURATION_HARD_MAX_SEC = 6;
+export const SEGMENT_CAPS_SEC = Object.freeze({ flow: FLOW_CLIP_SEC, h3: 15, minimax_h3: 15, seedance: 15, huobao: 15 });
+export function getSegmentCapSec(engine = 'flow') {
+  const key = String(engine || 'flow').trim().toLowerCase().replace(/[\s-]/g, '_');
+  return SEGMENT_CAPS_SEC[key] ?? FLOW_CLIP_SEC;
+}
+export function classifyDurationLayer(durationSec, engine = 'flow') {
+  const d = Number(durationSec);
+  if (!Number.isFinite(d) || d <= 0) return { layer: 'invalid', ok: false, capSec: getSegmentCapSec(engine) };
+  const capSec = getSegmentCapSec(engine);
+  return { layer: d <= CUT_DURATION_HARD_MAX_SEC ? 'cut' : 'segment', ok: d <= capSec, capSec,
+    cutAdvisory: d < CUT_DURATION_MIN_SEC || d > CUT_DURATION_MAX_SEC };
+}
 
 export const BLOCK_DURATION_MIN_SEC = 8;
 export const BLOCK_DURATION_MAX_SEC = 15;
@@ -98,7 +116,7 @@ export const STATIC_IMAGE_MOTION_TERMS = Object.freeze([
 ]);
 
 // Regex for lock metadata lines exempt from psychology/metaphor/motion lexical scans
-const LOCK_BLOCK_EXEMPT_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi;
+const LOCK_BLOCK_EXEMPT_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi;
 const NEGATIVE_CONSTRAINT_LINE_RE = /^[ \t]*画面约束：[^\n]*$/gim;
 
 function cleanStr(v) {
@@ -155,6 +173,9 @@ export function estimateDialogueDuration(dialogue = '', opts = {}) {
   const maxRate = Number(opts.maxCharsPerSec ?? CHINESE_CHARS_PER_SEC_MAX);
   const bufferSec = Number(opts.actionBufferSec ?? DEFAULT_ACTION_BUFFER_SEC);
   const units = countDialogueUnits(dialogue);
+  const pauseSec = Math.round(((String(dialogue).match(/[，、]/g)||[]).length*0.15
+    + (String(dialogue).match(/[。！？；]/g)||[]).length*0.25
+    + (String(dialogue).match(/……|——/g)||[]).length*0.4)*100)/100;
   if (units.effectiveChars === 0) {
     const base = Math.max(0, Math.round(bufferSec * 10) / 10);
     return {
@@ -166,7 +187,7 @@ export function estimateDialogueDuration(dialogue = '', opts = {}) {
       maxRate,
       minSec: base,
       maxSec: base,
-      recommendedSec: Math.max(SHOT_DURATION_MIN_SEC, base),
+      recommendedSec: Math.max(SHOT_DURATION_MIN_SEC, base), pauseSec,
     };
   }
   const minSec = Math.round((units.effectiveChars / maxRate + bufferSec) * 10) / 10;
@@ -181,14 +202,15 @@ export function estimateDialogueDuration(dialogue = '', opts = {}) {
     maxRate,
     minSec,
     maxSec,
-    recommendedSec,
+    recommendedSec, pauseSec,
   };
 }
 
 export const HUOBAO_RULES = Object.freeze({
   SEGMENT_SEC,
   FLOW_CLIP_SEC,
-  FLOW_CLIP_MIN_MERGE_SEC,
+  FLOW_CLIP_MIN_MERGE_SEC, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC,
+  CUT_DURATION_HARD_MIN_SEC, CUT_DURATION_HARD_MAX_SEC, SEGMENT_CAPS_SEC,
   BLOCK_DURATION_MIN_SEC,
   BLOCK_DURATION_MAX_SEC,
   SHOT_DURATION_MIN_SEC,
