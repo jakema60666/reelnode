@@ -232,7 +232,7 @@ const NON_SPEAKER_WORDS = new Set([
 
 const TIME_MARKERS_RE = /(?:清晨|凌晨|破晓|黎明|早晨|早上|上午|正午|中午|下午|傍晚|黄昏|日落|天黑前|天黑后|入夜|夜晚|夜里|深夜|午夜|半夜|夜幕降临|次日|第二天|翌日|三日后|数日后|片刻后|许久后|不久后|夜|日|晨)/;
 
-const LOCATION_NOUNS_RE = /(大殿|偏殿|正殿|柴房|院子|庭院|院中|后山|山洞|山谷|密室|屋顶|天台|客栈|酒楼|饭馆|茶馆|堂屋|书房|卧室|厨房|客厅|大厅|走廊|楼道|楼梯口|病房|诊室|会议室|办公室|教室|操场|街道|街角|巷口|集市|破庙|仓库|广场|车站|码头|桥头|树林|竹林|门口|门前|门外|柜台|大厅|地下室|甲板|车厢|酒吧|咖啡馆|祠堂|地牢|擂台|洞府|阁楼|凉亭|花厅|厢房|城门|驿站)/;
+const LOCATION_NOUNS_RE = /(瀑布浅潭|杂役大殿|秀竹峰院落|大殿|偏殿|正殿|柴房|院落|院子|庭院|院中|空房间|房间|屋子|瀑布|浅潭|水潭|潭边|水边|溪边|河边|湖边|山路|山道|后山|山洞|山谷|密室|屋顶|天台|客栈|酒楼|饭馆|茶馆|堂屋|书房|卧室|卧房|厨房|客厅|大厅|走廊|楼道|楼梯口|病房|诊室|会议室|办公室|教室|操场|街道|街角|巷口|集市|破庙|仓库|广场|车站|码头|桥头|树林|竹林|门口|门前|门外|柜台|地下室|甲板|车厢|酒吧|咖啡馆|祠堂|地牢|擂台|洞府|阁楼|凉亭|花厅|厢房|城门|驿站|静室|石室|竹屋|茅屋|木屋|演武场|药圃|灵田)/;
 
 const SCENE_HEADER_RE = /^(?:第\s*[0-9一二三四五六七八九十百千]+\s*[场幕]|场景\s*[：:]|INT\.?|EXT\.?|【[^】]{1,20}】|\[[^\]]{1,20}\])/i;
 const SCENE_SHIFT_RE = /(?:来到|回到|走进|走出|踏入|奔向|退到|冲出|冲进|转到|转眼到了|另一边|与此同时)/;
@@ -246,6 +246,40 @@ const ACTION_BREAK_RE = /(?:攥着|握着|抱着|端着|拎着|提着|拿着|护
 const TITLE_PREFIX_RE = /^(?:老管家|年轻的|年迈的|白发|少年|少女|青年|老者|老人|掌柜|管家|老师|队长|先生|小姐|少爷|老爷|大师兄|师兄|师姐|师父|夫人|老板|医生|警官)/;
 const BAD_SPEAKER_EDGE_RE = /(?:^[的了着过得地和与在从向往被把给于及并却又还都就也很更最太不没]|^[一二三四五六七八九十两半]|(?:的|了|着|过|得|地|和|与|中|里|上|下|前|后|时|处|声|眼|手|头|步|句|遍)$)/;
 
+function ageBandFromAge(age) {
+  const n = Number(age);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n <= 6) return '幼年';
+  if (n <= 17) return '少年';
+  if (n <= 35) return '青年';
+  if (n <= 55) return '中年';
+  return '老年';
+}
+function parseChineseAge(text) {
+  const m = /(\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁/.exec(cleanStr(text));
+  if (!m) return null;
+  if (/^\d+$/.test(m[1])) return Number(m[1]);
+  const digits = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const t = m[1];
+  if (t === '十') return 10;
+  if (t.includes('十')) {
+    const [a, b] = t.split('十');
+    return (a ? digits[a] || 1 : 1) * 10 + (b ? digits[b] || 0 : 0);
+  }
+  return digits[t] || null;
+}
+function ageBandFromLockText(lockText) {
+  const t = cleanStr(lockText);
+  if (!t) return '';
+  const byAge = ageBandFromAge(parseChineseAge(t));
+  if (byAge) return byAge;
+  if (/(?:老年|老者|老人|年迈|白发苍苍)/.test(t)) return '老年';
+  if (/(?:中年|壮年汉子|粗壮汉子)/.test(t)) return '中年';
+  if (/(?:少年|少女)/.test(t)) return '少年';
+  if (/(?:幼童|孩童)/.test(t)) return '幼年';
+  if (/(?:青年|年轻)/.test(t)) return '青年';
+  return '';
+}
 function normalizeKnownCharacters(rawChars) {
   const names = [];
   const aliasToName = new Map();
@@ -266,15 +300,32 @@ function normalizeKnownCharacters(rawChars) {
       aliasToName.set(n, n);
       const aliases = Array.isArray(item.aliases) ? item.aliases.map(cleanStr).filter(Boolean) : [];
       for (const a of aliases) aliasToName.set(a, n);
+      const lockText = cleanStr(item.lock || item.description || item.appearance);
       profileMap.set(n, {
         name: n,
         aliases,
-        ageBand: cleanStr(item.ageBand),
-        wardrobe: cleanStr(item.wardrobe || item.outfit),
+        ageBand: cleanStr(item.ageBand) || ageBandFromAge(item.age) || ageBandFromLockText(lockText),
+        wardrobe: cleanStr(Array.isArray(item.wardrobe) ? item.wardrobe.join('、') : (item.wardrobe || item.outfit)),
         voice: cleanStr(item.voice),
         role: cleanStr(item.role),
+        lock: lockText,
       });
     }
+  }
+  // Descriptive aliases (少年/汉子...) only when exactly one known character matches,
+  // so narration like "少年肩膀一沉" resolves to that character instead of inventing a name.
+  const descriptors = [
+    ['少年', (p) => p.ageBand === '少年'],
+    ['少女', (p) => p.ageBand === '少年'],
+    ['中年汉子', (p) => p.ageBand === '中年'],
+    ['汉子', (p) => p.ageBand === '中年'],
+    ['中年人', (p) => p.ageBand === '中年'],
+    ['老者', (p) => p.ageBand === '老年'],
+  ];
+  for (const [alias, pred] of descriptors) {
+    if (aliasToName.has(alias)) continue;
+    const hits = names.filter((n) => pred(profileMap.get(n) || {}));
+    if (hits.length === 1) aliasToName.set(alias, hits[0]);
   }
   return { names, aliasToName, profileMap };
 }
@@ -287,6 +338,8 @@ function isValidSpeakerCandidate(name) {
   if (/^[0-9]+$/.test(s)) return false;
   if (s.length >= 2 && BAD_SPEAKER_EDGE_RE.test(s)) return false;
   if (/(?:什么|怎么|为什么|因为|所以|只是|可是|但是|或者|而且|然后|如果|虽然|已经|不是|没有|可以|应该|不会|不能|这里|那里|如今|此刻|当时)$/.test(s)) return false;
+  // Action/body phrases are never person names (肩膀一沉/弯腰灌水/脚步踉跄).
+  if (/(?:肩膀|弯腰|脚步|踉跄|灌水|一沉|咬牙|抬头|低头|转身|推门|挑水|站稳|汗湿|伸手|捞起|停步|盯住|环顾|仰头|俯视|大笑|哄笑)/.test(s)) return false;
   return true;
 }
 
@@ -335,31 +388,53 @@ const TRAILING_SPEAKER_RE = new RegExp(`^\\s*([\\u4e00-\\u9fffA-Za-z][\\u4e00-\\
 function extractLeadingSpeaker(narrationBefore, known) {
   const text = cleanStr(narrationBefore);
   if (!text) return '';
-  // 1. Check last sentence/clause for known character directly
   const sentences = text.split(/[。！？；!?\n]/).map((c) => cleanStr(c)).filter(Boolean);
   const tailSent = sentences[sentences.length - 1] || '';
+  if (known.names.length > 0) {
+    // Clause subject, not last-mentioned name: "少年抬头谨慎回答，张老大挑眉"
+    // is spoken by 少年; "赤膊张老大俯视瘦弱少年" by 张老大.
+    const clauses = tailSent.split(/[，,]/).map((c) => c.trim()).filter(Boolean);
+    const firstKnownIn = (clause) => {
+      let best = ''; let bestPos = Infinity;
+      for (const [alias, name] of known.aliasToName.entries()) {
+        const pos = clause.indexOf(alias);
+        if (pos >= 0 && (pos < bestPos || (pos === bestPos && alias.length > best.length))) { bestPos = pos; best = name; }
+      }
+      return best;
+    };
+    const speechClause = clauses.find((c) => /(?:回答|答道|问道|问|说道|说|道|喊|叫|喝|吼|笑|开口|嘀咕|喃喃)/.test(c) && firstKnownIn(c));
+    if (speechClause) return firstKnownIn(speechClause);
+    if (/(?:肩膀一沉|咬牙站稳)/.test(tailSent)) return '';
+    for (const clause of clauses) {
+      // Patient clauses (少年肩膀一沉咬牙站稳) name the person acted on, not the speaker.
+      if (/(?:肩膀一沉|咬牙站稳|被拍|挨了一)/.test(clause)) continue;
+      const hit = firstKnownIn(clause);
+      if (hit) return hit;
+    }
+    return '';
+  }
   const tailKnown = resolveKnownInText(tailSent, known);
   if (tailKnown) return tailKnown;
 
   // 2. Pure colon attribution (e.g. "陆舟：")
   const colonMatch = COLON_SPEAKER_RE.exec(text);
-  if (colonMatch) {
+  if (colonMatch && known.names.length === 0) {
     const cand = refineCandidateName(colonMatch[1], known);
     if (cand) return cand;
   }
 
   // 3. Split last sentence into comma-clauses and inspect from end for subject before action/speech verb
+  // When a cast list is supplied, never invent speakers outside it.
+  if (known.names.length > 0) return '';
   const subClauses = tailSent.replace(/[：:]+$/g, '').split(/[，,]/).map((c) => c.trim()).filter(Boolean);
   for (let i = subClauses.length - 1; i >= 0; i -= 1) {
     const cl = subClauses[i];
-    if (ACTION_BREAK_RE.test(cl)) {
+    // New-name discovery requires an explicit speech verb in the clause;
+    // pure action clauses (少年肩膀一沉咬牙站稳) must not mint fake characters.
+    if (new RegExp(SPEECH_VERBS_SOURCE).test(cl)) {
       const cand = refineCandidateName(cl, known);
       if (cand) return cand;
     }
-  }
-  if (subClauses.length > 0) {
-    const cand = refineCandidateName(subClauses[subClauses.length - 1], known);
-    if (cand) return cand;
   }
   return '';
 }
@@ -369,7 +444,7 @@ function extractTrailingSpeaker(narrationAfter, known) {
   if (!text) return '';
   const headClause = cleanStr(text.split(/[。！？；!?\n]/)[0] || '');
   const m = TRAILING_SPEAKER_RE.exec(headClause);
-  if (m) {
+  if (m && known.names.length === 0) {
     const cand = refineCandidateName(m[1], known);
     if (cand) return cand;
   }
@@ -463,7 +538,16 @@ function isPureSpeechTag(sentence) {
   return false;
 }
 
-function detectSceneMeta(text, prevMeta) {
+const NON_LOCATION_SENTENCE_RE = /(?:说|道|问|看|听|想|走|跑|领|推|挑|抬|蹲|笑|哭|来|去|回|进|出|把|被|给|是|有|在|不|没|他|她|我|你|这|那|少年|少女|老者|汉子|忽然|突然)/;
+function timeBucket(t) {
+  const s = cleanStr(t);
+  if (/(?:天黑后|入夜|夜晚|夜里|深夜|午夜|半夜|夜幕降临|凌晨|^夜$)/.test(s)) return 'NIGHT';
+  if (/(?:傍晚|黄昏|日落|天黑前)/.test(s)) return 'DUSK';
+  return 'DAY';
+}
+function detectSceneMeta(text, prevMeta, ctx = {}) {
+  // Dialogue mentioning a place/time never moves the scene.
+  if (ctx.beatType === 'dialogue') return { ...prevMeta, changed: false };
   const t = cleanStr(text);
   let location = prevMeta.location;
   let timeOfDay = prevMeta.timeOfDay;
@@ -474,10 +558,35 @@ function detectSceneMeta(text, prevMeta) {
   const locMatch = LOCATION_NOUNS_RE.exec(t);
   const timeMatch = TIME_MARKERS_RE.exec(t);
 
-  if (locMatch) {
+  // Paragraph-start independent location sentence: "秀竹峰院落。" / "空房间·夜。"
+  let independentLoc = '';
+  let independentTime = '';
+  if (ctx.isParagraphStart) {
+    const cand = t.replace(/[。！？；!? ]+$/g, '').trim();
+    const suffix = /^(.{2,12})[·・](清晨|上午|中午|下午|傍晚|黄昏|夜里|夜晚|深夜|夜|日|晨)$/.exec(cand);
+    const candLoc = suffix ? suffix[1] : cand;
+    if (candLoc.length >= 2 && candLoc.length <= 14
+      && !/[，,：:？?！!“”「」『』"]/.test(candLoc)
+      && LOCATION_NOUNS_RE.test(candLoc)
+      && !NON_LOCATION_SENTENCE_RE.test(candLoc)) {
+      independentLoc = candLoc;
+      if (suffix) independentTime = suffix[2];
+    }
+  }
+  if (independentLoc) {
+    if (independentLoc !== prevMeta.location) {
+      location = independentLoc;
+      changed = prevMeta.hasExplicitLocation || Boolean(ctx.hasBeats);
+    }
+    if (independentTime && independentTime !== prevMeta.timeOfDay) {
+      timeOfDay = independentTime;
+      if (ctx.hasBeats) changed = true;
+    }
+  } else if (locMatch) {
     const foundLoc = locMatch[1];
     if (foundLoc !== prevMeta.location) {
-      if (headerHit || SCENE_SHIFT_RE.test(t) || !prevMeta.hasExplicitLocation) {
+      if (headerHit || SCENE_SHIFT_RE.test(t) || !prevMeta.hasExplicitLocation
+        || (ctx.isParagraphStart && t.indexOf(foundLoc) <= 6)) {
         location = foundLoc;
         changed = prevMeta.hasExplicitLocation;
       }
@@ -500,28 +609,33 @@ function detectSceneMeta(text, prevMeta) {
     }
   }
 
-  if (timeMatch) {
+  if (timeMatch && !independentTime) {
     const foundTime = timeMatch[0];
-    if (foundTime !== prevMeta.timeOfDay && (headerHit || /次日|第二天|翌日|三日后|数日后|夜幕降临|入夜|深夜|清晨|破晓|傍晚|黄昏/.test(foundTime))) {
+    const atStart = t.indexOf(foundTime) <= 2;
+    const bucketChanged = timeBucket(foundTime) !== timeBucket(prevMeta.timeOfDay);
+    if (foundTime !== prevMeta.timeOfDay && (headerHit
+      || /次日|第二天|翌日|三日后|数日后|夜幕降临|入夜|深夜|清晨|破晓|傍晚|黄昏/.test(foundTime)
+      || (atStart && bucketChanged))) {
       timeOfDay = foundTime;
-      if (prevMeta.hasExplicitTime) changed = true;
-    } else if (!prevMeta.hasExplicitTime) {
+      if (prevMeta.hasExplicitTime || (atStart && bucketChanged && ctx.hasBeats)) changed = true;
+    } else if (!prevMeta.hasExplicitTime && atStart) {
       timeOfDay = foundTime;
     }
   }
 
-  if (/(?:^|\b)EXT\b|外景|街角|巷口|操场|广场|街道|院子|庭院|院中|后山|山谷|屋顶|天台|码头|桥头|树林|竹林|门外|门前|集市|城门/.test(t)) {
-    intExt = 'EXT';
-  } else if (/(?:^|\b)INT\b|内景|大殿|偏殿|柴房|山洞|密室|客栈|酒楼|堂屋|书房|卧室|厨房|客厅|大厅|病房|会议室|办公室|教室|破庙|仓库|祠堂|地牢|花厅|厢房/.test(t)) {
-    intExt = 'INT';
-  }
+  const extRe = /(?:^|\b)EXT\b|外景|街角|巷口|操场|广场|街道|院落|院子|庭院|院中|后山|瀑布|浅潭|水边|山路|山谷|屋顶|天台|码头|桥头|树林|竹林|门外|门前|集市|城门/;
+  const intRe = /(?:^|\b)INT\b|内景|大殿|偏殿|柴房|空房间|房间|屋子|山洞|密室|客栈|酒楼|堂屋|书房|卧室|卧房|厨房|客厅|大厅|病房|会议室|办公室|教室|破庙|仓库|祠堂|地牢|花厅|厢房|静室|石室/;
+  if (extRe.test(location)) intExt = 'EXT';
+  else if (intRe.test(location)) intExt = 'INT';
+  else if (extRe.test(t)) intExt = 'EXT';
+  else if (intRe.test(t)) intExt = 'INT';
 
   return {
     location,
     timeOfDay,
     intExt,
     changed,
-    hasExplicitLocation: prevMeta.hasExplicitLocation || Boolean(locMatch || headerHit),
+    hasExplicitLocation: prevMeta.hasExplicitLocation || Boolean(locMatch || headerHit || independentLoc),
     hasExplicitTime: prevMeta.hasExplicitTime || Boolean(timeMatch),
   };
 }
@@ -565,9 +679,11 @@ function deriveSceneDramaturgy(scene) {
 function guessAgeBandFromText(text, name) {
   if (!name) return '青年';
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const near = new RegExp(`(?:.{0,6}${esc}.{0,6})`);
-  const m = near.exec(String(text || ''));
-  const snippet = m ? m[0] : '';
+  // Only descriptors immediately adjacent to the name count; a ±6 window
+  //串到同框他人 (张老大俯视瘦弱少年 -> 张老大被标少年).
+  const src = String(text || '');
+  const adj = new RegExp(`(?:([\u4e00-\u9fff]{0,4})${esc}|${esc}([\u4e00-\u9fff]{0,4}))`).exec(src);
+  const snippet = adj ? `${adj[1] || ''} ${adj[2] || ''}` : '';
   if (/(?:老者|老人|老管家|老头|老妇|白发|年迈|老人家|奶奶|爷爷|伯|叔|婆)/.test(snippet) || /(?:伯|婆|爷|奶|老)$/.test(name)) return '老年';
   if (/(?:中年|掌柜|父亲|母亲|老板|老爷|夫人|大叔|阿姨)/.test(snippet)) return '中年';
   if (/(?:幼童|孩童|小女孩|小男孩|幼儿|宝宝|童)/.test(snippet)) return '幼年';
@@ -596,7 +712,7 @@ export function generateScriptFromNovel(text, options = {}) {
   const defaultIntExt = cleanStr(opts.defaultIntExt) || 'INT';
   const maxBeatsPerScene = Number.isFinite(Number(opts.maxBeatsPerScene)) && Number(opts.maxBeatsPerScene) >= 2
     ? Math.floor(Number(opts.maxBeatsPerScene))
-    : 6;
+    : 12;
 
   const paragraphs = normalized.split(/\n+/).map((p) => p.trim()).filter(Boolean);
   const contentHash = fnv1aHex(normalized);
@@ -698,6 +814,11 @@ export function generateScriptFromNovel(text, options = {}) {
         let speaker = extractLeadingSpeaker(pendingNarration, known);
         if (!speaker && nextTok?.type === 'narration') {
           speaker = extractTrailingSpeaker(nextTok.raw, known);
+        }
+        if (!speaker && known.names.length > 0 && /(?:由你|你来负责|从今日起|从今天起)/.test(exactDialogue)) {
+          // Assignment imperative is spoken by the authority, not the assignee:
+          // pick the most recent other speaker.
+          speaker = [...speakerHistory].reverse().find((n) => known.names.includes(n)) || '';
         }
         if (!speaker && speakerHistory.length >= 2) {
           // Alternate with previous speaker when two speakers are in rapid back-and-forth
@@ -809,7 +930,11 @@ export function generateScriptFromNovel(text, options = {}) {
 
   for (let i = 0; i < allBeats.length; i += 1) {
     const b = allBeats[i];
-    const nextMeta = detectSceneMeta(b.rawText, meta);
+    const nextMeta = detectSceneMeta(b.rawText, meta, {
+      beatType: b.type,
+      isParagraphStart: i === 0 || allBeats[i - 1].paragraphIndex !== b.paragraphIndex,
+      hasBeats: curBeats.length > 0,
+    });
     const shouldSplitByMarker = nextMeta.changed && curBeats.length >= 1;
     // Cluster long single-paragraph chapters into scenes so beats aren't dumped into 1 monolith
     const shouldSplitByCluster = curBeats.length >= maxBeatsPerScene
@@ -830,7 +955,7 @@ export function generateScriptFromNovel(text, options = {}) {
       };
     } else {
       // Upgrade default placeholders within current scene if first explicit clue arrives
-      if (!meta.hasExplicitLocation && nextMeta.hasExplicitLocation) curMeta.location = nextMeta.location;
+      if (!meta.hasExplicitLocation && nextMeta.hasExplicitLocation) { curMeta.location = nextMeta.location; curMeta.intExt = nextMeta.intExt; }
       if (!meta.hasExplicitTime && nextMeta.hasExplicitTime) curMeta.timeOfDay = nextMeta.timeOfDay;
     }
     meta = nextMeta;
@@ -839,11 +964,18 @@ export function generateScriptFromNovel(text, options = {}) {
   flushScene();
 
   const characterList = [...discoveredNames];
-  const ageHints = opts.ageHints && typeof opts.ageHints === 'object' ? opts.ageHints : {};
+  const ageHints = { ...(opts.ageHints && typeof opts.ageHints === 'object' ? opts.ageHints : {}) };
+  const selfReportedAge = {};
+  for (const b of allBeats) {
+    if (b.type === 'dialogue' && b.speaker && /我今年|我才|今年我/.test(b.dialogue)) {
+      const band = ageBandFromAge(parseChineseAge(b.dialogue));
+      if (band) selfReportedAge[b.speaker] = band;
+    }
+  }
   const characterProfiles = {};
   for (const name of characterList) {
     const base = known.profileMap.get(name) || { name, aliases: [], ageBand: '', wardrobe: '', voice: '', role: '' };
-    const ageBand = cleanStr(ageHints[name] || base.ageBand) || guessAgeBandFromText(normalized, name);
+    const ageBand = cleanStr(ageHints[name]) || cleanStr(base.ageBand) || selfReportedAge[name] || guessAgeBandFromText(normalized, name);
     const wardrobe = cleanStr(base.wardrobe) || extractInitialWardrobe(normalized, name) || '常服';
     const voice = cleanStr(base.voice) || `${ageBand}声线，吐字清晰`;
     characterProfiles[name] = {
@@ -1036,6 +1168,87 @@ function extractHoldingChange(text, prevHolding) {
   return [...next].sort();
 }
 
+const LOCATION_LABEL_VERB_RE = /(?:走|跑|推|挑|抬|蹲|笑|哭|说|道|问|看|领|站|坐|跪|伸|捞|停|盯|环顾|仰|俯|拍|咬|汗|弯|灌|踉)/;
+function isLocationLabelBeat(beat, location) {
+  if (!beat || beat.type === 'dialogue' || cleanStr(beat.dialogue)) return false;
+  const t = cleanStr(beat.action || beat.text).replace(/[。！？；!?\s]+$/g, '');
+  if (!t || t.length > 12 || /[，,：:]/.test(t)) return false;
+  if (LOCATION_LABEL_VERB_RE.test(t)) return false;
+  return t === cleanStr(location) || LOCATION_NOUNS_RE.test(t);
+}
+/**
+ * Fold beats so silent filler does not dilute dialogue density:
+ * drop empty-dialogue stubs and repeated location labels, fold a lone
+ * lead-in action into the next dialogue shot, merge consecutive silent
+ * actions (max 3). Never invents dialogue.
+ */
+function collapseSceneBeats(sceneBeats, location, stats) {
+  const usable = [];
+  let pendingLabel = '';
+  for (const beat of sceneBeats) {
+    if (beat.type === 'dialogue' && !cleanStr(beat.dialogue || beat.text)) {
+      stats.droppedEmptyDialogue += 1;
+      continue;
+    }
+    if (isLocationLabelBeat(beat, location)) {
+      stats.droppedLocationLabels += 1;
+      if (!pendingLabel) pendingLabel = cleanStr(beat.action || beat.text);
+      continue;
+    }
+    const b = { ...beat };
+    if (pendingLabel) {
+      b.action = [pendingLabel, cleanStr(b.action || (b.type !== 'dialogue' ? b.text : ''))].filter(Boolean).join('；');
+      pendingLabel = '';
+    }
+    usable.push(b);
+  }
+  const folded = [];
+  for (let i = 0; i < usable.length; i += 1) {
+    const beat = usable[i];
+    const isDlg = beat.type === 'dialogue' || Boolean(cleanStr(beat.dialogue));
+    const next = usable[i + 1];
+    const nextIsDlg = next && (next.type === 'dialogue' || Boolean(cleanStr(next.dialogue)));
+    if (!isDlg && nextIsDlg) {
+      // Lead-in action rides on the dialogue shot instead of its own silent shot.
+      folded.push({
+        ...next,
+        action: [cleanStr(beat.action || beat.text), cleanStr(next.action)].filter(Boolean).join('；'),
+        sourceBeatIds: [beat.beatId, next.beatId].filter(Boolean),
+      });
+      stats.foldedLeadInActions += 1;
+      i += 1;
+      continue;
+    }
+    if (!isDlg) {
+      const group = [beat];
+      while (group.length < 3 && i + 1 < usable.length) {
+        const nx = usable[i + 1];
+        if (nx.type === 'dialogue' || cleanStr(nx.dialogue)) break;
+        // Stop merging if the following action is a lead-in to dialogue handled above,
+        // unless it is the last silent beat before that dialogue.
+        const after = usable[i + 2];
+        const afterIsDlg = after && (after.type === 'dialogue' || Boolean(cleanStr(after.dialogue)));
+        if (afterIsDlg) break;
+        group.push(nx);
+        i += 1;
+      }
+      if (group.length > 1) {
+        stats.mergedSilentGroups += 1;
+        folded.push({
+          ...group[0],
+          action: group.map((g) => cleanStr(g.action || g.text)).filter(Boolean).join('；'),
+          text: group.map((g) => cleanStr(g.text)).filter(Boolean).join('；'),
+          mergedBeatCount: group.length,
+          sourceBeatIds: group.map((g) => g.beatId).filter(Boolean),
+        });
+        continue;
+      }
+    }
+    folded.push(beat);
+  }
+  return folded;
+}
+
 /**
  * 1b) 结构化剧本 -> 分镜段/镜（完整 9 字段 + 5 元字段、非等长节奏、段末不劈句）。
  */
@@ -1051,6 +1264,7 @@ export function generateStoryboardFromScript(script, options = {}) {
 
   const shots = [];
   const segments = [];
+  const collapseStats = { droppedEmptyDialogue: 0, droppedLocationLabels: 0, foldedLeadInActions: 0, mergedSilentGroups: 0 };
   const charStateMap = new Map();
 
   const getCharState = (name) => {
@@ -1097,18 +1311,18 @@ export function generateStoryboardFromScript(script, options = {}) {
 
     // 0-2s opening hook rule: fold brief pre-dialogue establishing action beats into the first dialogue shot
     // so the very first shot opens with action + dialogue simultaneously (never losing dialogue or exceeding 2s).
-    let effectiveBeats = sceneBeats;
-    if (globalShotIdx === 0 && sceneBeats.length >= 2 && !(sceneBeats[0].type === 'dialogue' || cleanStr(sceneBeats[0].dialogue))) {
-      const firstDlgIdx = sceneBeats.findIndex((b, idx) => idx > 0 && idx <= 2 && (b.type === 'dialogue' || cleanStr(b.dialogue)));
+    let effectiveBeats = collapseSceneBeats(sceneBeats, location, collapseStats);
+    if (globalShotIdx === 0 && effectiveBeats.length >= 2 && !(effectiveBeats[0].type === 'dialogue' || cleanStr(effectiveBeats[0].dialogue))) {
+      const firstDlgIdx = effectiveBeats.findIndex((b, idx) => idx > 0 && idx <= 2 && (b.type === 'dialogue' || cleanStr(b.dialogue)));
       if (firstDlgIdx > 0) {
-        const leadActions = sceneBeats.slice(0, firstDlgIdx).map((b) => cleanStr(b.action || b.text)).filter(Boolean);
-        const firstDlgBeat = sceneBeats[firstDlgIdx];
+        const leadActions = effectiveBeats.slice(0, firstDlgIdx).map((b) => cleanStr(b.action || b.text)).filter(Boolean);
+        const firstDlgBeat = effectiveBeats[firstDlgIdx];
         effectiveBeats = [
           {
             ...firstDlgBeat,
             action: [...leadActions, cleanStr(firstDlgBeat.action)].filter(Boolean).join('；'),
           },
-          ...sceneBeats.slice(firstDlgIdx + 1),
+          ...effectiveBeats.slice(firstDlgIdx + 1),
         ];
       }
     }
@@ -1157,8 +1371,9 @@ export function generateStoryboardFromScript(script, options = {}) {
           durationSec = round2(Math.max(range.minSec + 0.25, range.minSec + (range.maxSec - range.minSec) * pacingFactor));
           durationSec = Math.max(1.6, Math.min(8.0, durationSec));
         } else {
-          const actionCadence = [1.8, 2.4, 2.1, 2.9];
-          durationSec = actionCadence[globalShotIdx % actionCadence.length];
+          const merged = Number(beat.mergedBeatCount) || 1;
+          const chars = cleanStr(sourceAction).length;
+          durationSec = round2(Math.min(2.8, Math.max(1.5, 1.35 + 0.4 * merged + 0.015 * Math.min(25, Math.max(0, chars - 10)) + (globalShotIdx % 3) * 0.12)));
         }
 
         // First shot of episode keeps brisk opening 0-2s action+dialogue hook
@@ -1225,6 +1440,7 @@ export function generateStoryboardFromScript(script, options = {}) {
           partTotal: splitGroupId ? rawParts.length : null,
           continuation,
           sourceBeatId: beat.beatId || '',
+          sourceBeatIds: beat.sourceBeatIds || (beat.beatId ? [beat.beatId] : []),
         };
 
         sceneShots.push(shot);
@@ -1284,6 +1500,9 @@ export function generateStoryboardFromScript(script, options = {}) {
       segmentCount: segments.length,
       shotCount: shots.length,
       dialogueShotCount: shots.filter((s) => cleanStr(s.dialogue)).length,
+      dialogueShotRatio: shots.length ? round3(shots.filter((s) => cleanStr(s.dialogue)).length / shots.length) : 0,
+      charsPerSec: totalDurationSec > 0 ? round3(shots.reduce((n, s) => n + countSpokenUnits(s.dialogue).effectiveChars, 0) / totalDurationSec) : 0,
+      collapseStats,
       totalDurationSec,
     },
   };
@@ -2217,25 +2436,39 @@ export function validateRhythmClock(input, options = {}) {
     }
   }
 
+  // Dilution (foldable silent runs / stubs / labels) is a pipeline error;
+  // a genuinely dialogue-sparse source, already collapsed, is a warning —
+  // never pressure to invent dialogue.
+  let silentRun = 0;
+  let foldableSilentRunCount = 0;
+  for (const sh of shots) {
+    const silent = !cleanStr(sh?.dialogue);
+    const stubOrLabel = silent && (!cleanStr(sh?.action) || isLocationLabelBeat({ type: 'action', action: sh.action }, sh.scene));
+    if (stubOrLabel) foldableSilentRunCount += 1;
+    silentRun = silent ? silentRun + 1 : 0;
+    if (silentRun >= 3) foldableSilentRunCount += 1;
+  }
+  const densityDiagnosis = foldableSilentRunCount > 0 ? 'PIPELINE_DILUTION' : 'SOURCE_SPARSE';
   if (!opts.silentAllowed) {
+    const sev = foldableSilentRunCount > 0 || opts.strictDialogueMode === 'error' ? 'error' : 'warning';
     if (dialogueShotRatio < minDialogueShotRatio) {
       makeIssue(issues, {
         section: 'rhythmClock',
-        code: 'C27_DIALOGUE_SHOT_RATIO_LOW',
-        severity: 'error',
+        code: sev === 'error' ? 'C27_DIALOGUE_SHOT_RATIO_LOW' : 'C27_SOURCE_SPARSE_RATIO_WARN',
+        severity: sev,
         target: 'C27',
-        message: `C27 对话镜占比仅 ${(dialogueShotRatio * 100).toFixed(1)}%（低于下限 ${(minDialogueShotRatio * 100).toFixed(0)}%）`,
-        suggestion: '短剧需维持足够对话密度，削减多余无台词水镜',
+        message: `C27 对话镜占比仅 ${(dialogueShotRatio * 100).toFixed(1)}%（低于下限 ${(minDialogueShotRatio * 100).toFixed(0)}%，诊断 ${densityDiagnosis}）`,
+        suggestion: sev === 'error' ? '存在可折叠无台词水镜/空台词伪镜/重复地点标签，先折叠去重' : '源文本本身对白少且已折叠，禁止造词；可缩短目标时长或核查漏抽对白',
       });
     }
     if (charsPerSec < minCharsPerSec) {
       makeIssue(issues, {
         section: 'rhythmClock',
-        code: 'C27_DIALOGUE_DENSITY_LOW',
-        severity: 'error',
+        code: sev === 'error' ? 'C27_DIALOGUE_DENSITY_LOW' : 'C27_SOURCE_SPARSE_DENSITY_WARN',
+        severity: sev,
         target: 'C27',
-        message: `C27 对话密度 ${charsPerSec} 字/秒低于下限 ${minCharsPerSec} 字/秒`,
-        suggestion: '恢复关键对白或压缩无信息空镜时长',
+        message: `C27 对话密度 ${charsPerSec} 字/秒低于下限 ${minCharsPerSec} 字/秒（诊断 ${densityDiagnosis}）`,
+        suggestion: sev === 'error' ? '压缩无信息空镜时长，禁止造词拉密度' : '源文本本身对白少且已折叠，禁止造词；可缩短目标时长或核查漏抽对白',
       });
     }
   }
