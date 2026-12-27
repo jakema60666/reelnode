@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="./mvp-script-importer.css" />
   <link rel="stylesheet" href="./mvp-sensitive-rewrite.css" />
   <link rel="stylesheet" href="./mvp-flow-planner.css" />
+  <link rel="stylesheet" href="./mvp-quality-gates.css" />
 </head>
 <body>
 <div id="app">
@@ -72,6 +73,7 @@
         <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列" aria-label="生成队列"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span id="queueBadge" class="yp-badge">0</span></button>
         <button class="btn btn-icon" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验" aria-label="分段提示词"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 3 3-3 3"/></svg></button>
         <button class="btn btn-icon" id="btnSensitiveCheck" title="敏感表述检测与安全改写建议（只读检测，仅手动确认后替换）" aria-label="敏感表述改写"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
+        <button class="btn btn-icon" id="btnQualityGates" title="质量门禁中心（对白密度 / 段间连贯 / 成片 QC 终检）" aria-label="质量门禁"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
         <button class="btn btn-icon" id="btnFlowPlan" title="Flow 8 秒时长规划（超长自动拆段 / 同场过短合并 / 跨场禁合）" aria-label="Flow 8 秒规划"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
         <button class="btn btn-icon" id="btnVoicePipeline" title="声音链路与配音 QC（样本 / 指令 / 情绪 / 逐镜配音）" aria-label="声音链路"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></button>
         <button class="btn btn-icon" id="btnTurnaroundBackfill" title="四视图真图生成回填协议（固定 Gemini 生图 / 校验 / 版本回退 / STALE）" aria-label="四视图回填"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg></button>
@@ -79,7 +81,7 @@
         <button class="btn btn-icon" id="btnDirectorStage" title="3D 导演台摆场走位关键帧预演回写（零依赖 Canvas 2D 投影）" aria-label="3D 导演台"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></button>
         <button class="btn btn-icon" id="btnTimelineEditor" title="Q1 多轨时间线剪辑工作台（视频/配音/BGM/字幕轨 + FFmpeg 导出）" aria-label="时间线"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="12" height="4" rx="1"/><rect x="7" y="16" width="14" height="4" rx="1"/></svg></button>
         <button class="btn btn-icon" id="btnMulticamGrid" title="Q2 多机位九宫格（3×3 生成 / 单格裁切 / 首帧回填 / 单格重绘 / 历史回退）" aria-label="九宫格"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/></svg></button>
-        <button class="btn btn-icon" id="btnLightingPresets" title="Q3 灯光预设选择器（24 主光位 + 9 轮廓光可视化方位图 / 提示词拼接 / 持久化）" aria-label="灯光预设"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+        <button class="btn btn-icon" id="btnLightingPresets" title="Q3 灯光预设选择器（24 主光位 + 9 轮廓光可视化方位图 / 提示词拼接 / 持久化）" aria-label="灯光预设"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l1.41 1.41"/></svg></button>
         <button class="btn btn-icon" id="btnCharacterWardrobe" title="Q4 角色造型室（多套造型 / 版本管理与回退 / 不可变签名特征清单 / 应用到分镜）" aria-label="造型室"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg></button>
         <button class="btn btn-icon" id="btnStylePacks" title="Q5 风格预设包（8 套内置成套风格 / 自定义保存 / 幂等 [[STYLE_PACK]] 提示词拼接）" aria-label="风格包"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a10 10 0 1 0 10 10c0-1.1-.9-2-2-2h-1.5a2 2 0 0 1 0-4H20"/><circle cx="7.5" cy="10.5" r="1.2"/><circle cx="11.5" cy="7.5" r="1.2"/><circle cx="7.5" cy="15" r="1.2"/></svg></button>
       </div>
@@ -528,6 +530,9 @@
 <!-- JB-6: Flow 8s Duration Planner Modal -->
 <div class="modal-backdrop" id="flowPlanModal"></div>
 
+<!-- R60: Quality Gates Modal (Dialogue Density / Continuity / Final QC) -->
+<div class="modal-backdrop" id="qualityGatesModal"></div>
+
 <!-- P6: Lightweight 3D Director Stage Modal -->
 <div class="modal-backdrop" id="directorStageModal">
   <div class="modal ds-modal">
@@ -566,5 +571,6 @@
   <script src="./mvp-script-importer.js"></script>
   <script src="./mvp-sensitive-rewrite.js"></script>
   <script src="./mvp-flow-planner.js"></script>
+  <script src="./mvp-quality-gates.js"></script>
 </body>
 </html>
