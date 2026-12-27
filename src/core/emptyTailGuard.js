@@ -353,7 +353,12 @@ export function reversePlanDuration({
   const fillRatio = safeGenSec > 0 ? round3(contentSec / safeGenSec) : 0;
 
   const issues = [];
-  if (rawPlannedSec > safeGenSec + 1e-3) {
+  // ET-01 must agree with the char hard cap: dialogue within maxCharsHard
+  // that fits at the 4.5 chars/s ceiling (action overlaps speech, not serial)
+  // is not an overlong segment merely because at40 + action pad exceeds cap.
+  const fitsCharCap = hasDialogue && speech.chars <= maxCharsHard && speech.at45 <= safeGenSec + 1e-3
+    && !(explicitDuration != null && explicitDuration > safeGenSec + 1e-3);
+  if (rawPlannedSec > safeGenSec + 1e-3 && !fitsCharCap) {
     issues.push({
       code: EMPTY_TAIL_CODES.ET01,
       severity: 'error',
@@ -391,7 +396,7 @@ export function reversePlanDuration({
   }
 
   let action;
-  if (rawPlannedSec > safeGenSec + 1e-3 || (hasDialogue && speech.chars > maxCharsHard)) {
+  if ((rawPlannedSec > safeGenSec + 1e-3 && !fitsCharCap) || (hasDialogue && speech.chars > maxCharsHard)) {
     action = 'split';
   } else if (!hasDialogue) {
     action = 'action_only';
