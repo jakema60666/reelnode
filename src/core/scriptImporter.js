@@ -11,6 +11,8 @@
  * Safe to import from Node.js server, unit tests, and modern ESM contexts.
  */
 
+import { evaluateDialogueDensity } from './dialogueDensity.js';
+
 export const SAMPLE_STRUCTURED_SCRIPT = `第1场 内 雨夜巷口 - 夜
 角色：林默（28岁，短发，深色风衣，左眉有细疤）
 角色：苏晴（26岁，马尾，白色风衣）
@@ -812,11 +814,47 @@ export function parseStructuredScript(rawText = '', options = {}) {
     }
   }
 
+  const dialogueDensity = evaluateDialogueDensity(
+    rawText,
+    shots,
+    options.dialogueDensityOptions || {
+      explicitlyTrimmed: Boolean(options.explicitlyTrimmed || options.confirmedTrim),
+      confirmedTrim: Boolean(options.confirmedTrim || options.explicitlyTrimmed),
+      trimReason: options.trimReason || '',
+    },
+  );
+  if (dialogueDensity.blocked) {
+    warnings.push(makeIssue({
+      code: 'DIALOGUE_DENSITY_BLOCKED',
+      severity: 'error',
+      line: 0,
+      field: 'dialogue',
+      entityType: 'script',
+      entityId: 'dialogue_density',
+      snippet: `保留率 ${(dialogueDensity.minRetention * 100).toFixed(1)}%`,
+      action: 'blocked_by_density_gate',
+      message: dialogueDensity.issues[0]?.message || '对白密度低于阻断阈值',
+    }));
+  } else if (dialogueDensity.status === 'warn') {
+    warnings.push(makeIssue({
+      code: dialogueDensity.issues[0]?.code || 'DIALOGUE_DENSITY_WARN',
+      severity: 'warning',
+      line: 0,
+      field: 'dialogue',
+      entityType: 'script',
+      entityId: 'dialogue_density',
+      snippet: `保留率 ${(dialogueDensity.minRetention * 100).toFixed(1)}%`,
+      action: 'density_warning',
+      message: dialogueDensity.issues[0]?.message || '对白密度低于告警阈值',
+    }));
+  }
+
   return {
     ok: true,
     characters,
     scenes,
     shots,
+    dialogueDensity,
     warnings,
     issues: warnings,
     unrecognizedLines,
@@ -1021,6 +1059,7 @@ export function buildCanvasGraphFromStructured(structured = {}, options = {}) {
       characters,
       scenes,
       warnings,
+      dialogueDensity: structured.dialogueDensity || null,
       source: 'structured_script_importer',
     },
   });
