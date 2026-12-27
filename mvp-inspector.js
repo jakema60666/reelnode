@@ -196,6 +196,19 @@ function renderInspector() {
       ${compiled.missing.length ? `<div class="warn-banner">⚠ 未绑定参考图：${compiled.missing.map(t => '@' + t).join('、')}</div>` : ''}
     </div>
     ${sel.type === 'image' ? `
+    <div class="insp-card" style="border-color:${normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image' ? 'rgba(245,158,11,0.6)' : 'rgba(56,189,248,0.4)'};">
+      <div class="insp-title">
+        <span>生图引擎 Override</span>
+        <span class="node-badge" id="imgEngineOverrideBadge" style="${normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image' ? 'background:rgba(245,158,11,0.22);color:#fcd34d;' : 'background:rgba(56,189,248,0.18);color:#7dd3fc;'}">${normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini'}</span>
+      </div>
+      <select id="imgEngineOverrideSel" class="field-input" style="margin-bottom:6px;">
+        <option value="" ${!normalizeImageEngineOverride(sel.data.engineOverride) ? 'selected' : ''}>默认（Gemini）</option>
+        <option value="gpt-image" ${normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image' ? 'selected' : ''}>GPT 生图（override）</option>
+      </select>
+      <div class="row">
+        <button class="btn btn-sm btn-primary" id="btnEnqueueImageNode">入队生成（${normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image' ? 'GPT 生图' : 'Gemini'}）</button>
+      </div>
+    </div>
     <div class="insp-card">
       <div class="insp-title"><span>图像进阶工具</span></div>
       <div class="row">
@@ -218,7 +231,9 @@ function renderInspector() {
       <div class="insp-title"><span>网页订阅桥接</span><span class="node-badge" style="background:rgba(16,185,129,0.2);color:#6ee7b7;">默认 · $0</span></div>
       <select id="wbProvSel" class="field-input" style="margin-bottom:6px;">
         ${sel.type === 'image'
-          ? `<option value="nano-banana-3-web" selected>Nano Banana 3 · Gemini 网页</option>`
+          ? (normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image'
+              ? `<option value="gpt-image" selected>GPT Image · GPT 生图 (Override)</option>`
+              : `<option value="nano-banana-3-web" selected>Nano Banana 3 · Gemini 网页</option>`)
           : `<option value="omni-flow-web" ${sel.data.webProvider==='omni-flow-web'||!sel.data.webProvider?'selected':''}>Omni · Google Flow（5参考槽/原声）</option>
              <option value="veo-web" ${sel.data.webProvider==='veo-web'?'selected':''}>Veo · Gemini 网页</option>
              <option value="flow-veo-web" ${sel.data.webProvider==='flow-veo-web'?'selected':''}>Veo · Google Flow</option>`}
@@ -267,8 +282,28 @@ function renderInspector() {
   if (d3Btn) d3Btn.addEventListener('click', () => openR3Modal('director3d', sel));
   const feBtn = body.querySelector('#btnOpenFocusEdit');
   if (feBtn) feBtn.addEventListener('click', () => openR3Modal('focusedit', sel));
+  const imgOvSel = body.querySelector('#imgEngineOverrideSel');
+  if (imgOvSel) imgOvSel.addEventListener('change', (e) => {
+    const nextOv = normalizeImageEngineOverride(e.target.value);
+    sel.data.engineOverride = nextOv;
+    sel.data.webProvider = nextOv === 'gpt-image' ? 'gpt-image' : 'nano-banana-3-web';
+    saveLocal();
+    renderNodes();
+    renderInspector();
+    logActivity(`「${sel.title}」生图引擎已切换为：${nextOv === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini'}`);
+  });
+  const enqImgBtn = body.querySelector('#btnEnqueueImageNode');
+  if (enqImgBtn) enqImgBtn.addEventListener('click', async () => {
+    const ov = normalizeImageEngineOverride(sel.data.engineOverride);
+    if (typeof window.enqueueUnifiedQueueTask === 'function') {
+      await window.enqueueUnifiedQueueTask('image', sel.title || '图片节点', sel.data.prompt || '', { engineOverride: ov, nodeId: sel.id });
+      const drawer = document.getElementById('queueDrawer');
+      if (drawer) drawer.classList.add('open');
+      toast(`已入队（${ov === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini'}）：${sel.title}`);
+    }
+  });
   const wbSel = body.querySelector('#wbProvSel');
-  if (wbSel) wbSel.addEventListener('change', (e) => { sel.data.webProvider = e.target.value; });
+  if (wbSel) wbSel.addEventListener('change', (e) => { sel.data.webProvider = e.target.value; saveLocal(); });
   const wbDisp = body.querySelector('#btnWbDispatch');
   if (wbDisp) wbDisp.addEventListener('click', () => openR3Modal('webbridge', sel));
   const wbSim = body.querySelector('#btnWbSimIngest');

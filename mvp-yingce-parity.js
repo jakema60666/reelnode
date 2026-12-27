@@ -320,14 +320,65 @@
     unknown: '未知错误',
   };
 
+  const GPT_IMAGE_OVERRIDE = {
+    id: 'gpt-image',
+    provider: 'openai',
+    engineId: 'gpt-image-1',
+    label: 'GPT 生图',
+    displayLabel: 'Override · GPT 生图',
+    mode: 'override',
+  };
+
   function getFixedEngineLocal(modality) {
     const key = String(modality || 'text').toLowerCase();
     return FIXED_ENGINES[key] || FIXED_ENGINES.text;
   }
 
+  function normalizeOverrideLocal(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v === 'gpt-image' || v === 'gpt-image-1' || v === 'gpt_image' || v === 'gptimage') return 'gpt-image';
+    return '';
+  }
+
+  function resolveLocalTaskEngine(modality, rawOverride) {
+    const mod = String(modality || 'text').toLowerCase();
+    const ov = normalizeOverrideLocal(rawOverride);
+    if (mod === 'image' && ov === 'gpt-image') {
+      return {
+        provider: GPT_IMAGE_OVERRIDE.provider,
+        engineId: GPT_IMAGE_OVERRIDE.engineId,
+        effectiveEngine: GPT_IMAGE_OVERRIDE.id,
+        engineLabel: GPT_IMAGE_OVERRIDE.label,
+        displayLabel: GPT_IMAGE_OVERRIDE.displayLabel,
+        engineOverride: GPT_IMAGE_OVERRIDE.id,
+        overrideApplied: true,
+        mode: GPT_IMAGE_OVERRIDE.mode,
+      };
+    }
+    const fixed = getFixedEngineLocal(mod);
+    return {
+      provider: fixed.provider,
+      engineId: fixed.engineId,
+      effectiveEngine: fixed.engineId,
+      engineLabel: fixed.label,
+      displayLabel: mod === 'video' ? 'Flow' : (mod === 'image' ? '默认 · Gemini' : 'Gemini'),
+      engineOverride: '',
+      overrideApplied: false,
+      mode: 'subscription-first',
+    };
+  }
+
+  function formatLocalEngineError(engineOverride, msg) {
+    const raw = String(msg || '').trim();
+    if (normalizeOverrideLocal(engineOverride) === 'gpt-image') {
+      return raw.startsWith('[GPT 生图]') ? raw : `[GPT 生图] ${raw || '执行失败'}`;
+    }
+    return raw;
+  }
+
   function hydrateLocalTask(t) {
     if (!t || typeof t !== 'object') return t;
-    const eng = getFixedEngineLocal(t.modality);
+    const eng = resolveLocalTaskEngine(t.modality, t.engineOverride);
     const phase = t.phase || (t.status === 'succeeded' ? 'completed' : t.status || 'queued');
     const attempts = Math.max(0, Number(t.attempts ?? t.attempt ?? 0) || 0);
     const cp = (t.checkpoint && typeof t.checkpoint === 'object')
@@ -342,8 +393,12 @@
       ...t,
       provider: eng.provider,
       engineId: eng.engineId,
-      engineLabel: eng.label,
-      mode: 'subscription-first',
+      effectiveEngine: eng.effectiveEngine,
+      engineLabel: eng.engineLabel,
+      displayLabel: eng.displayLabel,
+      engineOverride: eng.engineOverride,
+      overrideApplied: eng.overrideApplied,
+      mode: eng.mode,
       phase,
       executorId: String(t.executorId || ''),
       leaseToken: String(t.leaseToken || ''),
@@ -353,6 +408,7 @@
       maxAttempts: Math.max(1, Number(t.maxAttempts) || DEFAULT_MAX_ATTEMPTS),
       nextRetryAt: String(t.nextRetryAt || ''),
       failureKind: String(t.failureKind || ''),
+      failureEngine: String(t.failureEngine || ''),
       failureLabel: String(t.failureLabel || FAIL_LABEL[t.failureKind] || ''),
       needsHuman: Boolean(t.needsHuman),
       retryable: Boolean(t.retryable),
@@ -424,8 +480,9 @@
     renderQueuePanel();
   }
 
-  async function enqueueLocalTask(modality, title, prompt = '') {
-    const eng = getFixedEngineLocal(modality);
+  async function enqueueLocalTask(modality, title, prompt = '', options = {}) {
+    const requestedOv = normalizeOverrideLocal(options && options.engineOverride);
+    const eng = resolveLocalTaskEngine(modality, requestedOv);
     const runningCount = queueTasks.filter((t) => t.status === 'running').length;
     const modRunning = queueTasks.filter((t) => t.status === 'running' && t.modality === modality).length;
     const canRun = runningCount < DEFAULT_CONCURRENCY_CAP && modRunning < DEFAULT_CONCURRENCY_CAP;
@@ -434,10 +491,15 @@
       modality,
       title: title || `${MOD_LABEL[modality] || modality}任务`,
       prompt,
+      nodeId: options && options.nodeId ? String(options.nodeId) : '',
       provider: eng.provider,
       engineId: eng.engineId,
-      engineLabel: eng.label,
-      mode: 'subscription-first',
+      effectiveEngine: eng.effectiveEngine,
+      engineLabel: eng.engineLabel,
+      displayLabel: eng.displayLabel,
+      engineOverride: eng.engineOverride,
+      overrideApplied: eng.overrideApplied,
+      mode: eng.mode,
       status: canRun ? 'running' : 'queued',
       phase: canRun ? 'running' : 'queued',
       progress: canRun ? 25 : 0,
@@ -455,7 +517,13 @@
         const r = await fetch(`${base}/api/queue`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ modality, title: task.title, prompt }),
+          body: JSON.stringify({
+            modality,
+            title: task.title,
+            prompt,
+            nodeId: task.nodeId || undefined,
+            engineOverride: eng.engineOverride || undefined,
+          }),
         });
         if (r.ok) {
           const data = await r.json();
@@ -630,8 +698,9 @@
     t.attempts = attempts;
     t.attempt = attempts;
     t.failureKind = kind;
+    t.failureEngine = t.overrideApplied ? t.engineOverride : t.provider;
     t.failureLabel = FAIL_LABEL[kind] || '未知错误';
-    t.error = message;
+    t.error = t.overrideApplied ? formatLocalEngineError(t.engineOverride, message) : message;
     t.leaseToken = '';
     t.leaseExpiresAt = '';
     if (kind === 'transient' && attempts < maxAttempts) {
@@ -743,15 +812,49 @@
     toast(`已取消任务：${t.title}`);
   }
 
-  async function retryQueueItem(id) {
+  async function retryQueueItem(id, options = {}) {
     const t = queueTasks.find((x) => x.id === id);
     if (!t) return;
+    const fallback = options.fallbackToDefault === true;
+    const nextOverride = fallback
+      ? ''
+      : (options.engineOverride !== undefined ? normalizeOverrideLocal(options.engineOverride) : t.engineOverride);
+    const eng = resolveLocalTaskEngine(t.modality, nextOverride);
+    const base = getBackendBaseUrl();
+    if (base && location.protocol !== 'file:') {
+      try {
+        const r = await fetch(`${base}/api/queue/${encodeURIComponent(id)}/retry`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ engineOverride: nextOverride, fallbackToDefault: fallback }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          if (data.task) {
+            Object.assign(t, hydrateLocalTask(data.task));
+            saveLocalQueue(queueTasks);
+            renderQueuePanel();
+            toast(`已重试（${t.displayLabel}）：${t.title}`);
+            return;
+          }
+        }
+      } catch {}
+    }
     const runningCount = queueTasks.filter((x) => x.status === 'running').length;
+    t.provider = eng.provider;
+    t.engineId = eng.engineId;
+    t.effectiveEngine = eng.effectiveEngine;
+    t.engineLabel = eng.engineLabel;
+    t.displayLabel = eng.displayLabel;
+    t.engineOverride = eng.engineOverride;
+    t.overrideApplied = eng.overrideApplied;
+    t.mode = eng.mode;
     t.status = runningCount < DEFAULT_CONCURRENCY_CAP ? 'running' : 'queued';
     t.phase = t.status === 'running' ? 'running' : 'queued';
     t.progress = t.status === 'running' ? 15 : 0;
     t.error = '';
     t.failureKind = '';
+    t.failureEngine = '';
     t.failureLabel = '';
     t.needsHuman = false;
     t.retryable = false;
@@ -760,13 +863,9 @@
     t.attempt = t.attempts;
     t.executorId = t.status === 'running' ? LOCAL_EXECUTOR_ID : '';
     t.updatedAt = new Date().toISOString();
-    const base = getBackendBaseUrl();
-    if (base && location.protocol !== 'file:') {
-      try { await fetch(`${base}/api/queue/${encodeURIComponent(id)}/retry`, { method: 'POST' }); } catch {}
-    }
     saveLocalQueue(queueTasks);
     renderQueuePanel();
-    toast(`已重试任务：${t.title}`);
+    toast(`已重试（${t.displayLabel}）：${t.title}`);
   }
 
   function renderQueuePanel() {
@@ -810,7 +909,7 @@
             <div class="yp-card-meta">
               <div class="yp-card-title">
                 <span class="q-status ${safeAttr(t.phase)}">${PHASE_LABEL[t.phase] || STATUS_LABEL[t.status] || t.phase}</span>
-                <span class="exec-engine-chip ${t.provider === 'flow' ? 'flow' : ''}" style="margin-left:3px;">${t.provider === 'flow' ? 'Flow' : 'Gemini'}</span>
+                <span class="exec-engine-chip ${t.provider === 'flow' ? 'flow' : (t.overrideApplied ? 'override' : '')}" style="margin-left:3px;${t.overrideApplied ? 'background:rgba(245,158,11,0.22);color:#fcd34d;border:1px solid rgba(245,158,11,0.45);' : ''}">${safeHtml(t.displayLabel || (t.provider === 'flow' ? 'Flow' : (t.modality === 'image' ? '默认 · Gemini' : 'Gemini')))}</span>
                 <span style="margin-left:4px;">[${MOD_LABEL[t.modality] || t.modality}] ${safeHtml(t.title)}</span>
               </div>
               <div class="q-progress"><span style="width:${Math.max(0, Math.min(100, Number(t.progress) || 0))}%"></span></div>
@@ -822,7 +921,7 @@
                 ${t.needsHuman ? `<span class="exec-human-tag">需人工</span>` : ''}
                 ${countdown ? `<span style="color:#fcd34d;">${safeHtml(countdown)}</span>` : ''}
               </div>
-              ${t.error ? `<div class="yp-card-sub" style="color:#fda4af;">${safeHtml(t.error)}</div>` : `<div class="yp-card-sub">进度 ${Number(t.progress) || 0}%${t.executorId ? ` · 持有者 ${safeHtml(t.executorId)}` : ''}</div>`}
+              ${t.error ? `<div class="yp-card-sub" data-q-error="${safeAttr(t.id)}" style="color:#fda4af;">${safeHtml(t.overrideApplied ? formatLocalEngineError(t.engineOverride, t.error) : t.error)}</div>` : `<div class="yp-card-sub">进度 ${Number(t.progress) || 0}%${t.executorId ? ` · 持有者 ${safeHtml(t.executorId)}` : ''}</div>`}
             </div>
             <div class="exec-actions-row">
               ${isClaimable ? `<button type="button" class="btn btn-sm btn-primary" data-q-claim="${safeAttr(t.id)}">领取</button>` : ''}
@@ -831,8 +930,11 @@
               ${isRunning ? `<button type="button" class="btn btn-sm" data-q-fail-transient="${safeAttr(t.id)}">瞬时失败</button>` : ''}
               ${isRunning ? `<button type="button" class="btn btn-sm" data-q-fail-auth="${safeAttr(t.id)}">登录失效</button>` : ''}
               ${isRunning ? `<button type="button" class="btn btn-sm" data-q-release="${safeAttr(t.id)}">释放租约</button>` : ''}
-              ${isRecoverable ? `<button type="button" class="btn btn-sm btn-primary" data-q-resume="${safeAttr(t.id)}">断点续跑</button>` : ''}
-              ${isRecoverable ? `<button type="button" class="btn btn-sm" data-q-retry="${safeAttr(t.id)}">手动重试</button>` : ''}
+              ${isRecoverable && t.overrideApplied && t.engineOverride === 'gpt-image'
+                ? `<button type="button" class="btn btn-sm btn-primary" data-q-retry-same="${safeAttr(t.id)}">原样重试（GPT 生图）</button>
+                   <button type="button" class="btn btn-sm" data-q-retry-default="${safeAttr(t.id)}">切回默认 Gemini 重试</button>`
+                : `${isRecoverable ? `<button type="button" class="btn btn-sm btn-primary" data-q-resume="${safeAttr(t.id)}">断点续跑</button>` : ''}
+                   ${isRecoverable ? `<button type="button" class="btn btn-sm" data-q-retry="${safeAttr(t.id)}">手动重试</button>` : ''}`}
               ${(isClaimable || isRunning) ? `<button type="button" class="btn btn-sm btn-danger" data-q-cancel="${safeAttr(t.id)}">取消</button>` : ''}
             </div>
           </div>`;
@@ -875,6 +977,12 @@
     });
     body.querySelectorAll('[data-q-retry]').forEach((b) => {
       b.addEventListener('click', () => retryQueueItem(b.dataset.qRetry));
+    });
+    body.querySelectorAll('[data-q-retry-same]').forEach((b) => {
+      b.addEventListener('click', () => retryQueueItem(b.dataset.qRetrySame, { engineOverride: 'gpt-image' }));
+    });
+    body.querySelectorAll('[data-q-retry-default]').forEach((b) => {
+      b.addEventListener('click', () => retryQueueItem(b.dataset.qRetryDefault, { fallbackToDefault: true }));
     });
   }
 

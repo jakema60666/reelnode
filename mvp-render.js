@@ -514,6 +514,8 @@ function buildImageBody(body, node) {
   const ratioClass = ratio === '9:16' ? 'r-9-16' : (ratio === '3:4' ? 'r-3-4' : 'r-16-9');
   const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || (node.data.generated ? generateDemoFrame(node.data.seed || node.id, node.title, ratio) : null);
+  const imgOverride = typeof normalizeImageEngineOverride === 'function' ? normalizeImageEngineOverride(node.data.engineOverride) : (node.data.engineOverride === 'gpt-image' ? 'gpt-image' : '');
+  const imgEngineTag = imgOverride === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini';
 
   body.innerHTML = `
     <div class="media-box ${ratioClass}" title="点击或拖拽本地图片导入">
@@ -529,7 +531,8 @@ function buildImageBody(body, node) {
       </select>
       <input class="input" data-k="lens" value="${escapeAttr(node.data.lens || '35mm · f/1.8')}" placeholder="镜头参数">
     </div>
-    <div class="row">
+    <div class="row" style="align-items:center;justify-content:space-between;gap:6px;">
+      <span class="node-badge" data-node-engine="${imgOverride || 'gemini'}" style="font-size:9.5px;${imgOverride === 'gpt-image' ? 'background:rgba(245,158,11,0.22);color:#fcd34d;border:1px solid rgba(245,158,11,0.45);' : 'background:rgba(56,189,248,0.16);color:#7dd3fc;'}">${imgEngineTag}</span>
       <button class="btn btn-sm btn-primary" data-act="gen">${isApiConfigured() && settings.imgKey ? 'API 生成图像' : '演示生成图像'}</button>
     </div>
   `;

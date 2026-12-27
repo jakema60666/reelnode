@@ -1,14 +1,17 @@
 /**
- * ReelNode P1 — Unified Executor Protocol (Fixed Engine Mapping)
+ * ReelNode P1 — Unified Executor Protocol (Fixed Engine Mapping + Whitelisted Image Override)
  *
- * 1. Fixed engine mapping (hardcoded by design, subscription-first):
+ * 1. Fixed engine mapping (default, subscription-first):
  *    - image -> Gemini (`nano-banana-3-web`)
  *    - video -> Flow (`flow-veo-web`)
  *    - text  -> Gemini (`gemini-web-text`)
  *    - audio -> Gemini (`gemini-web-audio`)
- * 2. Lifecycle phases: queued -> claimed -> running -> completed | retry_wait | paused | failed | cancelled
- * 3. Structured failure taxonomy & exponential backoff retry decisions
- * 4. Lease mutual exclusion & checkpoint/resume helpers
+ * 2. Whitelisted image-only engineOverride:
+ *    - `gpt-image` (alias `gpt-image-1`) -> OpenAI GPT Image (`gpt-image-1`, label `GPT 生图`)
+ *    - Never allowed on `video`, `text`, or `audio` tasks.
+ * 3. Lifecycle phases: queued -> claimed -> running -> completed | retry_wait | paused | failed | cancelled
+ * 4. Structured failure taxonomy & exponential backoff retry decisions
+ * 5. Lease mutual exclusion & checkpoint/resume helpers
  */
 
 export const DEFAULT_LEASE_MS = 120_000;
@@ -29,7 +32,7 @@ export const EXECUTOR_PHASES = [
 
 /**
  * Hardcoded fixed modality -> engine mapping.
- * Image generation is locked to Gemini; video generation is locked to Flow.
+ * Image generation defaults to Gemini; video generation is locked to Flow.
  */
 export const FIXED_MODALITY_ENGINES = Object.freeze({
   image: Object.freeze({
@@ -62,12 +65,153 @@ export const FIXED_MODALITY_ENGINES = Object.freeze({
   }),
 });
 
+/**
+ * Whitelisted per-task/node engine overrides.
+ * Only `image` tasks may opt in to `gpt-image` (alias `gpt-image-1`).
+ */
+export const ALLOWED_ENGINE_OVERRIDES = Object.freeze({
+  'gpt-image': Object.freeze({
+    id: 'gpt-image',
+    provider: 'openai',
+    engineId: 'gpt-image-1',
+    label: 'GPT 生图',
+    displayName: 'GPT Image',
+    displayLabel: 'Override · GPT 生图',
+    mode: 'override',
+    requiresApiKey: true,
+    supportedModalities: Object.freeze(['image']),
+    aliases: Object.freeze(['gpt-image', 'gpt-image-1', 'gpt_image', 'gptimage']),
+  }),
+});
+
+const OVERRIDE_ALIAS_MAP = new Map();
+for (const spec of Object.values(ALLOWED_ENGINE_OVERRIDES)) {
+  OVERRIDE_ALIAS_MAP.set(spec.id.toLowerCase(), spec);
+  for (const alias of spec.aliases) {
+    OVERRIDE_ALIAS_MAP.set(String(alias).toLowerCase(), spec);
+  }
+}
+
 export function getFixedEngine(modality) {
   const key = String(modality || 'text').trim().toLowerCase();
   if (key === 'image') return FIXED_MODALITY_ENGINES.image;
   if (key === 'video') return FIXED_MODALITY_ENGINES.video;
   if (key === 'audio') return FIXED_MODALITY_ENGINES.audio;
   return FIXED_MODALITY_ENGINES.text;
+}
+
+/**
+ * Validates an optional `engineOverride` value against a task modality.
+ * Empty / null / undefined / 'default' means use the fixed default engine.
+ */
+export function validateEngineOverride(modality, rawOverride) {
+  const mod = String(modality || 'text').trim().toLowerCase();
+  if (rawOverride === undefined || rawOverride === null) {
+    return { ok: true, engineOverride: '', overrideSpec: null };
+  }
+  const trimmed = String(rawOverride).trim();
+  if (!trimmed || trimmed.toLowerCase() === 'default' || trimmed.toLowerCase() === 'none') {
+    return { ok: true, engineOverride: '', overrideSpec: null };
+  }
+  const spec = OVERRIDE_ALIAS_MAP.get(trimmed.toLowerCase());
+  if (!spec) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_ENGINE_OVERRIDE',
+      error: `不支持的引擎 override 值: ${trimmed}（仅支持 gpt-image）`,
+    };
+  }
+  if (!spec.supportedModalities.includes(mod)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'ENGINE_OVERRIDE_MODALITY_MISMATCH',
+      error: `${spec.label} override 仅支持 image 任务，不能用于 ${mod} 任务`,
+    };
+  }
+  return { ok: true, engineOverride: spec.id, overrideSpec: spec };
+}
+
+/**
+ * Resolves the effective routing engine for a task or (modality, engineOverride) pair.
+ * Default without override always routes to Gemini (image) or Flow (video).
+ */
+export function resolveTaskEngine(taskOrModality, maybeOverride) {
+  const isObj = taskOrModality && typeof taskOrModality === 'object';
+  const modality = String(isObj ? taskOrModality.modality : (taskOrModality || 'text')).trim().toLowerCase();
+  const rawOverride = isObj
+    ? (maybeOverride !== undefined ? maybeOverride : taskOrModality.engineOverride)
+    : maybeOverride;
+
+  const check = validateEngineOverride(modality, rawOverride);
+  if (!check.ok) {
+    return check;
+  }
+
+  if (check.overrideSpec) {
+    const spec = check.overrideSpec;
+    return {
+      ok: true,
+      modality,
+      provider: spec.provider,
+      engineId: spec.engineId,
+      effectiveEngine: spec.id,
+      engineLabel: spec.label,
+      displayName: spec.displayName,
+      displayLabel: spec.displayLabel,
+      engineOverride: spec.id,
+      overrideApplied: true,
+      mode: spec.mode,
+      requiresApiKey: spec.requiresApiKey,
+    };
+  }
+
+  const fixed = getFixedEngine(modality);
+  const displayLabel = modality === 'video'
+    ? 'Flow'
+    : (modality === 'image' ? '默认 · Gemini' : fixed.label);
+
+  return {
+    ok: true,
+    modality,
+    provider: fixed.provider,
+    engineId: fixed.engineId,
+    effectiveEngine: fixed.engineId,
+    engineLabel: fixed.label,
+    displayName: fixed.label,
+    displayLabel,
+    engineOverride: '',
+    overrideApplied: false,
+    mode: fixed.mode,
+    requiresApiKey: fixed.requiresApiKey,
+  };
+}
+
+/**
+ * Ensures GPT Image failures carry an unambiguous `[GPT 生图]` prefix.
+ */
+export function formatEngineErrorMessage(engineOrOverride, message) {
+  const raw = String(message || '').trim();
+  const key = String(engineOrOverride || '').trim().toLowerCase();
+  const spec = OVERRIDE_ALIAS_MAP.get(key);
+  if (!spec) return raw;
+  const tag = `[${spec.label}]`;
+  if (raw.startsWith(tag)) return raw;
+  return raw ? `${tag} ${raw}` : `${tag} 执行失败`;
+}
+
+/**
+ * Returns explicit retry choices for a failed task using an image override.
+ */
+export function getEngineRetryOptions(resolvedEngine) {
+  if (resolvedEngine && resolvedEngine.overrideApplied && resolvedEngine.engineOverride === 'gpt-image') {
+    return [
+      { id: 'retry_same', label: '原样重试（GPT 生图）', engineOverride: 'gpt-image' },
+      { id: 'retry_default', label: '切回默认 Gemini 重试', engineOverride: '' },
+    ];
+  }
+  return [];
 }
 
 export const FAILURE_KINDS = Object.freeze([
@@ -207,11 +351,15 @@ export function getRetryDecision(failureInput, attempt = 1, options = {}) {
   const maxAttempts = Math.max(1, Number(options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS);
   const currentAttempt = Math.max(1, Number(attempt) || 1);
   const nowMs = options.now !== undefined ? new Date(options.now).getTime() : Date.now();
+  const engine = options.engine || '';
+  const message = engine ? formatEngineErrorMessage(engine, classified.message) : classified.message;
 
   if (classified.kind === 'transient' && currentAttempt < maxAttempts) {
     const { delayMs, nextRetryAt } = computeNextRetryAt(currentAttempt, nowMs, options);
     return {
       ...classified,
+      message,
+      engine: engine || undefined,
       shouldAutoRetry: true,
       nextStatus: 'queued',
       nextPhase: 'retry_wait',
@@ -227,6 +375,8 @@ export function getRetryDecision(failureInput, attempt = 1, options = {}) {
   const nextPhase = classified.kind === 'quota' ? 'paused' : 'failed';
   return {
     ...classified,
+    message,
+    engine: engine || undefined,
     shouldAutoRetry: false,
     exhausted,
     nextStatus: 'failed',
@@ -310,10 +460,11 @@ export function computeCheckpointResume(task) {
 
 /**
  * Enriches any raw queue task with normalized executor protocol fields
- * while preserving the fixed hardcoded modality -> engine mapping.
+ * while preserving the default fixed mapping or a valid whitelisted image override.
  */
 export function normalizeExecutorFields(raw = {}) {
-  const engine = getFixedEngine(raw.modality);
+  const resolvedCheck = resolveTaskEngine(raw);
+  const engine = resolvedCheck.ok ? resolvedCheck : resolveTaskEngine(raw.modality, '');
   const status = String(raw.status || 'queued').toLowerCase();
   const defaultPhase = status === 'succeeded'
     ? 'completed'
@@ -343,11 +494,18 @@ export function normalizeExecutorFields(raw = {}) {
     };
   const failureKind = raw.failureKind && VALID_FAILURE_KINDS.has(raw.failureKind) ? raw.failureKind : '';
   const failureMeta = failureKind ? FAILURE_META[failureKind] : null;
+  const retryOptions = Array.isArray(raw.retryOptions) && raw.retryOptions.length
+    ? raw.retryOptions
+    : ((failureKind || status === 'failed' || phase === 'paused') ? getEngineRetryOptions(engine) : []);
 
   return {
     provider: engine.provider,
     engineId: engine.engineId,
-    engineLabel: engine.label,
+    engineLabel: engine.engineLabel,
+    effectiveEngine: engine.effectiveEngine,
+    displayLabel: engine.displayLabel,
+    engineOverride: engine.engineOverride,
+    overrideApplied: engine.overrideApplied,
     mode: engine.mode,
     phase,
     executorId: String(raw.executorId || '').trim(),
@@ -359,10 +517,12 @@ export function normalizeExecutorFields(raw = {}) {
     maxAttempts,
     nextRetryAt: String(raw.nextRetryAt || '').trim(),
     failureKind,
+    failureEngine: String(raw.failureEngine || ''),
     failureLabel: String(raw.failureLabel || (failureMeta ? failureMeta.label : '')),
     failureAction: String(raw.failureAction || (failureMeta ? failureMeta.action : '')),
     retryable: Boolean(raw.retryable ?? (failureMeta ? failureMeta.retryable : false)),
     needsHuman: Boolean(raw.needsHuman ?? (failureMeta ? failureMeta.needsHuman : false)),
+    retryOptions,
     lastCompletedStep: String(raw.lastCompletedStep || checkpoint.lastCompletedStep || '').trim(),
     checkpoint,
     idempotencyKey: String(raw.idempotencyKey || '').trim(),

@@ -13,7 +13,10 @@ import {
   DEFAULT_LEASE_MS,
   DEFAULT_MAX_ATTEMPTS,
   FIXED_MODALITY_ENGINES,
+  ALLOWED_ENGINE_OVERRIDES,
   getFixedEngine,
+  resolveTaskEngine,
+  getEngineRetryOptions,
   normalizeExecutorFields,
   canClaimTask,
   isLeaseExpired,
@@ -69,6 +72,7 @@ function writeQueueStateAtomic(dataDir, state) {
     version: '1.1',
     concurrencyCap: DEFAULT_CONCURRENCY_CAP,
     fixedEngines: FIXED_MODALITY_ENGINES,
+    allowedEngineOverrides: ALLOWED_ENGINE_OVERRIDES,
     updatedAt: new Date().toISOString(),
     executors,
     tasks,
@@ -186,6 +190,7 @@ export function listQueueTasks(dataDir, options = {}) {
     ok: true,
     modalities: QUEUE_MODALITIES,
     fixedEngines: FIXED_MODALITY_ENGINES,
+    allowedEngineOverrides: ALLOWED_ENGINE_OVERRIDES,
     executors,
     summary: summarizeQueue(tasks, options.caps),
     tasks: filtered,
@@ -195,13 +200,29 @@ export function listQueueTasks(dataDir, options = {}) {
 export function enqueueQueueTask(dataDir, rawTask = {}, options = {}) {
   const state = readQueueState(dataDir);
   const baseTask = createQueueTask({ ...rawTask, status: 'queued' });
-  const engine = getFixedEngine(baseTask.modality);
+  const resolved = resolveTaskEngine({
+    modality: baseTask.modality,
+    engineOverride: rawTask.engineOverride,
+  });
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      status: resolved.status || 400,
+      code: resolved.code,
+      error: resolved.error,
+    };
+  }
   const task = hydrateTask({
     ...baseTask,
-    provider: engine.provider,
-    engineId: engine.engineId,
-    engineLabel: engine.label,
-    mode: engine.mode,
+    provider: resolved.provider,
+    engineId: resolved.engineId,
+    engineLabel: resolved.engineLabel,
+    effectiveEngine: resolved.effectiveEngine,
+    displayLabel: resolved.displayLabel,
+    engineOverride: resolved.engineOverride,
+    overrideApplied: resolved.overrideApplied,
+    mode: resolved.mode,
+    nodeId: rawTask.nodeId ? String(rawTask.nodeId).trim() : (baseTask.nodeId || ''),
     maxAttempts: Math.max(1, Number(rawTask.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS),
     phase: 'queued',
     checkpoint: rawTask.checkpoint || { step: 0, totalSteps: Number(rawTask.totalSteps) || 3, lastCompletedStep: '', data: {} },
@@ -279,7 +300,19 @@ export function claimQueueTask(dataDir, options = {}) {
   }
 
   const current = state.tasks[idx];
-  const engine = getFixedEngine(current.modality);
+  const overrideInput = options.engineOverride !== undefined ? options.engineOverride : current.engineOverride;
+  const resolved = resolveTaskEngine({
+    modality: current.modality,
+    engineOverride: overrideInput,
+  });
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      status: resolved.status || 400,
+      code: resolved.code,
+      error: resolved.error,
+    };
+  }
   const leaseToken = `lease_${crypto.randomBytes(8).toString('hex')}`;
   const leaseExpiresAt = new Date(ts + leaseMs).toISOString();
   const isRenewal = (current.status === 'running' || current.phase === 'claimed') && current.executorId === executorId && !isLeaseExpired(current, ts);
@@ -288,10 +321,14 @@ export function claimQueueTask(dataDir, options = {}) {
 
   const updated = hydrateTask({
     ...current,
-    provider: engine.provider,
-    engineId: engine.engineId,
-    engineLabel: engine.label,
-    mode: engine.mode,
+    provider: resolved.provider,
+    engineId: resolved.engineId,
+    engineLabel: resolved.engineLabel,
+    effectiveEngine: resolved.effectiveEngine,
+    displayLabel: resolved.displayLabel,
+    engineOverride: resolved.engineOverride,
+    overrideApplied: resolved.overrideApplied,
+    mode: resolved.mode,
     status: 'running',
     phase: 'claimed',
     executorId,
@@ -426,12 +463,17 @@ export function completeQueueTask(dataDir, taskId, options = {}) {
     options.lastCompletedStep || 'completed',
     tsIso,
   );
+  const resolvedComplete = resolveTaskEngine(current);
+  const engineComplete = resolvedComplete.ok ? resolvedComplete : resolveTaskEngine(current.modality, '');
   const resultPayload = {
     ...(options.result && typeof options.result === 'object' ? options.result : { output: options.result ?? null }),
     completedAt: tsIso,
     idempotencyKey: idempotencyKey || current.idempotencyKey || '',
-    provider: getFixedEngine(current.modality).provider,
-    engineId: getFixedEngine(current.modality).engineId,
+    provider: engineComplete.provider,
+    engineId: engineComplete.engineId,
+    effectiveEngine: engineComplete.effectiveEngine,
+    engineOverride: engineComplete.engineOverride,
+    overrideApplied: engineComplete.overrideApplied,
   };
 
   const updated = hydrateTask({
@@ -491,6 +533,9 @@ export function failQueueTask(dataDir, taskId, options = {}) {
     }
   }
 
+  const resolvedFail = resolveTaskEngine(current);
+  const engineFail = resolvedFail.ok ? resolvedFail : resolveTaskEngine(current.modality, '');
+  const failureEngineId = engineFail.overrideApplied ? engineFail.engineOverride : engineFail.provider;
   const effectiveAttempts = Math.max(1, Number(current.attempts) || 1);
   const maxAttempts = Math.max(1, Number(options.maxAttempts ?? current.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS);
   const decision = getRetryDecision(
@@ -506,8 +551,10 @@ export function failQueueTask(dataDir, taskId, options = {}) {
       baseDelayMs: options.baseDelayMs,
       maxDelayMs: options.maxDelayMs,
       now: tsIso,
+      engine: engineFail.overrideApplied ? engineFail.engineOverride : '',
     },
   );
+  const retryOptions = getEngineRetryOptions(engineFail);
 
   const checkpoint = mergeCheckpoint(current.checkpoint, options.checkpoint, options.lastCompletedStep, tsIso);
 
@@ -517,10 +564,12 @@ export function failQueueTask(dataDir, taskId, options = {}) {
     phase: decision.nextPhase,
     error: decision.message,
     failureKind: decision.kind,
+    failureEngine: failureEngineId,
     failureLabel: decision.label,
     failureAction: decision.action,
     retryable: decision.shouldAutoRetry,
     needsHuman: decision.needsHuman,
+    retryOptions,
     attempts: effectiveAttempts,
     attempt: effectiveAttempts,
     maxAttempts,
@@ -597,8 +646,22 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
     return { ok: false, status: 409, error: 'TASK_ALREADY_SUCCEEDED', task: current };
   }
 
+  const resumeOverride = options.fallbackToDefault === true
+    ? ''
+    : (options.engineOverride !== undefined ? options.engineOverride : current.engineOverride);
+  const resolvedResume = resolveTaskEngine({
+    modality: current.modality,
+    engineOverride: resumeOverride,
+  });
+  if (!resolvedResume.ok) {
+    return {
+      ok: false,
+      status: resolvedResume.status || 400,
+      code: resolvedResume.code,
+      error: resolvedResume.error,
+    };
+  }
   const resumeInfo = computeCheckpointResume(current);
-  const engine = getFixedEngine(current.modality);
   const progress = Math.max(
     Number(current.progress) || 0,
     Math.round((resumeInfo.completedStep / resumeInfo.totalSteps) * 100),
@@ -606,19 +669,25 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
 
   const updated = hydrateTask({
     ...current,
-    provider: engine.provider,
-    engineId: engine.engineId,
-    engineLabel: engine.label,
-    mode: engine.mode,
+    provider: resolvedResume.provider,
+    engineId: resolvedResume.engineId,
+    engineLabel: resolvedResume.engineLabel,
+    effectiveEngine: resolvedResume.effectiveEngine,
+    displayLabel: resolvedResume.displayLabel,
+    engineOverride: resolvedResume.engineOverride,
+    overrideApplied: resolvedResume.overrideApplied,
+    mode: resolvedResume.mode,
     status: 'queued',
     phase: 'queued',
     progress: current.status === 'cancelled' ? 0 : progress,
     error: '',
     failureKind: '',
+    failureEngine: '',
     failureLabel: '',
     failureAction: '',
     retryable: false,
     needsHuman: false,
+    retryOptions: [],
     nextRetryAt: '',
     executorId: '',
     leaseToken: '',
@@ -703,15 +772,41 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
   const state = readQueueState(dataDir);
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
-  const tr = transitionQueueTask(state.tasks[idx], 'queued', {
+  const current = state.tasks[idx];
+  const retryOverride = options.fallbackToDefault === true
+    ? ''
+    : (options.engineOverride !== undefined ? options.engineOverride : current.engineOverride);
+  const resolvedRetry = resolveTaskEngine({
+    modality: current.modality,
+    engineOverride: retryOverride,
+  });
+  if (!resolvedRetry.ok) {
+    return {
+      ok: false,
+      status: resolvedRetry.status || 400,
+      code: resolvedRetry.code,
+      error: resolvedRetry.error,
+    };
+  }
+  const tr = transitionQueueTask(current, 'queued', {
+    provider: resolvedRetry.provider,
+    engineId: resolvedRetry.engineId,
+    engineLabel: resolvedRetry.engineLabel,
+    effectiveEngine: resolvedRetry.effectiveEngine,
+    displayLabel: resolvedRetry.displayLabel,
+    engineOverride: resolvedRetry.engineOverride,
+    overrideApplied: resolvedRetry.overrideApplied,
+    mode: resolvedRetry.mode,
     error: '',
     progress: 0,
     phase: 'queued',
     failureKind: '',
+    failureEngine: '',
     failureLabel: '',
     failureAction: '',
     needsHuman: false,
     retryable: false,
+    retryOptions: [],
     nextRetryAt: '',
     executorId: '',
     leaseToken: '',
@@ -736,7 +831,31 @@ export function updateQueueTaskStatus(dataDir, taskId, nextStatus, patch = {}, o
   const state = readQueueState(dataDir);
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
-  const tr = transitionQueueTask(state.tasks[idx], nextStatus, patch);
+  const current = state.tasks[idx];
+  const nextPatch = { ...patch };
+  if (patch && patch.engineOverride !== undefined) {
+    const resolvedPatch = resolveTaskEngine({
+      modality: current.modality,
+      engineOverride: patch.engineOverride,
+    });
+    if (!resolvedPatch.ok) {
+      return {
+        ok: false,
+        status: resolvedPatch.status || 400,
+        code: resolvedPatch.code,
+        error: resolvedPatch.error,
+      };
+    }
+    nextPatch.provider = resolvedPatch.provider;
+    nextPatch.engineId = resolvedPatch.engineId;
+    nextPatch.engineLabel = resolvedPatch.engineLabel;
+    nextPatch.effectiveEngine = resolvedPatch.effectiveEngine;
+    nextPatch.displayLabel = resolvedPatch.displayLabel;
+    nextPatch.engineOverride = resolvedPatch.engineOverride;
+    nextPatch.overrideApplied = resolvedPatch.overrideApplied;
+    nextPatch.mode = resolvedPatch.mode;
+  }
+  const tr = transitionQueueTask(current, nextStatus, nextPatch);
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
   state.tasks[idx] = hydrateTask(tr.task);
   promoteQueuedTasks(state.tasks, options.caps, options.now);
