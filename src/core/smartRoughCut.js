@@ -36,9 +36,10 @@ export const DEFAULT_ROUGH_CUT_PARAMS = Object.freeze({
   clampToSource: true,
   autoSubtitles: true,
   bgmMode: 'auto', // 'auto' | 'trim' | 'loop'
+  bgmPreset: 'light_suspense',
   fadeInSec: 0.8,
   fadeOutSec: 1.2,
-  bgmVolume: 0.28,
+  bgmVolume: 0.22,
   duckingEnabled: true,
   duckingDb: -10,
   loudnormEnabled: true,
@@ -46,6 +47,134 @@ export const DEFAULT_ROUGH_CUT_PARAMS = Object.freeze({
   loudnormTP: -1.5,
   loudnormLRA: 11,
 });
+
+export const BGM_PRESETS = Object.freeze([
+  Object.freeze({
+    id: 'light_suspense',
+    label: '轻悬疑脉冲',
+    mood: 'suspense',
+    description: 'A 小调低频脉冲，适合悬疑/都市夜戏铺底',
+    freqBase: 110.0,
+    freqHarmonic: 164.81,
+    freqPulse: 220.0,
+    pulseHz: 2.0,
+    lowpassHz: 780,
+    defaultVolume: 0.22,
+    durationSec: 12,
+  }),
+  Object.freeze({
+    id: 'warm_narrative',
+    label: '暖调叙事',
+    mood: 'warm',
+    description: 'C 大调柔缓和弦，适合情感/独白叙事铺底',
+    freqBase: 130.81,
+    freqHarmonic: 196.0,
+    freqPulse: 261.63,
+    pulseHz: 0.75,
+    lowpassHz: 920,
+    defaultVolume: 0.2,
+    durationSec: 12,
+  }),
+  Object.freeze({
+    id: 'tense_drive',
+    label: '紧张推进',
+    mood: 'tense',
+    description: 'D 小调紧促律动，适合对峙/反转推进铺底',
+    freqBase: 146.83,
+    freqHarmonic: 174.61,
+    freqPulse: 293.66,
+    pulseHz: 3.2,
+    lowpassHz: 1100,
+    defaultVolume: 0.24,
+    durationSec: 12,
+  }),
+]);
+
+export function getBgmPresetById(presetId) {
+  const key = String(presetId || '').trim().toLowerCase();
+  return BGM_PRESETS.find((pr) => pr.id === key) || null;
+}
+
+export function resolveBgmPresetFromRef(sourceRef) {
+  const raw = String(sourceRef || '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('bgm:preset:')) {
+    return getBgmPresetById(raw.slice('bgm:preset:'.length));
+  }
+  return getBgmPresetById(raw);
+}
+
+export function getActiveSubtitleAtTime(timeline, playheadSec = 0) {
+  const t = Math.max(0, Number(playheadSec) || 0);
+  const tracks = new Map(((timeline && timeline.tracks) || []).map((tr) => [tr.id, tr]));
+  const clips = Array.isArray(timeline && timeline.clips) ? timeline.clips : [];
+  const active = clips
+    .filter((c) => {
+      if (!c || c.muted) return false;
+      const tr = tracks.get(c.trackId);
+      if (!tr || tr.type !== 'subtitle' || tr.muted) return false;
+      const s = Number(c.startSec) || 0;
+      const d = Math.max(0, Number(c.durationSec) || 0);
+      const txt = String(c.text !== undefined ? c.text : (c.label || '')).trim();
+      return Boolean(txt) && t >= s - 1e-6 && t < s + d + 1e-6;
+    })
+    .sort((a, b) => (Number(a.startSec) || 0) - (Number(b.startSec) || 0));
+  if (!active.length) return null;
+  const hit = active[0];
+  return {
+    id: hit.id,
+    text: String(hit.text !== undefined ? hit.text : (hit.label || '')).trim(),
+    speaker: String(hit.speaker || ''),
+    startSec: round3(hit.startSec),
+    endSec: round3((Number(hit.startSec) || 0) + Math.max(0, Number(hit.durationSec) || 0)),
+    durationSec: round3(Math.max(0, Number(hit.durationSec) || 0)),
+  };
+}
+
+export function getBgmGainAtTime(bgmClipOrConfig, playheadSec = 0) {
+  const cfg = (bgmClipOrConfig && bgmClipOrConfig.roughCutBgm)
+    ? bgmClipOrConfig.roughCutBgm
+    : (bgmClipOrConfig || {});
+  const t = Math.max(0, Number(playheadSec) || 0);
+  const totalDur = Math.max(
+    MIN_CLIP_DURATION_SEC,
+    Number(bgmClipOrConfig && bgmClipOrConfig.durationSec) || Number(cfg.totalDurationSec) || 12
+  );
+  const baseVolume = round3(clamp(cfg.volume ?? DEFAULT_ROUGH_CUT_PARAMS.bgmVolume, 0, 1));
+  const fadeInSec = Math.max(0, Number(cfg.fadeInSec) || 0);
+  const fadeOutSec = Math.max(0, Number(cfg.fadeOutSec) || 0);
+
+  let fadeFactor = 1;
+  if (fadeInSec > 0 && t < fadeInSec) {
+    fadeFactor = Math.min(fadeFactor, clamp(t / fadeInSec, 0, 1));
+  }
+  const fadeOutStart = Math.max(0, totalDur - fadeOutSec);
+  if (fadeOutSec > 0 && t > fadeOutStart) {
+    fadeFactor = Math.min(fadeFactor, clamp((totalDur - t) / fadeOutSec, 0, 1));
+  }
+
+  const duckingEnabled = cfg.duckingEnabled !== false;
+  const windows = Array.isArray(cfg.duckingWindows) ? cfg.duckingWindows : [];
+  const isDucked = duckingEnabled && windows.some((w) => {
+    const ws = Number(w.startSec) || 0;
+    const we = Number(w.endSec) || 0;
+    return we > ws && t >= ws - 1e-6 && t <= we + 1e-6;
+  });
+  const duckLinear = Number.isFinite(Number(cfg.duckingLinear))
+    ? clamp(Number(cfg.duckingLinear), 0, 1)
+    : dbToLinear(cfg.duckingDb ?? DEFAULT_ROUGH_CUT_PARAMS.duckingDb);
+  const duckFactor = isDucked ? duckLinear : 1;
+  const effectiveGain = round3(baseVolume * fadeFactor * duckFactor);
+
+  return {
+    baseVolume,
+    fadeFactor: round3(fadeFactor),
+    duckFactor: round3(duckFactor),
+    isDucked,
+    effectiveGain,
+    dialogueGain: isDucked ? 1 : 0,
+  };
+}
 
 export function normalizeRoughCutParams(raw = {}) {
   const bgmModeRaw = String(raw.bgmMode || DEFAULT_ROUGH_CUT_PARAMS.bgmMode).toLowerCase();
@@ -60,6 +189,7 @@ export function normalizeRoughCutParams(raw = {}) {
     clampToSource: raw.clampToSource !== false,
     autoSubtitles: raw.autoSubtitles !== false,
     bgmMode,
+    bgmPreset: getBgmPresetById(raw.bgmPreset)?.id || DEFAULT_ROUGH_CUT_PARAMS.bgmPreset,
     fadeInSec: round3(clamp(raw.fadeInSec ?? DEFAULT_ROUGH_CUT_PARAMS.fadeInSec, 0, 10)),
     fadeOutSec: round3(clamp(raw.fadeOutSec ?? DEFAULT_ROUGH_CUT_PARAMS.fadeOutSec, 0, 10)),
     bgmVolume: round3(clamp(raw.bgmVolume ?? DEFAULT_ROUGH_CUT_PARAMS.bgmVolume, 0, 2)),
@@ -744,16 +874,33 @@ export function alignShotsToDialogue(shots = [], opts = {}) {
  */
 export function buildAlignedSubtitleClips(alignedLines = [], opts = {}) {
   const trackId = String(opts.trackId || 'track_sub_1');
+  const maxDur = Number.isFinite(Number(opts.maxDurationSec)) && Number(opts.maxDurationSec) > 0
+    ? round3(Number(opts.maxDurationSec))
+    : null;
   return alignedLines
     .filter((l) => l && String(l.text || '').trim().length > 0)
-    .map((l, idx) =>
+    .map((l, idx) => {
+      let startSec = round3(Math.max(0, Number(l.startSec) || 0));
+      let dur = round3(Math.max(MIN_CLIP_DURATION_SEC, Number(l.durationSec) || MIN_CLIP_DURATION_SEC));
+      if (maxDur !== null) {
+        if (startSec >= maxDur) {
+          startSec = round3(Math.max(0, maxDur - MIN_CLIP_DURATION_SEC));
+        }
+        if (startSec + dur > maxDur) {
+          dur = round3(Math.max(MIN_CLIP_DURATION_SEC, maxDur - startSec));
+        }
+      }
+      return { raw: l, idx, startSec, dur };
+    })
+    .sort((a, b) => a.startSec - b.startSec || a.idx - b.idx)
+    .map(({ raw: l, idx, startSec, dur }) =>
       normalizeClip({
         id: `sub_${l.id || idx + 1}`,
         trackId,
-        startSec: round3(l.startSec),
-        durationSec: round3(Math.max(MIN_CLIP_DURATION_SEC, l.durationSec)),
+        startSec,
+        durationSec: dur,
         sourceInSec: 0,
-        sourceOutSec: round3(Math.max(MIN_CLIP_DURATION_SEC, l.durationSec)),
+        sourceOutSec: dur,
         label: l.text,
         text: l.text,
         speaker: l.speaker || '',
@@ -775,8 +922,17 @@ export function buildAutoBgmClip(opts = {}) {
   const sourceDurationSec = Number.isFinite(Number(opts.bgmDurationSec)) && Number(opts.bgmDurationSec) > 0
     ? round3(Number(opts.bgmDurationSec))
     : null;
-  const sourceRef = String(opts.bgmPath || opts.sourceRef || 'bgm:main');
-  const label = String(opts.bgmLabel || '主背景音乐 (BGM)');
+  const presetObj = opts.bgmPath ? null : (getBgmPresetById(opts.bgmPreset || params.bgmPreset) || resolveBgmPresetFromRef(opts.sourceRef));
+  const bgmSourceType = opts.bgmPath
+    ? (String(opts.bgmPath).startsWith('http') ? 'url' : 'file')
+    : (presetObj ? 'preset' : 'custom');
+  const sourceRef = String(
+    opts.bgmPath ||
+    (presetObj ? `bgm:preset:${presetObj.id}` : (opts.sourceRef || 'bgm:preset:light_suspense'))
+  );
+  const label = String(
+    opts.bgmLabel || (presetObj ? `BGM · ${presetObj.label}` : '主背景音乐 (BGM)')
+  );
   const trackId = String(opts.trackId || 'track_bgm_1');
 
   let fitAction = 'exact';
@@ -823,6 +979,9 @@ export function buildAutoBgmClip(opts = {}) {
     roughCutBgm: {
       fitAction,
       bgmMode: params.bgmMode,
+      bgmPreset: presetObj ? presetObj.id : (opts.bgmPreset || null),
+      bgmSourceType,
+      bgmLabel: label,
       sourceDurationSec,
       loopCount,
       fadeInSec: effectiveFadeIn,
@@ -875,7 +1034,10 @@ export function planSmartRoughCut(input = {}, opts = {}) {
   const warnings = [...(globalSilence?.warnings || []), ...aligned.warnings];
 
   const subtitleClips = params.autoSubtitles
-    ? buildAlignedSubtitleClips(aligned.alignedLines, { trackId: 'track_sub_1' })
+    ? buildAlignedSubtitleClips(aligned.alignedLines, {
+        trackId: 'track_sub_1',
+        maxDurationSec: aligned.totalDurationSec,
+      })
     : [];
 
   const voiceClips = aligned.alignedLines.map((l, idx) =>
@@ -894,15 +1056,18 @@ export function planSmartRoughCut(input = {}, opts = {}) {
     }, idx)
   );
 
-  const bgmPath = input.bgmPath || opts.bgmPath || '';
+  const bgmPath = String(input.bgmPath || opts.bgmPath || '').trim();
+  const bgmPreset = input.bgmPreset || opts.bgmPreset || params.bgmPreset || DEFAULT_ROUGH_CUT_PARAMS.bgmPreset;
+  const presetObj = bgmPath ? null : getBgmPresetById(bgmPreset);
   const includeBgm = Boolean(bgmPath || input.includeBgm !== false);
   const bgmClip = includeBgm && aligned.totalDurationSec > 0
     ? buildAutoBgmClip({
         ...params,
         totalDurationSec: aligned.totalDurationSec,
-        bgmPath: bgmPath || 'bgm:main',
-        bgmLabel: input.bgmLabel || '主背景音乐 (BGM)',
-        bgmDurationSec: input.bgmDurationSec ?? opts.bgmDurationSec,
+        bgmPath: bgmPath || undefined,
+        bgmPreset: presetObj ? presetObj.id : undefined,
+        bgmLabel: input.bgmLabel || (presetObj ? `BGM · ${presetObj.label}` : '主背景音乐 (BGM)'),
+        bgmDurationSec: input.bgmDurationSec ?? opts.bgmDurationSec ?? (presetObj ? presetObj.durationSec : undefined),
         voiceRanges: aligned.alignedLines,
       })
     : null;
