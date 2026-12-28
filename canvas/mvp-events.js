@@ -1,5 +1,196 @@
 /* ReelNode MVP - mvp-events.js */
 'use strict';
+
+// ===== P1: Debounced saveLocal (400-600ms) with page-close flush =====
+const SAVE_DEBOUNCE_MS = 500;
+let _rawSaveLocalFn = null;
+let _saveDebounceTimer = null;
+let _saveDirty = false;
+let _lastSaveFlushAt = 0;
+let _saveFlushBound = false;
+
+function flushSaveLocal(opts) {
+  const force = Boolean(opts && opts.force);
+  if (_saveDebounceTimer !== null) {
+    clearTimeout(_saveDebounceTimer);
+    _saveDebounceTimer = null;
+  }
+  if (!_saveDirty && !force) return false;
+  _saveDirty = false;
+  const writer = typeof _rawSaveLocalFn === 'function' ? _rawSaveLocalFn : null;
+  if (!writer) return false;
+  _lastSaveFlushAt = Date.now();
+  writer();
+  return true;
+}
+
+function getSaveDebounceState() {
+  return {
+    pending: _saveDebounceTimer !== null,
+    dirty: _saveDirty,
+    delayMs: SAVE_DEBOUNCE_MS,
+    lastFlushAt: _lastSaveFlushAt,
+  };
+}
+
+function installSaveLocalDebounce() {
+  if (!_rawSaveLocalFn && typeof saveLocal === 'function') {
+    _rawSaveLocalFn = saveLocal;
+    saveLocal = function saveLocalDebounced(opts) {
+      if (opts && opts.immediate === true) {
+        _saveDirty = true;
+        return flushSaveLocal({ force: true });
+      }
+      _saveDirty = true;
+      if (_saveDebounceTimer !== null) clearTimeout(_saveDebounceTimer);
+      _saveDebounceTimer = setTimeout(() => {
+        _saveDebounceTimer = null;
+        flushSaveLocal();
+      }, SAVE_DEBOUNCE_MS);
+      return true;
+    };
+  }
+  if (!_saveFlushBound) {
+    _saveFlushBound = true;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', () => { flushSaveLocal(); });
+      window.addEventListener('pagehide', () => { flushSaveLocal(); });
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushSaveLocal();
+      });
+    }
+  }
+}
+
+// ===== P1: rAF frame coalescing for drag / pan / wire =====
+let _dragFrameRaf = null;
+const _pendingFrameFlags = {
+  viewport: false,
+  edges: false,
+  groups: false,
+  minimap: false,
+};
+const _pendingNodePos = new Map();
+
+function _runCoalescedCanvasFrame() {
+  _dragFrameRaf = null;
+  if (_pendingNodePos.size > 0) {
+    _pendingNodePos.forEach((pos, id) => {
+      const dom = document.getElementById(`node-${id}`);
+      if (dom) {
+        dom.style.left = `${pos.x}px`;
+        dom.style.top = `${pos.y}px`;
+      }
+    });
+    _pendingNodePos.clear();
+  }
+  const doViewport = _pendingFrameFlags.viewport;
+  const doEdges = _pendingFrameFlags.edges;
+  const doGroups = _pendingFrameFlags.groups;
+  const doMinimap = _pendingFrameFlags.minimap;
+  _pendingFrameFlags.viewport = false;
+  _pendingFrameFlags.edges = false;
+  _pendingFrameFlags.groups = false;
+  _pendingFrameFlags.minimap = false;
+
+  if (doViewport && typeof applyViewport === 'function') applyViewport();
+  if (doEdges && typeof renderEdges === 'function') renderEdges();
+  if (doGroups && typeof renderGroups === 'function') renderGroups();
+  if (doMinimap && typeof renderMinimap === 'function' && !doViewport) renderMinimap();
+}
+
+function scheduleCanvasFrame(flags) {
+  if (flags) {
+    if (flags.viewport) _pendingFrameFlags.viewport = true;
+    if (flags.edges) _pendingFrameFlags.edges = true;
+    if (flags.groups) _pendingFrameFlags.groups = true;
+    if (flags.minimap) _pendingFrameFlags.minimap = true;
+    if (flags.positions) {
+      Object.entries(flags.positions).forEach(([id, pos]) => {
+        _pendingNodePos.set(id, pos);
+      });
+    }
+  }
+  if (_dragFrameRaf !== null) return _dragFrameRaf;
+  const raf = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame
+    : (cb) => setTimeout(() => cb(Date.now()), 16);
+  _dragFrameRaf = raf(_runCoalescedCanvasFrame);
+  return _dragFrameRaf;
+}
+
+function flushCanvasFrame() {
+  if (_dragFrameRaf !== null) {
+    if (typeof cancelAnimationFrame === 'function') {
+      try { cancelAnimationFrame(_dragFrameRaf); } catch { /* ignore */ }
+    }
+    _dragFrameRaf = null;
+  }
+  const hasPending = _pendingNodePos.size > 0
+    || _pendingFrameFlags.viewport
+    || _pendingFrameFlags.edges
+    || _pendingFrameFlags.groups
+    || _pendingFrameFlags.minimap;
+  if (hasPending) _runCoalescedCanvasFrame();
+}
+
+// ===== P1: Toolbar entry for Group Rerun =====
+function syncGroupRerunToolbarState() {
+  const btn = typeof document !== 'undefined' ? document.getElementById('btnGroupRerun') : null;
+  if (!btn) return;
+  const activeGroup = typeof resolveActiveGroupForRerun === 'function' ? resolveActiveGroupForRerun() : null;
+  if (!activeGroup) {
+    btn.disabled = true;
+    btn.title = '请先选中一个编组后再整组重跑（无编组/空组不可执行）';
+    btn.style.opacity = '0.45';
+    return;
+  }
+  const plan = typeof planGroupRerun === 'function'
+    ? planGroupRerun({ group: activeGroup, nodes: state.nodes, edges: state.edges, onlyStaleOrFailed: false, skipApproved: true })
+    : { ok: false, orderedNodes: [], message: '编组重跑不可用' };
+  const runnable = plan.ok && plan.orderedNodes.length > 0;
+  btn.disabled = !runnable;
+  btn.style.opacity = runnable ? '1' : '0.45';
+  btn.title = runnable
+    ? `整组重跑「${plan.groupLabel}」（${plan.orderedNodes.length} 个节点，跳过已批准 ${plan.skippedApproved.length} 个）`
+    : (plan.ok ? `编组「${plan.groupLabel}」无可重跑节点（跳过已批准 ${plan.skippedApproved.length} 个）` : (plan.message || '编组为空，无法重跑'));
+}
+
+function ensureGroupRerunToolbarButton() {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return null;
+  let btn = document.getElementById('btnGroupRerun');
+  if (!btn) {
+    const anchor = document.getElementById('btnGroup');
+    if (!anchor || !anchor.parentNode || typeof document.createElement !== 'function') return null;
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'btnGroupRerun';
+    btn.className = 'btn';
+    btn.textContent = '重跑编组';
+    btn.style.fontSize = '11px';
+    btn.style.padding = '0 8px';
+    btn.setAttribute('aria-label', '重跑选中编组');
+    btn.addEventListener('click', () => {
+      const group = typeof resolveActiveGroupForRerun === 'function' ? resolveActiveGroupForRerun() : null;
+      if (!group) {
+        if (typeof toast === 'function') toast('当前无选中编组，请先点击编组标签或框选编组内节点');
+        return;
+      }
+      if (typeof confirmAndRerunGroup === 'function') {
+        confirmAndRerunGroup(group.id, { onlyStaleOrFailed: false });
+      }
+    });
+    if (anchor.nextSibling) anchor.parentNode.insertBefore(btn, anchor.nextSibling);
+    else anchor.parentNode.appendChild(btn);
+  }
+  syncGroupRerunToolbarState();
+  return btn;
+}
+
+installSaveLocalDebounce();
+
 function bindEvents() {
   const vp = document.getElementById('viewport');
 
@@ -12,7 +203,9 @@ function bindEvents() {
     }
     if (e.target === vp || e.target.id === 'gridLayer' || e.target.id === 'edgesLayer') {
       selectedIds.clear();
+      if (typeof selectedGroupId !== 'undefined') selectedGroupId = null;
       document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      syncGroupRerunToolbarState();
       interaction = { type: 'pan', startX: e.clientX, startY: e.clientY, vx: state.viewport.x, vy: state.viewport.y };
       vp.classList.add('panning');
     }
@@ -23,36 +216,38 @@ function bindEvents() {
     if (interaction.type === 'pan') {
       state.viewport.x = interaction.vx + (e.clientX - interaction.startX);
       state.viewport.y = interaction.vy + (e.clientY - interaction.startY);
-      applyViewport();
+      scheduleCanvasFrame({ viewport: true });
     } else if (interaction.type === 'drag') {
       const dx = (e.clientX - interaction.startX) / state.viewport.zoom;
       const dy = (e.clientY - interaction.startY) / state.viewport.zoom;
       if (!interaction.moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
         pushHistory(); interaction.moved = true;
       }
+      const nextPositions = {};
       Object.entries(interaction.startPositions).forEach(([id, pos]) => {
         const n = state.nodes.find(x => x.id === id);
         if (!n) return;
         n.x = snapVal(pos.x + dx);
         n.y = snapVal(pos.y + dy);
-        const dom = document.getElementById(`node-${id}`);
-        if (dom) { dom.style.left = `${n.x}px`; dom.style.top = `${n.y}px`; }
+        nextPositions[id] = { x: n.x, y: n.y };
       });
-      renderEdges(); renderGroups(); renderMinimap();
+      scheduleCanvasFrame({ positions: nextPositions, edges: true, groups: true, minimap: true });
     } else if (interaction.type === 'wire') {
       const pt = screenToWorld(e.clientX, e.clientY);
       tempWire.x2 = pt.x; tempWire.y2 = pt.y;
-      renderEdges();
+      scheduleCanvasFrame({ edges: true });
     }
   });
 
   window.addEventListener('mouseup', () => {
     if (interaction) {
+      flushCanvasFrame();
       if (interaction.type === 'drag' && interaction.moved) saveLocal();
       if (interaction.type === 'wire') { tempWire = null; renderEdges(); }
       interaction = null;
       vp.classList.remove('panning');
     }
+    syncGroupRerunToolbarState();
   });
 
   // Mobile Touch Gestures: single-finger pan/drag, tap -> bottom drawer, two-finger pinch-to-zoom
@@ -115,7 +310,7 @@ function bindEvents() {
       e.preventDefault();
       state.viewport.x = interaction.vx + (t.clientX - interaction.startX);
       state.viewport.y = interaction.vy + (t.clientY - interaction.startY);
-      applyViewport();
+      scheduleCanvasFrame({ viewport: true });
     } else if (interaction.type === 'drag') {
       e.preventDefault();
       const dx = (t.clientX - interaction.startX) / state.viewport.zoom;
@@ -124,20 +319,21 @@ function bindEvents() {
         pushHistory(); interaction.moved = true;
       }
       if (interaction.moved) {
+        const nextPositions = {};
         Object.entries(interaction.startPositions).forEach(([id, pos]) => {
           const n = state.nodes.find(x => x.id === id);
           if (!n) return;
           n.x = snapVal(pos.x + dx);
           n.y = snapVal(pos.y + dy);
-          const dom = document.getElementById(`node-${id}`);
-          if (dom) { dom.style.left = `${n.x}px`; dom.style.top = `${n.y}px`; }
+          nextPositions[id] = { x: n.x, y: n.y };
         });
-        renderEdges(); renderGroups(); renderMinimap();
+        scheduleCanvasFrame({ positions: nextPositions, edges: true, groups: true, minimap: true });
       }
     }
   }, { passive: false });
 
   const endTouch = () => {
+    flushCanvasFrame();
     if (touchPinch) { touchPinch = null; saveLocal(); }
     if (interaction && interaction.isTouch) {
       if (interaction.type === 'drag' && interaction.moved) {
@@ -205,6 +401,7 @@ function bindEvents() {
   document.getElementById('btnUndo').addEventListener('click', undo);
   document.getElementById('btnRedo').addEventListener('click', redo);
   document.getElementById('btnGroup').addEventListener('click', groupSelected);
+  ensureGroupRerunToolbarButton();
   document.getElementById('btnSnap').addEventListener('click', (e) => {
     state.snapToGrid = !state.snapToGrid;
     e.currentTarget.classList.toggle('active', state.snapToGrid);
@@ -502,7 +699,9 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
     } else if (e.key === 'Escape') {
       document.getElementById('settingsModal').classList.remove('open');
       selectedIds.clear();
+      if (typeof selectedGroupId !== 'undefined') selectedGroupId = null;
       document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      syncGroupRerunToolbarState();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedIds.size > 0) {
         Array.from(selectedIds).forEach(id => deleteNode(id));
@@ -536,7 +735,9 @@ function init() {
   renderActivityLogs();
   computeProjectCost();
   renderAll();
+  syncGroupRerunToolbarState();
   if (typeof fitCanvasView === 'function') fitCanvasView();
+  flushSaveLocal();
 }
 
 
