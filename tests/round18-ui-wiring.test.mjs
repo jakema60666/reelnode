@@ -8,15 +8,15 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
 const HTML_PATH = path.join(REPO_ROOT, 'reelnode-mvp.html');
-const CSS_FILES = ['mvp-styles.css', 'studio-r18.css'];
+const CSS_FILES = ['canvas/mvp-styles.css', 'canvas/studio-r18.css'];
 const JS_FILES = [
-  'mvp-core.js',
-  'mvp-render.js',
-  'mvp-nodes.js',
-  'mvp-inspector.js',
-  'mvp-r3-tools.js',
-  'mvp-events.js',
-  'studio-r18.js',
+  'canvas/mvp-core.js',
+  'canvas/mvp-render.js',
+  'canvas/mvp-nodes.js',
+  'canvas/mvp-inspector.js',
+  'canvas/mvp-r3-tools.js',
+  'canvas/mvp-events.js',
+  'canvas/studio-r18.js',
 ];
 
 const REQUIRED_ENDPOINTS = [
@@ -43,8 +43,8 @@ test('all split JS modules, CSS files, and reelnode-mvp.html parse cleanly with 
     assert.ok(css.trim().length > 200, `${name} must be non-empty`);
   }
   assert.ok(
-    fs.readFileSync(path.join(REPO_ROOT, 'studio-r18.css'), 'utf-8').includes('.r18-studio-drawer'),
-    'studio-r18.css missing drawer selector',
+    fs.readFileSync(path.join(REPO_ROOT, 'canvas/studio-r18.css'), 'utf-8').includes('.r18-studio-drawer'),
+    'canvas/studio-r18.css missing drawer selector',
   );
 
   for (const name of JS_FILES) {
@@ -54,11 +54,11 @@ test('all split JS modules, CSS files, and reelnode-mvp.html parse cleanly with 
     }, `${name} must parse cleanly`);
   }
 
-  const combinedMvp = JS_FILES.filter((n) => n.startsWith('mvp-'))
+  const combinedMvp = JS_FILES.filter((n) => n.startsWith('canvas/mvp-'))
     .map((n) => fs.readFileSync(path.join(REPO_ROOT, n), 'utf-8'))
     .join('\n');
   assert.doesNotThrow(() => {
-    new vm.Script(combinedMvp, { filename: 'mvp-combined.js' });
+    new vm.Script(combinedMvp, { filename: 'canvas/mvp-combined.js' });
   }, 'concatenated mvp-*.js modules must parse cleanly together');
 });
 
@@ -73,24 +73,24 @@ test('reelnode-mvp.html references all split CSS/JS modules and wires all R13-R1
   assert.ok(html.includes('id="r18StudioDrawer"'), 'Missing collapsible Studio Inspector drawer');
   assert.ok(html.includes('id="btnToggleStudioR18"'), 'Missing toggle button for Studio Inspector');
 
-  const eventsJs = fs.readFileSync(path.join(REPO_ROOT, 'mvp-events.js'), 'utf-8');
+  const eventsJs = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-events.js'), 'utf-8');
   assert.ok(eventsJs.includes('/api/events'), 'Missing SSE /api/events wiring in mvp-events.js');
 
-  const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'studio-r18.js'), 'utf-8');
+  const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'canvas/studio-r18.js'), 'utf-8');
   for (const ep of REQUIRED_ENDPOINTS) {
     assert.ok(studioJs.includes(ep), `Missing wired endpoint in studio-r18.js: ${ep}`);
   }
 });
 
 test('split frontend preserves HTML escaping XSS guard and offline demo fallback', () => {
-  const nodesJs = fs.readFileSync(path.join(REPO_ROOT, 'mvp-nodes.js'), 'utf-8');
-  const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'studio-r18.js'), 'utf-8');
+  const nodesJs = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-nodes.js'), 'utf-8');
+  const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'canvas/studio-r18.js'), 'utf-8');
 
   assert.ok(nodesJs.includes('function escapeHtml('), 'Missing escapeHtml helper in mvp-nodes.js');
-  assert.ok(studioJs.includes('window.escapeHtml') && studioJs.includes('esc('), 'studio-r18.js must escape dynamic values');
+  assert.ok(studioJs.includes('window.escapeHtml') && studioJs.includes('esc('), 'canvas/studio-r18.js must escape dynamic values');
   assert.ok(studioJs.includes('offlineMode'), 'Missing offline demo fallback state');
   assert.ok(studioJs.includes('离线演示'), 'Missing offline demo indicator text');
-  assert.doesNotMatch(studioJs, /eval\(|new Function\(/, 'studio-r18.js must not use eval/new Function');
+  assert.doesNotMatch(studioJs, /eval\(|new Function\(/, 'canvas/studio-r18.js must not use eval/new Function');
 });
 
 test('reelnode-mvp.html and all split CSS/JS files contain zero banned literals', () => {

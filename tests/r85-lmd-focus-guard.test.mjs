@@ -6,8 +6,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RENDER_SRC = fs.readFileSync(path.join(REPO_ROOT, 'mvp-render.js'), 'utf-8');
-const EVENTS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'mvp-events.js'), 'utf-8');
+const RENDER_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-render.js'), 'utf-8');
+const EVENTS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-events.js'), 'utf-8');
 
 function createClassList(initial = []) {
   const set = new Set(initial);
@@ -372,7 +372,7 @@ function loadRenderSandbox(initialNodes = []) {
   // Override buildTextBody after vm load? No, mvp-render.js defines buildTextBody which assigns innerHTML.
   // Provide a structured textarea node right after buildTextBody so we can inspect focus/value/selection/classes.
   vm.createContext(sandbox);
-  vm.runInContext(RENDER_SRC, sandbox, { filename: 'mvp-render.js' });
+  vm.runInContext(RENDER_SRC, sandbox, { filename: 'canvas/mvp-render.js' });
 
   sandbox.buildTextBody = function mockBuildTextBody(body, node) {
     const ta = makeMockElement('textarea', {
@@ -725,7 +725,7 @@ test('nodrag/nowheel guards protect form controls & scroll areas and leave canva
   assert.equal(ctx.shouldGuardCanvasWheel(ce), true);
 });
 
-test('mvp-events.js wires P0-2 guards and preserves review gate controls', () => {
+test('canvas/mvp-events.js wires P0-2 guards and preserves review gate controls', () => {
   assert.match(EVENTS_SRC, /shouldGuardCanvasDrag\(e\.target\)/);
   assert.match(EVENTS_SRC, /shouldGuardCanvasWheel\(e\.target\)/);
   assert.match(EVENTS_SRC, /e\.isComposing \|\| e\.keyCode === 229 \|\| \(typeof isActiveEditingComposing === 'function' && isActiveEditingComposing\(\)\)/);
