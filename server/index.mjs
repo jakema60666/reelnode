@@ -118,6 +118,7 @@ import {
   dispatchBridgeJob,
   listBridgeJobs,
   scanBridgeInbox,
+  getBridgeReceipts,
   listBridgeAccounts,
   upsertBridgeAccount,
   setActiveBridgeAccount,
@@ -195,6 +196,8 @@ import {
   importSubtitlesToTimelineState,
   startTimelineExportJob,
   getTimelineExportJob,
+  listTimelineExportJobs,
+  recoverTimelineExportJobs,
 } from './timelineExport.mjs';
 import {
   detectSilenceForMedia,
@@ -1807,9 +1810,15 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (url.pathname === '/api/timeline/export' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || null;
+    const out = listTimelineExportJobs(projectId, config.dataDir);
+    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+  }
+
   if (url.pathname.startsWith('/api/timeline/export/') && req.method === 'GET') {
     const jobId = decodeURIComponent(url.pathname.slice('/api/timeline/export/'.length));
-    const out = getTimelineExportJob(jobId);
+    const out = getTimelineExportJob(jobId, config.dataDir);
     return sendJson(res, out.status || (out.ok ? 200 : 400), out);
   }
 
@@ -1905,10 +1914,12 @@ const server = http.createServer(async (req, res) => {
       const projectId = String(body.projectId || 'default');
       const result = await withProjectLock(lockDir, '_bridge_accounts', () => dispatchBridgeJob(config.dataDir, projectId, body, process.env));
       if (!result.ok) {
-        const status = /INVALID|DISALLOWED|TRAVERSAL|UNSAFE|SEGMENT/i.test(result.error) ? 400 : 400;
+        const status = /INVALID|DISALLOWED|TRAVERSAL|UNSAFE|SEGMENT/i.test(String(result.error || '')) ? 400 : 400;
         return sendJson(res, status, result);
       }
-      eventBus.emit(projectId, { op: 'bridge_dispatch', jobId: result.job.jobId, nodeId: result.job.nodeId }, String(req.headers['x-client-id'] || 'bridge'));
+      if (result.status !== 'duplicate' && result.job) {
+        eventBus.emit(projectId, { op: 'bridge_dispatch', jobId: result.job.jobId, nodeId: result.job.nodeId }, String(req.headers['x-client-id'] || 'bridge'));
+      }
       return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1920,7 +1931,22 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
       const result = await withProjectLock(lockDir, '_bridge_accounts', () =>
-        dispatchBridgeBatch(config.dataDir, projectId, body.jobs, { strategy: body.strategy }, process.env)
+        dispatchBridgeBatch(
+          config.dataDir,
+          projectId,
+          body.jobs,
+          {
+            strategy: body.strategy,
+            confirmCode: body.confirmCode,
+            requireConfirmCode: body.requireConfirmCode,
+            expectedBatch: body.expectedBatch,
+            batchId: body.batchId,
+            scope: body.scope,
+            expiresAt: body.expiresAt,
+            nonce: body.nonce,
+          },
+          process.env
+        )
       );
       if (!result.ok) {
         const status = result.error === 'ALL_ACCOUNTS_COOLDOWN' ? 429 : 400;
@@ -2021,12 +2047,25 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, result);
   }
 
+  if (url.pathname === '/api/bridge/receipts' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const result = getBridgeReceipts(config.dataDir, projectId);
+    if (!result.ok) return sendJson(res, 400, result);
+    return sendJson(res, 200, result);
+  }
+
   if (url.pathname === '/api/bridge/scan' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
       const result = await withProjectLock(lockDir, projectId, () =>
-        scanBridgeInbox(config.dataDir, store, projectId)
+        scanBridgeInbox(config.dataDir, store, projectId, {
+          strictNodeMatch: body.strictNodeMatch,
+          currentBasisHash: body.currentBasisHash,
+          currentBasisHashes: body.currentBasisHashes,
+          resultBasisHashes: body.resultBasisHashes,
+          promoteToKeep: body.promoteToKeep,
+        })
       );
       if (!result.ok) return sendJson(res, 400, result);
       if (result.ingestedCount > 0) {
@@ -2241,6 +2280,29 @@ function gracefulShutdown(sig) {
 }
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+// P0-3 startup self-healing: reclaim expired queue leases & mark orphaned running export jobs as interrupted
+try {
+  const leaseRecovery = reclaimExpiredLeases(config.dataDir);
+  if (leaseRecovery.reclaimedCount > 0) {
+    console.log(`[reelnode-server] Startup lease recovery: reclaimed ${leaseRecovery.reclaimedCount} expired task(s): ${leaseRecovery.reclaimedIds.join(', ')}`);
+  } else {
+    console.log('[reelnode-server] Startup lease recovery: 0 expired tasks.');
+  }
+} catch (err) {
+  console.error(`[reelnode-server] Startup lease recovery failed: ${err.message}`);
+}
+
+try {
+  const exportRecovery = recoverTimelineExportJobs(config.dataDir);
+  if (exportRecovery.interruptedCount > 0) {
+    console.log(`[reelnode-server] Startup export recovery: marked ${exportRecovery.interruptedCount} orphaned running export job(s) as interrupted: ${exportRecovery.interruptedIds.join(', ')}`);
+  } else {
+    console.log(`[reelnode-server] Startup export recovery: 0 interrupted jobs (${exportRecovery.totalJobs} loaded).`);
+  }
+} catch (err) {
+  console.error(`[reelnode-server] Startup export recovery failed: ${err.message}`);
+}
 
 server.listen(config.port, config.host, () => {
   console.log(`ReelNode Linux Server v2.3 listening on http://${config.host}:${config.port} (dataDir=${config.dataDir})`);
