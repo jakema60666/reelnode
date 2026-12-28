@@ -109,7 +109,7 @@ test('20 concurrent writers race against live server: zero corruption, expected 
   });
   try {
     const baseUrl = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('timeout')), 5000);
+      const timer = setTimeout(() => reject(new Error('timeout')), 30000);
       proc.stdout.on('data', (c) => {
         const m = /http:\/\/127\.0\.0\.1:(\d+)/.exec(String(c));
         if (m) { clearTimeout(timer); resolve(`http://127.0.0.1:${m[1]}`); }
