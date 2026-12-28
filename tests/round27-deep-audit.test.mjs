@@ -122,11 +122,11 @@ test('renderEpisodeMp4 burns subtitles safely from path with spaces, colons, quo
   assert.ok(res.bytes > 0);
 });
 
-test('studio-r18.js aligns /api/production/state keys and MCP exposes 39 matching schema/handler pairs', async () => {
-  const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'studio-r18.js'), 'utf-8');
-  assert.ok(studioJs.includes('gRes.data.lockedAspectRatio'), 'studio-r18.js should read lockedAspectRatio');
-  assert.ok(studioJs.includes('shot.drafts'), 'studio-r18.js should extract nested shot.drafts');
-  assert.ok(studioJs.includes('s.staleReason'), 'studio-r18.js should display s.staleReason');
+test('canvas/studio-r18.js aligns /api/production/state keys and MCP exposes 39 matching schema/handler pairs', async () => {
+  const studioJs = fs.readFileSync(path.join(REPO_ROOT, 'canvas/studio-r18.js'), 'utf-8');
+  assert.ok(studioJs.includes('gRes.data.lockedAspectRatio'), 'canvas/studio-r18.js should read lockedAspectRatio');
+  assert.ok(studioJs.includes('shot.drafts'), 'canvas/studio-r18.js should extract nested shot.drafts');
+  assert.ok(studioJs.includes('s.staleReason'), 'canvas/studio-r18.js should display s.staleReason');
 
   const child = spawn(process.execPath, [path.join(REPO_ROOT, 'server', 'mcp.mjs')], {
     stdio: ['pipe', 'pipe', 'pipe'],
