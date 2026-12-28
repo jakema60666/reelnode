@@ -318,6 +318,6 @@ test('R51.7 static contract: reelnode-mvp.html & frontend assets wired properly'
   assert.match(serverSrc, /\/api\/lighting-presets\/catalog/);
   assert.match(serverSrc, /\/api\/wardrobe\/state/);
 
-  // Ensure CI untouched
-  assert.equal(fs.existsSync('.github/workflows/ci-and-release.yml'), false);
+  // CI workflow exists (added in PR #49)
+  assert.equal(fs.existsSync('.github/workflows/ci-and-release.yml'), true);
 });
