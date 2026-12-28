@@ -292,7 +292,45 @@ function buildVideoBody(body, node) {
   body.querySelector('[data-act=gen]').addEventListener('click', () => {
     if (activePolls[node.id]) return;
     activePolls[node.id] = { status: isOmni ? 'Omni 排队中' : 'Veo 生成中', elapsed: 0, timer: null };
-    renderNodes();
+    const patchPollBanner = (pollState) => {
+      const nodeEl = typeof document !== 'undefined' ? document.getElementById(`node-${node.id}`) : null;
+      if (!nodeEl) return false;
+      let banner = nodeEl.querySelector('.poll-banner');
+      if (pollState) {
+        if (!banner && typeof document.createElement === 'function') {
+          banner = document.createElement('div');
+          banner.className = 'poll-banner';
+          banner.innerHTML = `<span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${escapeHtml(pollState.status)} · ${String(pollState.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button>`;
+          const cancelInline = banner.querySelector('[data-act=cancel-poll]');
+          if (cancelInline) {
+            cancelInline.addEventListener('click', () => {
+              if (activePolls[node.id]) { clearInterval(activePolls[node.id].timer); delete activePolls[node.id]; }
+              patchPollBanner(null);
+              const gBtn = nodeEl.querySelector('[data-act=gen]');
+              if (gBtn) gBtn.disabled = false;
+              toast('已取消视频生成任务');
+            });
+          }
+          const genBtnRow = nodeEl.querySelector('[data-act=gen]');
+          const targetRow = genBtnRow && genBtnRow.parentNode;
+          const nodeBody = nodeEl.querySelector('.node-body');
+          if (targetRow && targetRow.parentNode) targetRow.parentNode.insertBefore(banner, targetRow);
+          else if (nodeBody) nodeBody.appendChild(banner);
+        } else if (banner) {
+          const statusSpan = banner.querySelector('span');
+          if (statusSpan) {
+            statusSpan.innerHTML = `<span class="spinner"></span>${escapeHtml(pollState.status)} · ${String(pollState.elapsed).padStart(2,'0')}s`;
+          }
+        }
+      } else if (banner && typeof banner.remove === 'function') {
+        banner.remove();
+      }
+      if (typeof updateNodePatch === 'function') updateNodePatch(node.id);
+      return true;
+    };
+    const startBtn = body.querySelector('[data-act=gen]');
+    if (startBtn) startBtn.disabled = true;
+    if (!patchPollBanner(activePolls[node.id])) renderNodes();
     activePolls[node.id].timer = setInterval(() => {
       const p = activePolls[node.id];
       if (!p) return;
@@ -303,10 +341,22 @@ function buildVideoBody(body, node) {
         delete activePolls[node.id];
         node.data.seed = node.id + '_' + Date.now();
         node.data.generated = true;
-        saveLocal(); renderNodes(); syncTimelineFromGraph(true);
+        saveLocal();
+        const nodeEl = typeof document !== 'undefined' ? document.getElementById(`node-${node.id}`) : null;
+        if (nodeEl) {
+          const img = nodeEl.querySelector('.media-box img');
+          if (img) {
+            const nextMoveObj = CAMERA_MOVES.find(m => m.id === (node.data.move || 'push')) || CAMERA_MOVES[0];
+            img.src = generateDemoFrame(node.data.seed, node.title, '16:9', `运镜：${nextMoveObj.label}`);
+          }
+          const genBtn = nodeEl.querySelector('[data-act=gen]');
+          if (genBtn) genBtn.disabled = false;
+        }
+        if (!patchPollBanner(null)) renderNodes();
+        syncTimelineFromGraph(true);
         toast(`已完成「${moveObj.label} · ${node.data.duration || dur}s」视频片段生成`);
       } else {
-        renderNodes();
+        if (!patchPollBanner(p)) renderNodes();
       }
     }, 1000);
   });
@@ -464,7 +514,42 @@ function connectNodes(fromId, toId) {
   toast('已创建连线');
 }
 
-function deleteNode(id) {
+const PROTECTED_DELETE_STATUSES = new Set(['claimed', 'in_progress', 'awaiting_review']);
+
+function getNodeDeleteProtection(node) {
+  const status = String((node && node.data && node.data.agentStatus) || '').trim().toLowerCase();
+  if (!PROTECTED_DELETE_STATUSES.has(status)) {
+    return { protected: false, status, label: '', reason: '', confirmMessage: '' };
+  }
+  const label = status === 'claimed'
+    ? '已领取'
+    : (status === 'in_progress' ? '运行中' : '待审片');
+  const title = (node && (node.title || node.id)) || '';
+  const reason = `节点「${title}」当前处于${label}状态（${status}），禁止直接删除，请先取消/完成任务或等待审片结束。`;
+  return {
+    protected: true,
+    status,
+    label,
+    reason,
+    confirmMessage: `${reason}\n\n如确需强制删除并丢弃关联状态，请点击“确定”二次确认；否则点击“取消”保留节点。`,
+  };
+}
+
+function deleteNode(id, options) {
+  const target = state.nodes.find(n => n.id === id);
+  if (!target) return false;
+  const guard = getNodeDeleteProtection(target);
+  if (guard.protected) {
+    const confirmFn = (options && typeof options.confirm === 'function')
+      ? options.confirm
+      : (typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm.bind(window) : null);
+    const forceConfirmed = Boolean(options && options.force === true && confirmFn && confirmFn(guard.confirmMessage));
+    if (!forceConfirmed) {
+      if (typeof toast === 'function') toast(`⚠ ${guard.reason}`);
+      if (typeof logActivity === 'function') logActivity(guard.reason, 'warn');
+      return false;
+    }
+  }
   pushHistory();
   if (activePolls[id]) { clearInterval(activePolls[id].timer); delete activePolls[id]; }
   revokeNodeMedia(id);
@@ -476,6 +561,7 @@ function deleteNode(id) {
   syncTimelineFromGraph(true);
   renderAll();
   toast('已删除节点');
+  return true;
 }
 
 function addNode(type) {

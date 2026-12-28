@@ -9,6 +9,33 @@ let _saveDirty = false;
 let _lastSaveFlushAt = 0;
 let _saveFlushBound = false;
 
+function _setSaveIndicatorFallback(kind, detail) {
+  if (typeof setSaveIndicatorState === 'function') {
+    setSaveIndicatorState(kind, detail);
+    return;
+  }
+  const ind = typeof document !== 'undefined' ? document.getElementById('saveIndicator') : null;
+  if (!ind) return;
+  if (ind.classList && typeof ind.classList.remove === 'function') {
+    ind.classList.remove('is-saving', 'is-saved', 'is-error');
+  }
+  if (ind.dataset) ind.dataset.saveState = kind;
+  if (kind === 'saving') {
+    ind.textContent = detail || '保存中…';
+    if (ind.classList && typeof ind.classList.add === 'function') ind.classList.add('is-saving');
+    if (ind.style) ind.style.color = '';
+  } else if (kind === 'error') {
+    ind.textContent = detail || '保存失败（存储已满）';
+    if (ind.classList && typeof ind.classList.add === 'function') ind.classList.add('is-error');
+    if (ind.style) ind.style.color = '#f87171';
+  } else {
+    const now = new Date();
+    ind.textContent = detail || `已保存 ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+    if (ind.classList && typeof ind.classList.add === 'function') ind.classList.add('is-saved');
+    if (ind.style) ind.style.color = '';
+  }
+}
+
 function flushSaveLocal(opts) {
   const force = Boolean(opts && opts.force);
   if (_saveDebounceTimer !== null) {
@@ -20,7 +47,11 @@ function flushSaveLocal(opts) {
   const writer = typeof _rawSaveLocalFn === 'function' ? _rawSaveLocalFn : null;
   if (!writer) return false;
   _lastSaveFlushAt = Date.now();
-  writer();
+  try {
+    writer();
+  } catch (err) {
+    _setSaveIndicatorFallback('error', '保存失败（写入异常）');
+  }
   return true;
 }
 
@@ -42,6 +73,7 @@ function installSaveLocalDebounce() {
         return flushSaveLocal({ force: true });
       }
       _saveDirty = true;
+      _setSaveIndicatorFallback('saving', '保存中…');
       if (_saveDebounceTimer !== null) clearTimeout(_saveDebounceTimer);
       _saveDebounceTimer = setTimeout(() => {
         _saveDebounceTimer = null;
@@ -147,9 +179,11 @@ function syncGroupRerunToolbarState() {
     btn.style.opacity = '0.45';
     return;
   }
-  const plan = typeof planGroupRerun === 'function'
-    ? planGroupRerun({ group: activeGroup, nodes: state.nodes, edges: state.edges, onlyStaleOrFailed: false, skipApproved: true })
-    : { ok: false, orderedNodes: [], message: '编组重跑不可用' };
+  const plan = typeof getCachedGroupRerunPlan === 'function'
+    ? getCachedGroupRerunPlan({ group: activeGroup, nodes: state.nodes, edges: state.edges, onlyStaleOrFailed: false, skipApproved: true })
+    : (typeof planGroupRerun === 'function'
+      ? planGroupRerun({ group: activeGroup, nodes: state.nodes, edges: state.edges, onlyStaleOrFailed: false, skipApproved: true })
+      : { ok: false, orderedNodes: [], message: '编组重跑不可用' });
   const runnable = plan.ok && plan.orderedNodes.length > 0;
   btn.disabled = !runnable;
   btn.style.opacity = runnable ? '1' : '0.45';
@@ -301,7 +335,7 @@ function bindEvents() {
       state.viewport.x = nextVp.x;
       state.viewport.y = nextVp.y;
       state.viewport.zoom = nextVp.zoom;
-      applyViewport();
+      scheduleCanvasFrame({ viewport: true });
       return;
     }
     if (!interaction || !interaction.isTouch || e.touches.length !== 1) return;
@@ -394,7 +428,7 @@ function bindEvents() {
     state.viewport.x = mx - (mx - state.viewport.x) * (newZoom / state.viewport.zoom);
     state.viewport.y = my - (my - state.viewport.y) * (newZoom / state.viewport.zoom);
     state.viewport.zoom = newZoom;
-    applyViewport(); saveLocal();
+    scheduleCanvasFrame({ viewport: true }); saveLocal();
   }, { passive: false });
 
   // Toolbar buttons
@@ -449,10 +483,10 @@ function bindEvents() {
   const btnLocScene = document.getElementById('btnLocateScene');
   if (btnLocScene) btnLocScene.addEventListener('click', () => window.flyToNode('scene_card'));
   document.getElementById('btnZoomIn').addEventListener('click', () => {
-    state.viewport.zoom = Math.min(2, state.viewport.zoom * 1.15); applyViewport();
+    state.viewport.zoom = Math.min(2, state.viewport.zoom * 1.15); scheduleCanvasFrame({ viewport: true });
   });
   document.getElementById('btnZoomOut').addEventListener('click', () => {
-    state.viewport.zoom = Math.max(0.12, state.viewport.zoom * 0.85); applyViewport();
+    state.viewport.zoom = Math.max(0.12, state.viewport.zoom * 0.85); scheduleCanvasFrame({ viewport: true });
   });
   document.getElementById('btnExportCsv').addEventListener('click', exportCsv);
   document.getElementById('btnExportJson').addEventListener('click', exportJson);
@@ -704,19 +738,32 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
       syncGroupRerunToolbarState();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedIds.size > 0) {
-        Array.from(selectedIds).forEach(id => deleteNode(id));
+        const ids = Array.from(selectedIds);
+        const blocked = [];
+        const deletable = [];
+        ids.forEach((id) => {
+          const n = state.nodes.find((x) => x.id === id);
+          const st = String((n && n.data && n.data.agentStatus) || '').trim().toLowerCase();
+          const guard = typeof getNodeDeleteProtection === 'function'
+            ? getNodeDeleteProtection(n)
+            : {
+              protected: st === 'claimed' || st === 'in_progress' || st === 'awaiting_review',
+              reason: `节点「${(n && n.title) || id}」当前处于 ${st} 状态，禁止直接删除，请先取消/完成任务或等待审片结束。`,
+            };
+          if (guard.protected) blocked.push(guard);
+          else deletable.push(id);
+        });
+        if (blocked.length > 0) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          const tip = blocked.length === 1
+            ? blocked[0].reason
+            : `已拦截删除：选中的 ${blocked.length} 个节点处于运行中/待审片状态（claimed/in_progress/awaiting_review）`;
+          if (typeof toast === 'function') toast(`⚠ ${tip}`);
+          if (typeof logActivity === 'function') logActivity(tip, 'warn');
+        }
+        deletable.forEach(id => deleteNode(id));
       }
     }
-  });
-
-  // Minimap click navigation
-  document.getElementById('minimap').addEventListener('click', (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const fx = (e.clientX - rect.left) / rect.width;
-    const fy = (e.clientY - rect.top) / rect.height;
-    state.viewport.x = -fx * 1100 + 260;
-    state.viewport.y = -fy * 700 + 180;
-    applyViewport();
   });
 }
 

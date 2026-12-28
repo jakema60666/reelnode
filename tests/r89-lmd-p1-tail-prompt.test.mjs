@@ -29,6 +29,7 @@ import {
 } from '../src/core/imagePromptLock.js';
 import {
   PROMPT_CONTRACTS,
+  formatPropScaleContract,
   validatePromptContracts,
   validatePromptCompliance,
   buildImagePromptWithLocks,
@@ -400,7 +401,10 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
   assert.equal(Object.isFrozen(PROMPT_CONTRACTS.antiSplitScreen), true);
   assert.equal(Object.isFrozen(PROMPT_CONTRACTS.firstToLastMotion), true);
 
-  const block = {
+  // 门控开启：有道具（propLocks>0）+ 多参考图非设定表（refCount>1）+ 非 static 运镜 -> 三契约必须注入
+  const propKey = { name: '黄铜钥匙', material: '黄铜', color: '暗金', size: '掌心长' };
+  const expectedPropLine = formatPropScaleContract({ era: 'unknown', propNames: ['黄铜钥匙'] });
+  const blockWithProps = {
     scene: '@天台走廊',
     characters: ['@林默'],
     endFrameCamera: '特写微仰落点',
@@ -409,6 +413,7 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
         shotId: 's1',
         scene: '@天台走廊',
         characters: ['@林默'],
+        props: [propKey],
         camera: '中景缓推',
         action: '林默握住黄铜钥匙停步',
         dialogue: '门锁没换。',
@@ -426,35 +431,123 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
     ],
   };
 
-  const out = generateHuobaoDualPrompts(block, {
+  const out = generateHuobaoDualPrompts(blockWithProps, {
     sourceDialogues: ['门锁没换。', '跟我来。'],
   });
   assert.equal(out.ok, true);
+  assert.equal(out.imagePromptLocks.propLocks.length, 1);
   assert.equal(out.contractValidation.ok, true);
   assert.equal(out.contractValidation.warnings.length, 0);
   // 不触发心理词 / 比喻词 / 静态动作词误报
   assert.equal(out.compliance.warnings.length, 0);
 
-  // image_prompt 含 ①道具真实比例次要元素铁律 + ②多参考图防分屏负向词
-  assert.ok(out.image_prompt.includes(PROMPT_CONTRACTS.propScaleSecondary.text));
+  // image_prompt 含 ①道具真实比例次要元素铁律（SSOT 时代自适应句）+ ②多参考图防分屏负向词
+  assert.ok(out.image_prompt.includes(expectedPropLine));
   assert.ok(out.image_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text));
   assert.match(out.image_prompt, /\[图N\]/);
 
   // video_prompt 含 ① + ② + ③同镜首帧→尾帧运镜演化（含起止机位）
-  assert.ok(out.video_prompt.includes(PROMPT_CONTRACTS.propScaleSecondary.text));
+  assert.ok(out.video_prompt.includes(expectedPropLine));
   assert.ok(out.video_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text));
   assert.match(out.video_prompt, /首帧→尾帧运镜演化：镜头从首帧（中景缓推）连续运镜演化到尾帧（特写微仰落点）/);
   assert.match(out.video_prompt, /防定格/);
   assert.match(out.video_prompt, /防跳切/);
 
   // 重复 composeLockedImagePrompt 保持幂等
-  const once = buildImagePromptWithLocks(block);
-  const twice = composeLockedImagePrompt(once.image_prompt, { scene: '@天台走廊', characters: ['@林默'] });
+  const once = buildImagePromptWithLocks(blockWithProps);
+  const twice = composeLockedImagePrompt(once.image_prompt, {
+    scene: '@天台走廊',
+    characters: ['@林默'],
+    props: [propKey],
+  });
   assert.equal(once.image_prompt, twice.image_prompt);
+
+  // 门控豁免 1：无道具（propLocks===0）但多参考图且非 static -> 不注入 ①，仍注入 ② 与 video ③
+  const blockNoProps = {
+    scene: '@天台走廊',
+    characters: ['@林默'],
+    endFrameCamera: '特写微仰落点',
+    shots: [
+      {
+        shotId: 's1',
+        scene: '@天台走廊',
+        characters: ['@林默'],
+        camera: '中景缓推',
+        action: '林默停步抬头',
+        dialogue: '门锁没换。',
+        durationSec: 4,
+      },
+      {
+        shotId: 's2',
+        scene: '@天台走廊',
+        characters: ['@林默'],
+        camera: '近景反打',
+        action: '林默走向门前',
+        dialogue: '跟我来。',
+        durationSec: 4,
+      },
+    ],
+  };
+  const outNoProps = generateHuobaoDualPrompts(blockNoProps, {
+    sourceDialogues: ['门锁没换。', '跟我来。'],
+  });
+  assert.equal(outNoProps.ok, true);
+  assert.equal(outNoProps.imagePromptLocks.propLocks.length, 0);
+  assert.equal(outNoProps.contractValidation.ok, true);
+  assert.equal(outNoProps.contractValidation.warnings.length, 0);
+  assert.equal(outNoProps.image_prompt.includes('道具真实比例铁律'), false);
+  assert.equal(outNoProps.video_prompt.includes('道具真实比例铁律'), false);
+  assert.ok(outNoProps.image_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text));
+  assert.ok(outNoProps.video_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text));
+  assert.match(outNoProps.video_prompt, /首帧→尾帧运镜演化：镜头从首帧（中景缓推）连续运镜演化到尾帧（特写微仰落点）/);
+  assert.equal(outNoProps.contractValidation.image.required.includes('prop_scale_secondary'), false);
+  assert.equal(outNoProps.contractValidation.video.required.includes('prop_scale_secondary'), false);
+
+  // 门控豁免 2：单参考图（refCount===1，无道具、无场景）-> 不注入 ① ②，非 static 仍注入 ③
+  const outSingleRef = generateHuobaoDualPrompts({
+    characters: ['@林默'],
+    shots: [
+      { characters: ['@林默'], camera: '中景缓推', action: '林默转身看向镜头', durationSec: 4 },
+    ],
+  });
+  assert.equal(outSingleRef.contractValidation.ok, true);
+  assert.equal(outSingleRef.image_prompt.includes('道具真实比例铁律'), false);
+  assert.equal(outSingleRef.image_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+  assert.equal(outSingleRef.video_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+  assert.match(outSingleRef.video_prompt, /首帧→尾帧运镜演化/);
+
+  // 门控豁免 3：多参考图设定表（isGridSheet: true）-> 不注入 ② 防分屏
+  const outSheet = generateHuobaoDualPrompts({
+    scene: '@天台走廊',
+    characters: ['@林默'],
+    isGridSheet: true,
+    refCount: 4,
+    shots: [
+      { scene: '@天台走廊', characters: ['@林默'], camera: '角色四视图设定表', action: '林默正面站立', durationSec: 4 },
+    ],
+  });
+  assert.equal(outSheet.contractValidation.ok, true);
+  assert.equal(outSheet.image_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+  assert.equal(outSheet.video_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+
+  // 门控豁免 4：static 固定镜头 + 无道具 + 单图 -> 三契约均不注入且机检不误报
+  const outStatic = generateHuobaoDualPrompts({
+    characters: ['@林默'],
+    shots: [
+      { characters: ['@林默'], camera: '中景固定镜头', action: '林默静立凝视前方', durationSec: 4 },
+    ],
+  });
+  assert.equal(outStatic.contractValidation.ok, true);
+  assert.equal(outStatic.contractValidation.warnings.length, 0);
+  assert.equal(outStatic.image_prompt.includes('道具真实比例铁律'), false);
+  assert.equal(outStatic.image_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+  assert.equal(outStatic.video_prompt.includes('道具真实比例铁律'), false);
+  assert.equal(outStatic.video_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+  assert.doesNotMatch(outStatic.video_prompt, /首帧→尾帧运镜演化/);
 });
 
 test('r89-07 machine checker detects missing prompt contracts and emits explicit warnings', () => {
-  // 三件全缺
+  // 未传门控参数时保持全量检查：三件全缺
   const emptyCheck = validatePromptContracts('中景固定镜头，林默站在门前。');
   assert.equal(emptyCheck.ok, false);
   assert.deepEqual(emptyCheck.missingCodes, [
@@ -463,6 +556,41 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
     'contract_missing_first_to_last_motion',
   ]);
   assert.ok(emptyCheck.warnings.every((w) => w.severity === 'warning'));
+
+  // 显式门控开启时，逐项缺失必须检出
+  const gatedOn = validatePromptContracts('中景缓推，林默握住钥匙停步。', {
+    kind: 'video',
+    propCount: 1,
+    refCount: 2,
+    isGridSheet: false,
+    camera: '中景缓推',
+  });
+  assert.equal(gatedOn.ok, false);
+  assert.deepEqual(gatedOn.missingCodes, [
+    'contract_missing_prop_scale_secondary',
+    'contract_missing_anti_split_screen',
+    'contract_missing_first_to_last_motion',
+  ]);
+
+  // 显式门控豁免时，机检不得误报（无道具 / 单图 / 设定表 / static）
+  assert.equal(validatePromptContracts('林默站在门前。', {
+    kind: 'video',
+    propCount: 0,
+    refCount: 1,
+    camera: '中景固定镜头',
+  }).ok, true);
+  assert.equal(validatePromptContracts('角色四视图设定表。', {
+    kind: 'image',
+    propCount: 0,
+    refCount: 4,
+    isGridSheet: true,
+  }).ok, true);
+  assert.equal(validatePromptContracts('中景固定镜头，林默凝视门缝。', {
+    kind: 'video',
+    propCount: 0,
+    refCount: 1,
+    movement: 'static',
+  }).ok, true);
 
   // 仅缺 ②（分屏负向词缺少 [图N] 只作参考不拼版）
   const partial = [
@@ -486,7 +614,7 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
   assert.deepEqual(noFreezeCheck.missingCodes, ['contract_missing_first_to_last_motion']);
   assert.deepEqual(noFreezeCheck.checks.first_to_last_motion.missingParts, ['anti_freeze_anti_jumpcut']);
 
-  // generateHuobaoDualPrompts 对手写缺失契约的 image_prompt 产生机检警告
+  // generateHuobaoDualPrompts 对手写缺失契约且有道具/多参考图的 image_prompt 产生机检警告
   const customOut = generateHuobaoDualPrompts({
     scene: '@天台走廊',
     characters: ['@林默'],
@@ -494,7 +622,8 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
       {
         scene: '@天台走廊',
         characters: ['@林默'],
-        camera: '中景',
+        props: [{ name: '黄铜钥匙', material: '黄铜', color: '暗金', size: '掌心长' }],
+        camera: '中景缓推',
         action: '林默停步',
         image_prompt: '[首帧静态画面 / image_prompt]\n场景锚点：@天台走廊\n人物站在门口',
         durationSec: 4,
@@ -514,7 +643,45 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
   assert.ok(customOut.warnings.some((w) => w.code === 'contract_missing_prop_scale_secondary' && w.target === 'image_prompt'));
   assert.ok(customOut.warnings.some((w) => w.code === 'contract_missing_anti_split_screen' && w.target === 'image_prompt'));
 
-  // validatePromptCompliance 开启 checkContracts 后报告三项缺失警告
+  // generateHuobaoDualPrompts 对手写无道具/单参考图/static 的 image_prompt 不误报
+  const exemptCustomOut = generateHuobaoDualPrompts({
+    characters: ['@林默'],
+    shots: [
+      {
+        characters: ['@林默'],
+        camera: '中景固定镜头',
+        action: '林默停步',
+        image_prompt: '[首帧静态画面 / image_prompt]\n人物站在门口',
+        durationSec: 4,
+      },
+    ],
+  });
+  assert.equal(exemptCustomOut.contractValidation.ok, true);
+  assert.equal(exemptCustomOut.contractValidation.image.ok, true);
+  assert.equal(exemptCustomOut.contractValidation.video.ok, true);
+  assert.equal(exemptCustomOut.contractValidation.warnings.length, 0);
+
+  // generateHuobaoDualPrompts 对手写无道具/设定表（isGridSheet: true, refCount>1）不误报防分屏
+  const sheetCustomOut = generateHuobaoDualPrompts({
+    scene: '@天台走廊',
+    characters: ['@林默'],
+    isGridSheet: true,
+    refCount: 4,
+    shots: [
+      {
+        scene: '@天台走廊',
+        characters: ['@林默'],
+        camera: '角色四视图设定表',
+        action: '林默站立',
+        image_prompt: '[首帧静态画面 / image_prompt]\n角色四视图设定表',
+        durationSec: 4,
+      },
+    ],
+  });
+  assert.equal(sheetCustomOut.contractValidation.ok, true);
+  assert.equal(sheetCustomOut.contractValidation.warnings.length, 0);
+
+  // validatePromptCompliance 开启 checkContracts 后（未传门控）报告三项缺失警告；门控豁免时不误报
   const comp = validatePromptCompliance('林默站在走廊中央。', { checkContracts: true });
   assert.equal(comp.ok, false);
   assert.equal(comp.hasWarnings, true);
@@ -522,17 +689,67 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
   assert.ok(comp.warnings.some((w) => w.code === 'contract_missing_anti_split_screen'));
   assert.ok(comp.warnings.some((w) => w.code === 'contract_missing_first_to_last_motion'));
 
-  // validateImagePromptLocks 透出 contractValidation 与 contractWarnings
+  const compExempt = validatePromptCompliance('林默站在走廊中央。', {
+    checkContracts: true,
+    propCount: 0,
+    refCount: 1,
+    camera: '中景固定镜头',
+  });
+  assert.equal(compExempt.ok, true);
+  assert.equal(compExempt.warnings.length, 0);
+
+  // validateImagePromptLocks 透出 contractValidation 与 contractWarnings（未传门控查 2 项；门控豁免 0 误报）
   const lockCheck = validateImagePromptLocks('仅包含最简描述的首帧', { characters: [], scene: null });
   assert.equal(lockCheck.ok, true); // 锁项本身 0 待检项
   assert.equal(lockCheck.contractValidation.ok, false);
   assert.equal(lockCheck.contractWarnings.length, 2);
 
-  // buildVideoPrompt 单独调用同样携带三契约
-  const vp = buildVideoPrompt({
+  const lockCheckExempt = validateImagePromptLocks('仅包含最简描述的首帧', {
+    characters: [],
+    scene: null,
+    propCount: 0,
+    refCount: 1,
+  });
+  assert.equal(lockCheckExempt.ok, true);
+  assert.equal(lockCheckExempt.contractValidation.ok, true);
+  assert.equal(lockCheckExempt.contractWarnings.length, 0);
+
+  // buildVideoPrompt 单独调用：有道具/多参考图/非 static 携带三契约；无道具/单图/static 不注入且不误报
+  const vpFull = buildVideoPrompt({
     scene: '@走廊',
     characters: ['@林默'],
-    shots: [{ scene: '@走廊', characters: ['@林默'], camera: '中景', action: '林默迈步', durationSec: 4 }],
+    shots: [
+      {
+        scene: '@走廊',
+        characters: ['@林默'],
+        props: [{ name: '黄铜钥匙', material: '黄铜', color: '暗金', size: '掌心长' }],
+        camera: '中景缓推',
+        action: '林默迈步',
+        durationSec: 4,
+      },
+    ],
   });
-  assert.equal(validatePromptContracts(vp, { kind: 'video' }).ok, true);
+  assert.ok(vpFull.includes('道具真实比例铁律'));
+  assert.ok(vpFull.includes(PROMPT_CONTRACTS.antiSplitScreen.text));
+  assert.match(vpFull, /首帧→尾帧运镜演化/);
+  assert.equal(validatePromptContracts(vpFull, {
+    kind: 'video',
+    propCount: 1,
+    refCount: 3,
+    camera: '中景缓推',
+  }).ok, true);
+
+  const vpBareStatic = buildVideoPrompt({
+    characters: ['@林默'],
+    shots: [{ characters: ['@林默'], camera: '中景固定镜头', action: '林默静立', durationSec: 4 }],
+  });
+  assert.equal(vpBareStatic.includes('道具真实比例铁律'), false);
+  assert.equal(vpBareStatic.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
+  assert.doesNotMatch(vpBareStatic, /首帧→尾帧运镜演化/);
+  assert.equal(validatePromptContracts(vpBareStatic, {
+    kind: 'video',
+    propCount: 0,
+    refCount: 1,
+    camera: '中景固定镜头',
+  }).ok, true);
 });

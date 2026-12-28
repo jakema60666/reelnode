@@ -44,9 +44,90 @@
     '转身跑', '飞快', '猛地推开', '急速', '一边走一边', '逐渐', '缓缓走来', '开口说', '说完', '然后', '接着',
   ];
 
+  // Mirrors src/core/imagePromptLock.js & src/core/protocolPromptCompiler.js (SSOT); verified by tests/r92-prompt-recheck.test.mjs
+  const ANTI_SPLIT_NEGATIVE_PROMPT = 'split panels, side-by-side layout, collage, diptych, triptych, grid layout, multiple panels, comparison view, composite image, two images in one frame';
+  const PROMPT_CONTRACTS = Object.freeze({
+    propScaleSecondary: Object.freeze({
+      id: 'prop_scale_secondary',
+      label: '道具真实比例与次要元素铁律',
+      appliesTo: Object.freeze(['image', 'video']),
+      text: '道具真实比例铁律：道具严格按真实物理尺寸比例与人物手部及身形比例呈现，严禁夸大畸变或反客为主；角色为唯一首要视觉焦点，次要元素与背景物件保持克制，不抢主体视觉焦点。',
+    }),
+    antiSplitScreen: Object.freeze({
+      id: 'anti_split_screen',
+      label: '多参考图防分屏负向词',
+      appliesTo: Object.freeze(['image', 'video']),
+      text: '多参考图防分屏：禁止分屏、拼贴、多宫格、画框与边框分割，[图N] 只作参考不拼版，保持单一完整画幅。',
+    }),
+    firstToLastMotion: Object.freeze({
+      id: 'first_to_last_motion',
+      label: '同镜首帧→尾帧运镜演化',
+      appliesTo: Object.freeze(['video']),
+      text: '首帧→尾帧运镜演化：镜头从首帧机位连续运镜演化到尾帧落点，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。',
+    }),
+  });
+  const _GRID_SHEET_RE = /(?:四视图|三视图|九宫格|多视图|多宫格|设定表|角色设定图|场景设定图|turnaround|character\s*sheet|scene\s*sheet|grid\s*sheet|model\s*sheet|ref\s*sheet|4[- ]?view|9[- ]?grid)/i;
+  const _STATIC_CAM_EXACT_RE = /(?:static|fixed|locked[-_\s]*off|tripod|固定|定格|静止|机位不动|三脚架固定)/i;
+  const _DYNAMIC_CAM_RE = /(?:push|pull|dolly|zoom|pan|tilt|track|orbit|arc|handheld|shake|whip|推镜|缓推|推进|急推|前推|慢推|推近|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|跟拍|横移|环绕|弧线|绕拍|手持|晃动|微摇|摇晃|旋转)/i;
+
+  function isGridSheetContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return false;
+    if (ctx.isGridSheet === true || ctx.gridSheet === true || ctx.isSheet === true) return true;
+    if (ctx.isGridSheet === false) return false;
+    const sheetType = cleanStr(ctx.sheetType || '');
+    if (sheetType && /(?:character|scene|prop|turnaround|four_view|nine_grid|grid|sheet)/i.test(sheetType)) return true;
+    const probe = [ctx.camera, ctx.composition, ctx.shotType, ctx.prompt, ctx.title].filter(Boolean).join(' ');
+    return _GRID_SHEET_RE.test(probe);
+  }
+
+  function isStaticCamera(cameraOrMovement) {
+    const s = cleanStr(cameraOrMovement);
+    if (!s) return false;
+    if (_DYNAMIC_CAM_RE.test(s)) return false;
+    return _STATIC_CAM_EXACT_RE.test(s);
+  }
+
+  function formatFirstToLastMotionRule(ctx) {
+    const c = ctx && typeof ctx === 'object' ? ctx : {};
+    const start = cleanStr(c.startCamera);
+    const end = cleanStr(c.endCamera);
+    const evo = cleanStr(c.evolution);
+    const move = cleanStr(c.movement);
+    const staticExempt = c.isStatic === true
+      || (c.isStatic !== false && !evo && (!end || end === start) && (isStaticCamera(move) || (!move && isStaticCamera(start))));
+    if (staticExempt) return '';
+    if (evo) return `首帧→尾帧运镜演化：${evo}，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
+    if (start && end && start !== end) return `首帧→尾帧运镜演化：镜头从首帧（${start}）连续运镜演化到尾帧（${end}），主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
+    if (start) return `首帧→尾帧运镜演化：镜头从首帧（${start}）连续运镜演化到尾帧落点，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
+    return PROMPT_CONTRACTS.firstToLastMotion.text;
+  }
+
+  function getPromptContractLines(kind, ctx) {
+    const c = ctx && typeof ctx === 'object' ? ctx : {};
+    const lines = [];
+    let propCount = 0;
+    if (Array.isArray(c.propLocks)) propCount = c.propLocks.length;
+    else if (Array.isArray(c.props)) propCount = c.props.length;
+    else if (Number.isFinite(Number(c.propCount))) propCount = Number(c.propCount);
+    else if (c.hasProps === true) propCount = 1;
+    if (propCount > 0) lines.push(PROMPT_CONTRACTS.propScaleSecondary.text);
+
+    let refCount = 0;
+    if (c.refCount !== undefined && Number.isFinite(Number(c.refCount))) refCount = Number(c.refCount);
+    else if (Array.isArray(c.referenceImages)) refCount = c.referenceImages.length;
+    else if (Array.isArray(c.refSlots)) refCount = c.refSlots.length;
+    if (refCount > 1 && !isGridSheetContext(c)) lines.push(PROMPT_CONTRACTS.antiSplitScreen.text);
+
+    if (kind === 'video') {
+      const mLine = formatFirstToLastMotionRule(c);
+      if (mLine) lines.push(mLine);
+    }
+    return lines;
+  }
+
   function stripNonComplianceMetadata(text) {
     return String(text ?? '')
-      .replace(/\[\[(?:CHAR_LOCK|SCENE_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi, '')
+      .replace(/\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi, '')
       .replace(/^[ \t]*画面约束：[^\n]*$/gim, '')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
@@ -132,9 +213,10 @@
   }
   function stripImagePromptLocks(prompt) {
     return String(prompt ?? '')
-      .replace(/^[ \t]*\[\[(?:CHAR_LOCK|SCENE_LOCK):[\s\S]*?\]\][ \t]*\r?\n?/gim, '')
+      .replace(/^[ \t]*\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK):[\s\S]*?\]\][ \t]*\r?\n?/gim, '')
       .replace(/\[\[CHAR_LOCK:[\s\S]*?\]\]/gi, '')
       .replace(/\[\[SCENE_LOCK:[\s\S]*?\]\]/gi, '')
+      .replace(/\[\[PROP_LOCK:[\s\S]*?\]\]/gi, '')
       .replace(/[ \t]{2,}/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
@@ -305,6 +387,19 @@
     const headerChars = uniqueList(shots.flatMap((s) => s.characters).concat(defaultChars));
     const first = shots[0] || { camera: '中景固定', scene: defaultScene, characters: defaultChars, atmosphere: '' };
 
+    const firstProps = Array.isArray(opts.props) ? opts.props : (Array.isArray(block.props) ? block.props : (Array.isArray(first.props) ? first.props : []));
+    const explicitRefCount = (opts.refCount !== undefined && Number.isFinite(Number(opts.refCount)))
+      ? Number(opts.refCount)
+      : ((block.refCount !== undefined && Number.isFinite(Number(block.refCount))) ? Number(block.refCount) : null);
+    const imgRefCount = explicitRefCount !== null
+      ? explicitRefCount
+      : (first.characters.length + (first.scene ? 1 : 0) + firstProps.length);
+    const imgIsGridSheet = isGridSheetContext({
+      isGridSheet: opts.isGridSheet ?? block.isGridSheet,
+      sheetType: opts.sheetType ?? block.sheetType,
+      camera: first.camera,
+      composition: first.composition,
+    });
     const raw_image_prompt = [
       '[首帧静态画面 / image_prompt]',
       `场景锚点：${first.scene || '待填'}`,
@@ -312,6 +407,11 @@
       `构图景别：${first.composition || `${first.camera}，静态首帧构图`}`,
       `光影影调：${first.lighting || first.atmosphere || '自然主光与轮廓光，画面清晰稳定'}`,
       '画面约束：静止首帧，无动态残影与过程动作词',
+      ...getPromptContractLines('image', {
+        propCount: firstProps.length,
+        refCount: imgRefCount,
+        isGridSheet: imgIsGridSheet,
+      }),
     ].join('\n');
     const lockResult = composeImagePromptLocks(raw_image_prompt, first.characters, first.scene, block);
     const image_prompt = lockResult.image_prompt;
@@ -351,6 +451,21 @@
     if (cleanStr(block.bgmPrompt)) vLines.push(`BGM：${cleanStr(block.bgmPrompt)}`);
     if (cleanStr(block.sfx)) vLines.push(`音效：${cleanStr(block.sfx)}`);
     if (cleanStr(block.emotionBeat)) vLines.push(`情绪落点：${cleanStr(block.emotionBeat)}`);
+    const vidRefCount = explicitRefCount !== null
+      ? explicitRefCount
+      : (headerChars.length + (scenesUsed.length > 0 ? 1 : 0) + firstProps.length);
+    const firstCam = (shots[0] && shots[0].camera) || '';
+    const lastCam = (shots[shots.length - 1] && shots[shots.length - 1].camera) || firstCam;
+    vLines.push(...getPromptContractLines('video', {
+      propCount: firstProps.length,
+      refCount: vidRefCount,
+      isGridSheet: imgIsGridSheet,
+      startCamera: firstCam,
+      endCamera: cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || lastCam),
+      evolution: cleanStr(opts.cameraEvolution || block.cameraEvolution || ''),
+      movement: cleanStr(opts.movement || block.movement || ''),
+      isStatic: opts.isStatic,
+    }));
     const video_prompt = vLines.join('\n');
 
     const errors = [];
@@ -815,6 +930,13 @@
     computeLockHash,
     estimateDialogueDuration,
     stripNonComplianceMetadata,
+    stripImagePromptLocks,
+    PROMPT_CONTRACTS,
+    ANTI_SPLIT_NEGATIVE_PROMPT,
+    formatFirstToLastMotionRule,
+    getPromptContractLines,
+    isGridSheetContext,
+    isStaticCamera,
     openModal,
     closeModal,
     PRESET_CLEAN,

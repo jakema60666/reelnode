@@ -119,6 +119,8 @@ import {
   listBridgeJobs,
   scanBridgeInbox,
   getBridgeReceipts,
+  inspectBridgeJob,
+  settleBridgeReceipt,
   listBridgeAccounts,
   upsertBridgeAccount,
   setActiveBridgeAccount,
@@ -150,7 +152,12 @@ import {
   evaluateContinuityQa,
   createConsistencyMcpHandlers,
 } from './consistencyEngine.mjs';
-import { extractLastSharpFrame } from './mediaFrames.mjs';
+import {
+  extractLastSharpFrame,
+  loadTailFrameRelays,
+  persistTailFrameRelayCandidate,
+  confirmTailFrameRelayCandidate,
+} from './mediaFrames.mjs';
 import {
   loadProductionState,
   preflightShotSubmission,
@@ -651,13 +658,73 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/media/extract-last-frame' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const projCheck = assertSafeSegment(projectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
       const out = await extractLastSharpFrame(config.dataDir, {
-        projectId: String(body.projectId || 'default'),
+        projectId: projCheck.value,
         videoRelPath: String(body.videoRelPath || body.filePath || ''),
         outputRelPath: String(body.outputRelPath || ''),
         offsetSec: body.offsetSec,
         backtrackFrames: body.backtrackFrames,
+        prevSegment: body.prevSegment,
+        nextSegment: body.nextSegment,
+        nextAssets: body.nextAssets,
+        sourceSegmentId: body.sourceSegmentId,
+        sceneId: body.sceneId,
+        shotSize: body.shotSize,
+        aspectRatio: body.aspectRatio,
+        targetAspectRatio: body.targetAspectRatio,
+        strictAssetCount: body.strictAssetCount,
+        hardCap: body.hardCap,
+        forceBreak: body.forceBreak,
       });
+      let relayRecord = null;
+      if (out.relayCandidate && body.persistCandidate !== false) {
+        relayRecord = await withProjectLock(lockDir, projCheck.value, () =>
+          persistTailFrameRelayCandidate(config.dataDir, store, projCheck.value, out.relayCandidate, {
+            nextNodeId: body.nextNodeId ? String(body.nextNodeId) : '',
+            candidateId: body.candidateId ? String(body.candidateId) : '',
+          })
+        );
+      }
+      return sendJson(res, out.status || (out.ok ? 200 : 400), {
+        ...out,
+        ...(relayRecord?.ok ? { candidateId: relayRecord.candidateId, relayPersisted: true, relayNodeUpdated: relayRecord.nodeUpdated } : {}),
+      });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/media/relay-tail-frame' && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const loaded = loadTailFrameRelays(config.dataDir, projectId);
+    if (!loaded.ok) return sendJson(res, 400, loaded);
+    return sendJson(res, 200, { ok: true, ...loaded.state });
+  }
+
+  if (url.pathname === '/api/media/relay-tail-frame/confirm' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const projCheck = assertSafeSegment(projectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const out = await withProjectLock(lockDir, projCheck.value, () =>
+        confirmTailFrameRelayCandidate(config.dataDir, store, projCheck.value, body)
+      );
+      if (out.ok) {
+        eventBus.emit(projCheck.value, {
+          op: 'tail_frame_relay_confirmed',
+          candidateId: out.candidateId,
+          fromSegmentId: out.relay?.fromSegmentId || null,
+          toSegmentId: out.relay?.toSegmentId || null,
+          mode: out.relay?.mode || null,
+          status: out.relay?.status || null,
+          active: Boolean(out.relay?.active),
+          revision: out.revision,
+        }, String(req.headers['x-client-id'] || 'relay'));
+      }
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1863,11 +1930,22 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Audio ducking filter preview endpoint
+  // Audio ducking filter preview endpoint (safe: strips untrusted fs paths unless inside project media dir)
   if (url.pathname === '/api/audio/graph' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      return sendJson(res, 200, buildAudioFilterComplex(body));
+      const safeOpts = { ...body };
+      delete safeOpts.ffprobeBin;
+      delete safeOpts.probeFn;
+      const rawAudioPath = safeOpts.audioPath || safeOpts.filePath;
+      if (rawAudioPath) {
+        const projectId = String(safeOpts.projectId || 'default');
+        const resolved = resolveSafeMediaRealpath(config.dataDir, projectId, String(rawAudioPath).replace(/^media[\\/]/, ''));
+        if (!resolved.ok) return sendJson(res, 400, { ok: false, error: resolved.error });
+        safeOpts.audioPath = resolved.path;
+        delete safeOpts.filePath;
+      }
+      return sendJson(res, 200, buildAudioFilterComplex(safeOpts));
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -1916,11 +1994,19 @@ const server = http.createServer(async (req, res) => {
   }
 
   // First-class Web Subscription Bridge routes (Zero API Key)
+  // Lock order: projectId lock FIRST (matches /api/bridge/scan & settle), then '_bridge_accounts' if distinct.
   if (url.pathname === '/api/bridge/dispatch' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const projectId = String(body.projectId || 'default');
-      const result = await withProjectLock(lockDir, '_bridge_accounts', () => dispatchBridgeJob(config.dataDir, projectId, body, process.env));
+      const rawProjectId = String(body.projectId || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const projectId = projCheck.value;
+      const result = await withProjectLock(lockDir, projectId, () =>
+        projectId === '_bridge_accounts'
+          ? dispatchBridgeJob(config.dataDir, projectId, body, process.env)
+          : withProjectLock(lockDir, '_bridge_accounts', () => dispatchBridgeJob(config.dataDir, projectId, body, process.env))
+      );
       if (!result.ok) {
         const status = /INVALID|DISALLOWED|TRAVERSAL|UNSAFE|SEGMENT/i.test(String(result.error || '')) ? 400 : 400;
         return sendJson(res, status, result);
@@ -1937,24 +2023,30 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/bridge/dispatch-batch' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const projectId = String(body.projectId || 'default');
-      const result = await withProjectLock(lockDir, '_bridge_accounts', () =>
-        dispatchBridgeBatch(
-          config.dataDir,
-          projectId,
-          body.jobs,
-          {
-            strategy: body.strategy,
-            confirmCode: body.confirmCode,
-            requireConfirmCode: body.requireConfirmCode,
-            expectedBatch: body.expectedBatch,
-            batchId: body.batchId,
-            scope: body.scope,
-            expiresAt: body.expiresAt,
-            nonce: body.nonce,
-          },
-          process.env
-        )
+      const rawProjectId = String(body.projectId || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const projectId = projCheck.value;
+      const runBatch = () => dispatchBridgeBatch(
+        config.dataDir,
+        projectId,
+        body.jobs,
+        {
+          strategy: body.strategy,
+          confirmCode: body.confirmCode,
+          requireConfirmCode: body.requireConfirmCode,
+          expectedBatch: body.expectedBatch,
+          batchId: body.batchId,
+          scope: body.scope,
+          expiresAt: body.expiresAt,
+          nonce: body.nonce,
+        },
+        process.env
+      );
+      const result = await withProjectLock(lockDir, projectId, () =>
+        projectId === '_bridge_accounts'
+          ? runBatch()
+          : withProjectLock(lockDir, '_bridge_accounts', runBatch)
       );
       if (!result.ok) {
         const status = result.error === 'ALL_ACCOUNTS_COOLDOWN' ? 429 : 400;
@@ -2055,17 +2147,58 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, result);
   }
 
+  const bridgeJobInspectMatch = url.pathname.match(/^\/api\/bridge\/jobs\/([^/]+)$/);
+  if (bridgeJobInspectMatch && req.method === 'GET') {
+    const projectId = url.searchParams.get('projectId') || 'default';
+    const jobId = decodeURIComponent(bridgeJobInspectMatch[1]);
+    const result = inspectBridgeJob(config.dataDir, projectId, jobId);
+    if (!result.ok) return sendJson(res, result.status || 400, result);
+    return sendJson(res, 200, result);
+  }
+
   if (url.pathname === '/api/bridge/receipts' && req.method === 'GET') {
     const projectId = url.searchParams.get('projectId') || 'default';
-    const result = getBridgeReceipts(config.dataDir, projectId);
-    if (!result.ok) return sendJson(res, 400, result);
+    const jobId = url.searchParams.get('jobId') || '';
+    const result = getBridgeReceipts(config.dataDir, projectId, jobId ? { jobId } : {});
+    if (!result.ok) return sendJson(res, result.status || 400, result);
     return sendJson(res, 200, result);
+  }
+
+  const bridgeReceiptSettleMatch = url.pathname.match(/^\/api\/bridge\/receipts\/([^/]+)\/settle$/);
+  if (bridgeReceiptSettleMatch && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const receiptId = decodeURIComponent(bridgeReceiptSettleMatch[1]);
+      const result = await withProjectLock(lockDir, projCheck.value, () =>
+        settleBridgeReceipt(config.dataDir, projCheck.value, receiptId, body)
+      );
+      if (!result.ok) return sendJson(res, result.status || 400, result);
+      if (result.released) {
+        eventBus.emit(projCheck.value, {
+          op: 'bridge_receipt_settled',
+          receiptId: result.receiptId,
+          settlementReceiptId: result.settlementReceiptId,
+          status: result.settledStatus,
+          targetId: result.targetId,
+          jobId: result.jobId || null,
+        }, String(req.headers['x-client-id'] || 'bridge'));
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
 
   if (url.pathname === '/api/bridge/scan' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const projectId = projCheck.value;
       const result = await withProjectLock(lockDir, projectId, () =>
         scanBridgeInbox(config.dataDir, store, projectId, {
           strictNodeMatch: body.strictNodeMatch,

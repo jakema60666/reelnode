@@ -238,6 +238,15 @@
   }
   .node-icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
   .node-icon-btn.del:hover { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+  .node-icon-btn.del:disabled, .node-icon-btn.del.is-disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    color: var(--text-muted);
+  }
+  .node-icon-btn.del:disabled:hover, .node-icon-btn.del.is-disabled:hover {
+    background: transparent;
+    color: var(--text-muted);
+  }
 
   .node-body {
     padding: 10px; display: flex; flex-direction: column; gap: 8px;
@@ -972,6 +981,18 @@ textarea:focus-visible,
 .save-pill {
   font-size: var(--text-xs);
   color: var(--text-muted);
+}
+.save-pill.is-saving {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.38);
+}
+.save-pill.is-saved {
+  color: var(--text-muted);
+}
+.save-pill.is-error {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.12);
 }
 
 .toolbar-group {

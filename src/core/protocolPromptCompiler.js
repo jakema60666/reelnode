@@ -65,3 +65,5 @@ export function validateVoiceReferences(text='',boundCharacters=[]){
   return {ok:missing.length===0,refs,missing};
 }
 export const FRAME_CONSTRAINT='No text, no watermark, no borders — a single clean full-bleed frame.';
+/** Pure anti-split/collage negative prompt (layout only — zero NSFW/safety terms mixed in). */
+export const ANTI_SPLIT_NEGATIVE_PROMPT='split panels, side-by-side layout, collage, diptych, triptych, grid layout, multiple panels, comparison view, composite image, two images in one frame';

@@ -23,6 +23,10 @@ import {
   extractApprovedActiveTakeClips,
 } from './episodeRenderer.mjs';
 import {
+  buildSingleSlotAudioAlignment,
+  probeAudioDurationSync,
+} from './audioGraph.mjs';
+import {
   createEmptyTimeline,
   normalizeTimeline,
   buildTimelineExportPlan,
@@ -373,7 +377,68 @@ function resolveRoughCutExportConfig(timelineInput, plan, opts = {}) {
   };
 }
 
-function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, includeClipAudio }) {
+function resolveSlotAudioEntry(videoClip, idx, plan, opts = {}) {
+  const ffprobeBin = String(opts.ffprobeBin || process.env.FFPROBE_PATH || 'ffprobe');
+  const explicitList = Array.isArray(opts.slotAudios) ? opts.slotAudios : [];
+  const explicitMap = opts.slotAudios && typeof opts.slotAudios === 'object' && !Array.isArray(opts.slotAudios)
+    ? opts.slotAudios
+    : null;
+  let slotSpec = null;
+  if (explicitMap) {
+    slotSpec = explicitMap[videoClip.id] || explicitMap[videoClip.shotId] || explicitMap[String(idx)] || null;
+  } else if (explicitList.length > 0) {
+    slotSpec = explicitList.find((s) => s && ((s.clipId && s.clipId === videoClip.id) || (s.shotId && videoClip.shotId && s.shotId === videoClip.shotId) || (s.index === idx)))
+      || explicitList[idx]
+      || null;
+  }
+  if (!slotSpec && Array.isArray(plan.voiceClips) && plan.voiceClips.length > 0) {
+    const vStart = Number(videoClip.startSec) || 0;
+    const vEnd = vStart + (Number(videoClip.durationSec) || 0);
+    const overlap = plan.voiceClips.find((vc) => {
+      const aStart = Number(vc.startSec) || 0;
+      const aEnd = aStart + (Number(vc.durationSec) || 0);
+      return aStart < vEnd && aEnd > vStart;
+    });
+    if (overlap) {
+      const ref = String(overlap.sourceRef || '').trim();
+      const isLocalPath = Boolean(ref && !ref.startsWith('voice:') && !ref.startsWith('shot:') && !ref.startsWith('bgm:'));
+      slotSpec = {
+        audioPath: isLocalPath ? ref : undefined,
+        audioDurationSec: isLocalPath && fs.existsSync(ref) ? undefined : (Number(overlap.durationSec) || undefined),
+        hasAudio: Boolean(isLocalPath || Number(overlap.durationSec) > 0),
+        slotRole: 'dialogue',
+      };
+    }
+  }
+  const rawAudioPath = slotSpec?.audioPath ? String(slotSpec.audioPath).trim() : '';
+  const hasExplicitDur = slotSpec && slotSpec.audioDurationSec !== undefined && slotSpec.audioDurationSec !== null && slotSpec.audioDurationSec !== '';
+  let audioDurationSec = hasExplicitDur ? Number(slotSpec.audioDurationSec) : undefined;
+  let hasAudio = slotSpec ? (slotSpec.hasAudio !== false) : Boolean(opts.includeClipAudio);
+  if (rawAudioPath && !hasExplicitDur) {
+    const probed = typeof opts.probeFn === 'function'
+      ? opts.probeFn(rawAudioPath)
+      : probeAudioDurationSync(rawAudioPath, { ffprobeBin });
+    hasAudio = Boolean(probed?.hasAudio);
+    audioDurationSec = probed?.durationSec ?? null;
+  } else if (!rawAudioPath && !hasExplicitDur && opts.includeClipAudio && videoClip.sourceRef && !videoClip.sourceRef.startsWith('shot:') && fs.existsSync(videoClip.sourceRef)) {
+    const probed = typeof opts.probeFn === 'function'
+      ? opts.probeFn(videoClip.sourceRef)
+      : probeAudioDurationSync(videoClip.sourceRef, { ffprobeBin });
+    hasAudio = Boolean(probed?.hasAudio);
+    audioDurationSec = probed?.durationSec ?? null;
+  }
+  return {
+    audioPath: rawAudioPath || undefined,
+    audioDurationSec,
+    hasAudio,
+    slotRole: slotSpec?.slotRole || 'dialogue',
+    maxAtempo: slotSpec?.maxAtempo ?? opts.maxAtempo,
+    minAtempo: slotSpec?.minAtempo ?? opts.minAtempo,
+    allowSlowdown: slotSpec?.allowSlowdown ?? opts.allowSlowdown,
+  };
+}
+
+function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, includeClipAudio, alignAudioSlots = false, slotEntries = [], ffprobeBin }) {
   const aspectRatio = ASPECT_PRESETS[plan.aspectRatio] ? plan.aspectRatio : '9:16';
   const preset = ASPECT_PRESETS[aspectRatio];
   const width = preset.width;
@@ -382,13 +447,22 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
   const totalDur = round3(Math.max(0.1, Number(plan.totalDurationSec) || 4));
 
   const clips = plan.videoClips.length
-    ? plan.videoClips.map((c, idx) => ({
-        path: c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${idx + 1}.mp4`,
-        sourceInSec: round3(Math.max(0, Number(c.sourceInSec) || 0)),
-        sourceOutSec: round3(Math.max((Number(c.sourceInSec) || 0) + 0.1, Number(c.sourceOutSec) || (Number(c.sourceInSec) || 0) + (Number(c.durationSec) || 1))),
-        durationSec: round3(Math.max(0.1, Number(c.durationSec) || 1)),
-        hasAudio: Boolean(includeClipAudio),
-      }))
+    ? plan.videoClips.map((c, idx) => {
+        const slot = slotEntries[idx] || {};
+        return {
+          path: c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${idx + 1}.mp4`,
+          sourceInSec: round3(Math.max(0, Number(c.sourceInSec) || 0)),
+          sourceOutSec: round3(Math.max((Number(c.sourceInSec) || 0) + 0.1, Number(c.sourceOutSec) || (Number(c.sourceInSec) || 0) + (Number(c.durationSec) || 1))),
+          durationSec: round3(Math.max(0.1, Number(c.durationSec) || 1)),
+          hasAudio: alignAudioSlots ? Boolean(slot.hasAudio) : Boolean(includeClipAudio),
+          audioPath: slot.audioPath,
+          audioDurationSec: slot.audioDurationSec,
+          slotRole: slot.slotRole || 'dialogue',
+          maxAtempo: slot.maxAtempo,
+          minAtempo: slot.minAtempo,
+          allowSlowdown: slot.allowSlowdown,
+        };
+      })
     : [{ path: 'placeholder.mp4', sourceInSec: 0, sourceOutSec: totalDur, durationSec: totalDur, hasAudio: false }];
 
   const hasBgm = Boolean(bgmPath);
@@ -403,6 +477,21 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
   }
 
   let nextIdx = clips.length;
+  const slotAudioInputIndices = [];
+  if (alignAudioSlots) {
+    for (let i = 0; i < clips.length; i += 1) {
+      if (clips[i].audioPath) {
+        slotAudioInputIndices.push(nextIdx);
+        args.push('-i', clips[i].audioPath);
+        nextIdx += 1;
+      } else {
+        slotAudioInputIndices.push(-1);
+      }
+    }
+  } else {
+    for (let i = 0; i < clips.length; i += 1) slotAudioInputIndices.push(-1);
+  }
+
   let bgmInputIdx = -1;
   if (hasBgm) {
     if (rc.fitAction === 'loop') {
@@ -422,7 +511,10 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
 
   const filterParts = [];
   const concatInputs = [];
-  const anyClipAudio = clips.some((c) => c.hasAudio);
+  const slotAlignments = [];
+  const audioWarnings = [];
+  let hasOverLimitAudio = false;
+  const anyClipAudio = alignAudioSlots || clips.some((c) => c.hasAudio);
 
   for (let i = 0; i < clips.length; i += 1) {
     const c = clips[i];
@@ -433,7 +525,36 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,fps=${fps},setsar=1,format=yuv420p[v${i}]`
     );
     if (anyClipAudio) {
-      if (c.hasAudio) {
+      if (alignAudioSlots) {
+        const useSeparateAudio = slotAudioInputIndices[i] >= 0;
+        const aligned = buildSingleSlotAudioAlignment({
+          shotDurationSec: c.durationSec,
+          audioDurationSec: c.audioDurationSec,
+          audioPath: useSeparateAudio ? c.audioPath : undefined,
+          ffprobeBin,
+          hasAudio: c.hasAudio,
+          inputLabel: useSeparateAudio ? `${slotAudioInputIndices[i]}:a` : `${i}:a`,
+          outputLabel: `a${i}`,
+          slotRole: c.slotRole || 'dialogue',
+          sampleRate: 44100,
+          channelLayout: 'stereo',
+          maxAtempo: c.maxAtempo,
+          minAtempo: c.minAtempo,
+          allowSlowdown: c.allowSlowdown,
+        });
+        slotAlignments.push(aligned);
+        if (Array.isArray(aligned.warnings) && aligned.warnings.length > 0) {
+          audioWarnings.push(...aligned.warnings.map((w) => ({ ...w, clipIndex: i })));
+        }
+        if (aligned.overLimit && aligned.preserveFullDialogue) {
+          hasOverLimitAudio = true;
+        }
+        if (aligned.strategy === 'anullsrc') {
+          filterParts.push(aligned.filter);
+        } else {
+          filterParts.push(aligned.filter.replace(/\[a\d+\]$/, ',aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a' + i + ']'));
+        }
+      } else if (c.hasAudio) {
         filterParts.push(
           `[${i}:a]atrim=start=${c.sourceInSec}:end=${c.sourceOutSec},asetpts=PTS-STARTPTS,` +
           `aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
@@ -520,7 +641,9 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
   }
 
   args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p');
-  args.push('-t', totalDur.toFixed(3));
+  if (!hasOverLimitAudio) {
+    args.push('-t', totalDur.toFixed(3));
+  }
   args.push('-movflags', '+faststart', '-y', outputPath);
 
   return {
@@ -529,6 +652,12 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
     subtitleMode,
     hasAudio,
     roughCutApplied: true,
+    ...(alignAudioSlots ? {
+      audioSlotAlign: true,
+      hasOverLimitAudio,
+      slotAlignments,
+      warnings: audioWarnings,
+    } : {}),
   };
 }
 
@@ -558,6 +687,16 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
         ? firstBgm.sourceRef
         : (resolvedPreset ? path.join(projectDir, `bgm_preset_${resolvedPreset.id}.wav`) : undefined));
 
+  const alignAudioSlots = Boolean(
+    opts.alignAudioSlots === true
+    || opts.audioSlotAlign === true
+    || (Array.isArray(opts.slotAudios) && opts.slotAudios.length > 0)
+    || (opts.slotAudios && typeof opts.slotAudios === 'object' && Object.keys(opts.slotAudios).length > 0)
+  );
+  const slotEntries = alignAudioSlots
+    ? plan.videoClips.map((c, idx) => resolveSlotAudioEntry(c, idx, plan, opts))
+    : [];
+
   const rc = resolveRoughCutExportConfig(timelineInput, plan, opts);
   if (rc.ok === false) return rc;
 
@@ -567,6 +706,9 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
       srtPath,
       bgmPath,
       includeClipAudio: Boolean(opts.includeClipAudio),
+      alignAudioSlots,
+      slotEntries,
+      ffprobeBin: opts.ffprobeBin,
     });
     if (!builtRc.ok) return builtRc;
     return {
@@ -581,16 +723,34 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
       command: `ffmpeg ${builtRc.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
       flowMaxSegmentSec: FLOW_CLIP_SEC,
       reusedExtractApprovedHelper: typeof extractApprovedActiveTakeClips === 'function',
+      ...(alignAudioSlots ? {
+        audioSlotAlign: true,
+        hasOverLimitAudio: Boolean(builtRc.hasOverLimitAudio),
+        slotAlignments: builtRc.slotAlignments || [],
+        warnings: builtRc.warnings || [],
+      } : {}),
     };
   }
 
   const clipsForStitch = plan.videoClips.length
-    ? plan.videoClips.map((c, idx) => ({
-        path: c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${idx + 1}.mp4`,
-        startSec: c.sourceInSec,
-        durationSec: c.durationSec,
-        hasAudio: Boolean(opts.includeClipAudio),
-      }))
+    ? plan.videoClips.map((c, idx) => {
+        const slot = slotEntries[idx] || {};
+        return {
+          path: c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${idx + 1}.mp4`,
+          startSec: c.sourceInSec,
+          durationSec: c.durationSec,
+          hasAudio: alignAudioSlots ? Boolean(slot.hasAudio) : Boolean(opts.includeClipAudio),
+          ...(alignAudioSlots ? {
+            alignAudio: true,
+            audioPath: slot.audioPath,
+            audioDurationSec: slot.audioDurationSec,
+            audioSlotRole: slot.slotRole,
+            maxAtempo: slot.maxAtempo,
+            minAtempo: slot.minAtempo,
+            allowSlowdown: slot.allowSlowdown,
+          } : {}),
+        };
+      })
     : [{ path: 'placeholder.mp4', startSec: 0, durationSec: Math.max(1, plan.totalDurationSec || 4), hasAudio: false }];
 
   const stitch = buildEpisodeStitchArgs({
@@ -602,9 +762,14 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     subtitleMode: plan.subtitleMode,
     bgmPath,
     bgmVolume: 0.35,
-    durationSec: plan.totalDurationSec > 0 ? plan.totalDurationSec : undefined,
+    durationSec: (alignAudioSlots || plan.totalDurationSec <= 0) ? undefined : plan.totalDurationSec,
     trimMode: 'none',
     alignToSpec: false,
+    audioSlotAlign: alignAudioSlots,
+    ffprobeBin: opts.ffprobeBin,
+    maxAtempo: opts.maxAtempo,
+    minAtempo: opts.minAtempo,
+    allowSlowdown: opts.allowSlowdown,
   });
 
   if (!stitch.ok) {
@@ -627,6 +792,12 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     command: `ffmpeg ${stitch.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
     flowMaxSegmentSec: FLOW_CLIP_SEC,
     reusedExtractApprovedHelper: typeof extractApprovedActiveTakeClips === 'function',
+    ...(alignAudioSlots ? {
+      audioSlotAlign: true,
+      hasOverLimitAudio: Boolean(stitch.hasOverLimitAudio),
+      slotAlignments: stitch.slotAlignments || [],
+      warnings: stitch.warnings || [],
+    } : {}),
   };
 }
 

@@ -615,3 +615,145 @@ export function applyLightingToShot(shot = {}, selection = {}) {
 export function clearLightingFromShot(shot = {}) {
   return applyLightingToShot(shot, { keyLightId: null, rimLightId: null });
 }
+
+/* ---------------------------------------------------------------------------
+ * Zero-AI deterministic photography parameter inference (R92)
+ * Infers lighting_style / depth_of_field / movement from shot text clues
+ * ONLY when corresponding manual fields are missing (never overwrites user values).
+ * ------------------------------------------------------------------------- */
+
+const GENERIC_LIGHTING_PLACEHOLDER_RE = /^(?:待填|自然侧光主照|侧逆暖光点亮轮廓|自然主光与层次轮廓光)$/;
+
+const INFER_LIGHTING_RULES = Object.freeze([
+  { id: 'neon_duotone', style: '霓虹赛博双色光，冷青与洋红反光交错', regex: /(?:霓虹|赛博|cyberpunk|neon|酒吧灯|迪厅|电玩|灯箱倒影)/i },
+  { id: 'candle_oil_warm', style: '低位暖色火光主照，近亮远暗快速衰减', regex: /(?:烛光|烛火|蜡烛|油灯|煤油灯|灯笼|火光|篝火|火把|壁炉|炉火|candle|lantern|firelight)/i },
+  { id: 'moonlight_cool', style: '清冷月光高侧逆照，银蓝高光与静谧暗部', regex: /(?:月光|月色|满月|银白月|残月|月影|moonlight)/i },
+  { id: 'streetlamp_sodium', style: '街灯钠黄顶斜光，局部暖琥珀光池与深暗街影', regex: /(?:路灯|街灯|钠灯|巷灯|昏黄灯光|streetlamp|sodium)/i },
+  { id: 'overhead_fluorescent', style: '冷白顶置硬光，眼窝微暗的写实压迫感', regex: /(?:日光灯|荧光灯|冷白灯|审讯|无影灯|手术灯|电梯顶灯|医院走廊|顶灯直打|overhead|fluorescent)/i },
+  { id: 'window_slat', style: '百叶窗/格栅斜射硬光，明暗条纹切割层次', regex: /(?:百叶窗|窗格光|光栅|斑驳树影|斜射光束|破窗光束|gobo|blinds)/i },
+  { id: 'golden_hour', style: '黄金时刻低角度暖侧光，长影与琥珀色轮廓', regex: /(?:黄昏|夕阳|日落|落日|晚霞|暮色|余晖|天黑前|黄金时刻|golden\s*hour|sunset|dusk)/i },
+  { id: 'dawn_morning', style: '清晨破晓低角度柔逆光，冷暖过渡通透', regex: /(?:清晨|黎明|破晓|晨光|朝霞|朝阳|日出|拂晓|dawn|sunrise|morning\s*mist)/i },
+  { id: 'overcast_fog', style: '阴天/雨雾漫射柔光，低饱和冷灰无硬影', regex: /(?:阴天|阴雨|暴雨|大雨|细雨|雨幕|浓雾|薄雾|雾气|雾霭|雪天|大雪|灰蒙|overcast|fog|mist|rain)/i },
+  { id: 'low_key_noir', style: '低调高反差侧逆光，深邃负补光与清晰明暗交界', regex: /(?:深夜|午夜|半夜|黑夜|夜晚|夜里|入夜|天黑后|夜幕|漆黑|地牢|地下室|隧道|暗巷|惊悚|悬疑|诡异|阴森|压抑|noir|low[- ]?key|night)/i },
+  { id: 'high_key_bright', style: '高调明亮均匀光，低反差通透肤色', regex: /(?:高调|明亮|阳光明媚|晴朗|晴空|正午|烈日|艳阳|雪地|沙滩|白昼|high[- ]?key|bright\s*day)/i },
+  { id: 'natural_day_soft', style: '柔和自然侧光，明暗层次平衡过渡', regex: /(?:白天|午后|上午|下午|室内|客厅|书房|教室|办公室|走廊|庭院|院落|自然光|天光|daylight)/i },
+]);
+
+const INFER_DOF_RULES = Object.freeze([
+  { id: 'extreme_shallow', value: '极浅景深（f/1.4-f/2.0，背景强烈虚化）', regex: /(?:大特写|极特写|微距|眼部特写|唇部特写|手部特写|细节特写|extreme\s*close|macro|\bECU\b)/i },
+  { id: 'shallow', value: '浅景深（f/2.0-f/2.8，主体清晰背景柔化）', regex: /(?:特写|近景|中近景|背景虚化|浅景深|bokeh|shallow|close[- ]?up|\bMCU\b|\bCU\b)/i },
+  { id: 'deep', value: '深景深（f/8.0-f/11，前中后景通透）', regex: /(?:大远景|远景|全景|建立镜|广角|航拍|鸟瞰|深景深|wide\s*shot|establishing|\bEWS\b|\bELS\b|\bWS\b)/i },
+  { id: 'medium', value: '中等景深（f/4.0-f/5.6，主体与近景锚点清晰）', regex: /(?:中景|半身|双人|过肩|medium\s*shot|\bMS\b|\bOTS\b)/i },
+]);
+
+const INFER_MOVEMENT_RULES = Object.freeze([
+  { id: 'orbit', value: 'orbit', regex: /(?:orbit|arc\s*(?:shot|move)?|环绕|弧线移|绕拍|旋转镜)/i },
+  { id: 'handheld', value: 'handheld', regex: /(?:handheld|shake|晃动|手持|摇晃|颤动|呼吸感跟拍)/i },
+  { id: 'push', value: 'push', regex: /(?:push(?:[-_\s]*in)?|dolly[-_\s]*in|zoom[-_\s]*in|缓推|推进|推镜|急推|前推|慢推|推近|拉近)/i },
+  { id: 'pull', value: 'pull', regex: /(?:pull(?:[-_\s]*out)?|dolly[-_\s]*out|zoom[-_\s]*out|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉)/i },
+  { id: 'pan', value: 'pan', regex: /(?:pan|tilt|track(?:ing)?|whip\s*pan|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|俯仰摇|横移|跟拍)/i },
+  { id: 'static', value: 'static', regex: /(?:static|fixed|locked[-_\s]*off|固定|定格|静止|机位不动|三脚架)/i },
+]);
+
+function pickStr(...vals) {
+  for (const v of vals) {
+    const s = typeof v === 'string' ? v.trim() : (v == null ? '' : String(v).trim());
+    if (s) return s;
+  }
+  return '';
+}
+
+/**
+ * Deterministically infers lighting_style, depth_of_field, and movement from
+ * shot metadata (atmosphere, time, description, action, angle, shot_type).
+ * Never overwrites non-empty manual values. Never fabricates a "窗侧天光" default.
+ */
+export function inferPhotographyParams(shot = {}, opts = {}) {
+  const s = shot && typeof shot === 'object' ? shot : {};
+  const manualLighting = pickStr(s.lighting_style, s.lighting, opts.lighting_style, opts.lighting);
+  const manualDof = pickStr(s.depth_of_field, s.depthOfField, opts.depth_of_field, opts.depthOfField);
+  const manualMovement = pickStr(s.movement, opts.movement);
+
+  const hasManualLighting = Boolean(manualLighting) && !GENERIC_LIGHTING_PLACEHOLDER_RE.test(manualLighting);
+  const hasManualDof = Boolean(manualDof) && manualDof !== '待填';
+  const hasManualMovement = Boolean(manualMovement) && manualMovement !== '待填';
+
+  const lightCorpus = [
+    s.atmosphere, opts.atmosphere,
+    s.time, s.timeOfDay, opts.time, opts.timeOfDay,
+    s.description, s.visual, s.action,
+    s.scene, s.location,
+  ].filter(Boolean).join(' ');
+
+  const frameCorpus = [
+    s.shot_type, s.shotType, s.shotSize, s.camera,
+    s.angle, s.angle_s, s.composition,
+    s.description, s.action,
+  ].filter(Boolean).join(' ');
+
+  const moveCorpus = [
+    s.movement, s.camera, s.angle, s.angle_s,
+    s.shot_type, s.shotType,
+    s.description, s.action,
+  ].filter(Boolean).join(' ');
+
+  let lighting_style = manualLighting;
+  let lightingRule = null;
+  if (!hasManualLighting) {
+    for (const rule of INFER_LIGHTING_RULES) {
+      if (rule.regex.test(lightCorpus)) {
+        lighting_style = rule.style;
+        lightingRule = rule.id;
+        break;
+      }
+    }
+    if (!lightingRule) lighting_style = '';
+  }
+
+  let depth_of_field = manualDof;
+  let dofRule = null;
+  if (!hasManualDof) {
+    for (const rule of INFER_DOF_RULES) {
+      if (rule.regex.test(frameCorpus)) {
+        depth_of_field = rule.value;
+        dofRule = rule.id;
+        break;
+      }
+    }
+    if (!dofRule) depth_of_field = '';
+  }
+
+  let movement = manualMovement;
+  let movementRule = null;
+  if (!hasManualMovement) {
+    for (const rule of INFER_MOVEMENT_RULES) {
+      if (rule.regex.test(moveCorpus)) {
+        movement = rule.value;
+        movementRule = rule.id;
+        break;
+      }
+    }
+    if (!movementRule) movement = '';
+  }
+
+  return {
+    lighting_style,
+    depth_of_field,
+    movement,
+    inferred: {
+      lighting_style: !hasManualLighting && Boolean(lightingRule),
+      depth_of_field: !hasManualDof && Boolean(dofRule),
+      movement: !hasManualMovement && Boolean(movementRule),
+    },
+    sources: {
+      lighting_style: hasManualLighting ? 'manual' : (lightingRule ? 'inferred' : 'none'),
+      depth_of_field: hasManualDof ? 'manual' : (dofRule ? 'inferred' : 'none'),
+      movement: hasManualMovement ? 'manual' : (movementRule ? 'inferred' : 'none'),
+    },
+    matchedRules: {
+      lighting_style: lightingRule,
+      depth_of_field: dofRule,
+      movement: movementRule,
+    },
+  };
+}

@@ -462,7 +462,7 @@ function buildStaleBannerEl(node) {
 }
 
 function buildRefSlotBarEl(node) {
-  if (!(node.type === 'script' || node.type === 'image' || node.type === 'video')) return null;
+  if (!(node.type === 'script' || node.type === 'image')) return null;
   const orderedRefs = typeof resolveOrderedReferencesForNode === 'function'
     ? resolveOrderedReferencesForNode(node.id)
     : (typeof collectReferenceSlotsForNode === 'function' ? collectReferenceSlotsForNode(node.id).map((rs, i) => Object.assign({ tag: '[图' + (i + 1) + ']', kindLabel: '', description: rs.title }, rs)) : []);
@@ -506,6 +506,18 @@ function updateNodePatch(nodeId, opts) {
     }
     const badgeEl = header.querySelector('.node-badge');
     if (badgeEl && meta && badgeEl.textContent !== meta.label) badgeEl.textContent = meta.label;
+    const delBtn = header.querySelector('.del');
+    if (delBtn) {
+      const delGuard = _resolveDeleteProtectionForNode(node);
+      delBtn.disabled = Boolean(delGuard.protected);
+      if (delBtn.classList && typeof delBtn.classList.toggle === 'function') {
+        delBtn.classList.toggle('is-disabled', Boolean(delGuard.protected));
+      }
+      if (typeof delBtn.setAttribute === 'function') {
+        delBtn.setAttribute('aria-disabled', delGuard.protected ? 'true' : 'false');
+      }
+      delBtn.title = delGuard.protected ? delGuard.reason : '删除节点';
+    }
   }
 
   // STALE visual state & banner
@@ -525,7 +537,7 @@ function updateNodePatch(nodeId, opts) {
     existingStale.remove();
   }
 
-  // Optional reference slot bar refresh (does not touch .node-body inputs)
+  // Optional reference slot bar refresh (video nodes use .ref-thumb-grid inside .omni-box)
   if (!(opts && opts.skipRefs) && (node.type === 'script' || node.type === 'image' || node.type === 'video')) {
     const existingRefBar = el.querySelector('.ref-slot-bar');
     const nextRefBar = buildRefSlotBarEl(node);
@@ -617,6 +629,89 @@ function restoreEditingFocus(decision, scrollSnap) {
 
 // ===== P1: Group Rerun (mirrors src/core/graphEngine.js) =====
 let selectedGroupId = null;
+let _groupRerunCacheKey = '';
+const _groupRerunPlanCache = new Map();
+let _groupRerunCacheStats = { hits: 0, misses: 0 };
+
+function _resolveDeleteProtectionForNode(node) {
+  if (typeof getNodeDeleteProtection === 'function') return getNodeDeleteProtection(node);
+  const status = String((node && node.data && node.data.agentStatus) || '').trim().toLowerCase();
+  const isProtected = status === 'claimed' || status === 'in_progress' || status === 'awaiting_review';
+  if (!isProtected) return { protected: false, status, label: '', reason: '' };
+  const label = status === 'claimed' ? '已领取' : (status === 'in_progress' ? '运行中' : '待审片');
+  return {
+    protected: true,
+    status,
+    label,
+    reason: `节点「${(node && (node.title || node.id)) || ''}」当前处于${label}状态（${status}），禁止直接删除，请先取消/完成任务或等待审片结束。`,
+  };
+}
+
+function invalidateGroupRerunCache() {
+  _groupRerunCacheKey = '';
+  _groupRerunPlanCache.clear();
+}
+
+function computeGroupRerunCacheKey(nodes, edges, groups) {
+  const nParts = (Array.isArray(nodes) ? nodes : []).map((n) => {
+    const d = (n && n.data && typeof n.data === 'object') ? n.data : {};
+    return [
+      n && n.id,
+      n && n.type,
+      n && n.title,
+      d.stale ? 1 : 0,
+      d.agentStatus || '',
+      d.status || '',
+      d.lastRunStatus || '',
+      d.approved ? 1 : 0,
+      d.failed ? 1 : 0,
+      d.reviewDecision || '',
+      d.reviewStatus || '',
+    ].join(':');
+  }).join('|');
+  const eParts = (Array.isArray(edges) ? edges : []).map((e) => {
+    const s = e && e.source !== undefined ? e.source : (e && e.from);
+    const t = e && e.target !== undefined ? e.target : (e && e.to);
+    return `${s || ''}>${t || ''}`;
+  }).join('|');
+  const gParts = (Array.isArray(groups) ? groups : []).map((g) => (
+    `${(g && g.id) || ''}:${(g && g.label) || ''}:${Array.isArray(g && g.nodeIds) ? g.nodeIds.join(',') : ''}`
+  )).join('|');
+  return `${nParts}#${eParts}#${gParts}`;
+}
+
+function getCachedGroupRerunPlan(params) {
+  const opts = params && typeof params === 'object' ? params : {};
+  const group = opts.group;
+  const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
+  const edges = Array.isArray(opts.edges) ? opts.edges : [];
+  const groups = Array.isArray(opts.groups) ? opts.groups : (Array.isArray(state && state.groups) ? state.groups : []);
+  const onlyStale = Boolean(opts.onlyStaleOrFailed);
+  const enforceSkipApproved = opts.skipApproved !== false;
+
+  const key = computeGroupRerunCacheKey(nodes, edges, groups);
+  if (key !== _groupRerunCacheKey) {
+    _groupRerunCacheKey = key;
+    _groupRerunPlanCache.clear();
+  }
+  const entryKey = `${group && group.id ? String(group.id) : ''}|${onlyStale ? 1 : 0}|${enforceSkipApproved ? 1 : 0}`;
+  if (_groupRerunPlanCache.has(entryKey)) {
+    _groupRerunCacheStats.hits += 1;
+    return _groupRerunPlanCache.get(entryKey);
+  }
+  _groupRerunCacheStats.misses += 1;
+  const plan = planGroupRerun(opts);
+  _groupRerunPlanCache.set(entryKey, plan);
+  return plan;
+}
+
+function getGroupRerunCacheStats() {
+  return {
+    hits: _groupRerunCacheStats.hits,
+    misses: _groupRerunCacheStats.misses,
+    size: _groupRerunPlanCache.size,
+  };
+}
 const RUNNABLE_QUEUE_MODALITY_MAP = Object.freeze({
   image: 'image',
   turnaround_4: 'image',
@@ -1214,6 +1309,101 @@ function buildVirtualPlaceholderEl(node, width, height) {
   return el;
 }
 
+function applyIncrementalVirtualization(options) {
+  const layer = document.getElementById('nodesLayer');
+  if (!layer) return false;
+  bindNodesLayerFocusGuards(layer);
+  if (!Array.isArray(state.nodes) || state.nodes.length < CANVAS_VIRTUALIZATION_THRESHOLD) return false;
+  if (isActiveEditingComposing()) return false;
+
+  const virtPlan = computeCanvasVirtualizationPlan(options);
+  _lastVirtualizationPlan = virtPlan;
+  if (!virtPlan) return false;
+
+  const replaceDomNode = (oldEl, newEl) => {
+    if (typeof layer.replaceChild === 'function') {
+      layer.replaceChild(newEl, oldEl);
+    } else if (typeof oldEl.replaceWith === 'function') {
+      oldEl.replaceWith(newEl);
+    } else {
+      return false;
+    }
+    return true;
+  };
+  const removeDomNode = (el) => {
+    if (typeof layer.removeChild === 'function') layer.removeChild(el);
+    else if (typeof el.remove === 'function') el.remove();
+  };
+
+  // Map currently mounted children by node id without clearing layer.innerHTML
+  const existingMap = new Map();
+  const kids = Array.isArray(layer.children) ? layer.children.slice() : Array.from(layer.children || []);
+  kids.forEach((child) => {
+    const rawId = (child && child.dataset && child.dataset.nodeId)
+      || (child && child.id && String(child.id).replace(/^node-/, ''))
+      || '';
+    if (rawId) existingMap.set(String(rawId), child);
+  });
+
+  // Initial empty layer falls back cleanly to full renderNodes
+  if (existingMap.size === 0 && state.nodes.length > 0) {
+    renderNodes(options);
+    return true;
+  }
+
+  const liveIdSet = new Set(state.nodes.map((n) => String(n.id)));
+  existingMap.forEach((el, id) => {
+    if (!liveIdSet.has(id)) {
+      removeDomNode(el);
+      existingMap.delete(id);
+    }
+  });
+
+  let needsFallback = false;
+  state.nodes.forEach((node) => {
+    if (needsFallback) return;
+    const id = String(node.id);
+    const meta = NODE_META[node.type];
+    const sized = virtPlan.sizeMap.get(id);
+    const pw = sized ? sized.width : (meta ? meta.width : 280);
+    const ph = sized ? sized.height : getFallbackNodeHeight(node);
+    const existing = existingMap.get(id);
+    const shouldPlaceholder = virtPlan.placeholderIds.has(id);
+
+    if (shouldPlaceholder) {
+      if (existing && existing.dataset && existing.dataset.virtualized === 'true') {
+        existing.style.left = `${node.x}px`;
+        existing.style.top = `${node.y}px`;
+        existing.classList.toggle('selected', selectedIds.has(node.id));
+        const isStale = Boolean(node.data && node.data.stale);
+        existing.classList.toggle('node-stale', isStale);
+        if (isStale) existing.dataset.stale = 'true';
+        else delete existing.dataset.stale;
+      } else if (existing) {
+        const stub = buildVirtualPlaceholderEl(node, pw, ph);
+        if (!replaceDomNode(existing, stub)) needsFallback = true;
+      } else {
+        layer.appendChild(buildVirtualPlaceholderEl(node, pw, ph));
+      }
+    } else {
+      if (existing && !(existing.dataset && existing.dataset.virtualized === 'true')) {
+        // Already mounted full DOM node: keep intact, patch position/selection/status only
+        updateNodePatch(node.id, { skipRefs: true });
+      } else if (existing) {
+        const fullEl = buildCanvasNodeEl(node);
+        if (!replaceDomNode(existing, fullEl)) needsFallback = true;
+      } else {
+        layer.appendChild(buildCanvasNodeEl(node));
+      }
+    }
+  });
+
+  if (needsFallback) {
+    renderNodes(options);
+  }
+  return true;
+}
+
 function scheduleVirtualizationRender() {
   if (!Array.isArray(state.nodes) || state.nodes.length < CANVAS_VIRTUALIZATION_THRESHOLD) return;
   if (typeof interaction !== 'undefined' && interaction && interaction.type === 'drag') return;
@@ -1226,7 +1416,7 @@ function scheduleVirtualizationRender() {
     _virtualRenderRaf = null;
     if (typeof interaction !== 'undefined' && interaction && interaction.type === 'drag') return;
     if (isActiveEditingComposing()) return;
-    renderNodes();
+    if (!applyIncrementalVirtualization()) renderNodes();
   });
 }
 
@@ -1301,8 +1491,8 @@ function renderGroups() {
       box.style.background = 'rgba(139,92,246,0.1)';
     }
 
-    const fullPlan = planGroupRerun({ group: g, nodes: state.nodes, edges: state.edges, onlyStaleOrFailed: false, skipApproved: true });
-    const stalePlan = planGroupRerun({ group: g, nodes: state.nodes, edges: state.edges, onlyStaleOrFailed: true, skipApproved: true });
+    const fullPlan = getCachedGroupRerunPlan({ group: g, nodes: state.nodes, edges: state.edges, groups, onlyStaleOrFailed: false, skipApproved: true });
+    const stalePlan = getCachedGroupRerunPlan({ group: g, nodes: state.nodes, edges: state.edges, groups, onlyStaleOrFailed: true, skipApproved: true });
     const canRunFull = fullPlan.ok && fullPlan.orderedNodes.length > 0;
     const canRunStale = stalePlan.ok && stalePlan.orderedNodes.length > 0;
 
@@ -1426,6 +1616,198 @@ function renderEdges() {
   }
 }
 
+function buildCanvasNodeEl(node) {
+  const meta = NODE_META[node.type];
+  const el = document.createElement('div');
+  const isStale = Boolean(node.data && node.data.stale);
+  el.className = `node${selectedIds.has(node.id) ? ' selected' : ''}${isStale ? ' node-stale' : ''}`;
+  if (isStale) el.dataset.stale = 'true';
+  el.id = `node-${node.id}`;
+  el.dataset.nodeId = node.id;
+  el.style.left = `${node.x}px`;
+  el.style.top = `${node.y}px`;
+  el.style.width = `${meta.width}px`;
+
+  // Ports
+  const portIn = document.createElement('div');
+  portIn.className = 'port port-in';
+  portIn.dataset.nodeId = node.id;
+  portIn.dataset.side = 'in';
+  portIn.title = '输入端口（拖入连线）';
+  portIn.addEventListener('mouseup', (e) => {
+    if (interaction && interaction.type === 'wire' && interaction.fromId !== node.id) {
+      e.stopPropagation();
+      connectNodes(interaction.fromId, node.id);
+      interaction = null; tempWire = null; renderEdges();
+    }
+  });
+
+  const portOut = document.createElement('div');
+  portOut.className = 'port port-out';
+  portOut.dataset.nodeId = node.id;
+  portOut.dataset.side = 'out';
+  portOut.title = '输出端口（拖出连线）';
+  portOut.addEventListener('mousedown', (e) => {
+    e.stopPropagation();
+    const pt = screenToWorld(e.clientX, e.clientY);
+    interaction = { type: 'wire', fromId: node.id };
+    tempWire = { fromId: node.id, x2: pt.x, y2: pt.y };
+    renderEdges();
+  });
+
+  el.appendChild(portIn);
+  el.appendChild(portOut);
+
+  // Header
+  const delGuard = _resolveDeleteProtectionForNode(node);
+  const header = document.createElement('div');
+  header.className = 'node-header';
+  header.innerHTML = `
+      <div class="node-title-wrap">
+        <span class="node-type-bar" style="background:${meta.color}"></span>
+        <span class="node-title">${escapeHtml(node.title)}</span>
+      </div>
+      <div class="node-actions">
+        <span class="node-badge">${meta.label}</span>
+        <button class="node-icon-btn del nodrag${delGuard.protected ? ' is-disabled' : ''}" title="${escapeAttr(delGuard.protected ? delGuard.reason : '删除节点')}" aria-disabled="${delGuard.protected ? 'true' : 'false'}" ${delGuard.protected ? 'disabled' : ''}>✕</button>
+      </div>
+    `;
+  header.querySelector('.node-title').title = '双击重命名';
+  header.querySelector('.node-title').addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    const span = e.currentTarget;
+    const inp = document.createElement('input');
+    inp.className = 'input node-title-input nodrag nowheel';
+    inp.dataset.fieldKey = 'title';
+    inp.value = node.title;
+    inp.style.height = '22px'; inp.style.padding = '0 5px'; inp.style.fontSize = '11.5px';
+    span.replaceWith(inp);
+    inp.focus(); inp.select();
+    let closed = false;
+    const restoreSpan = () => {
+      span.textContent = node.title;
+      if (inp.parentNode) inp.replaceWith(span);
+    };
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      const val = inp.value.trim();
+      if (val && val !== node.title) { pushHistory(); node.title = val; }
+      restoreSpan();
+      if (!updateNodePatch(node.id)) renderNodes();
+      renderTimeline();
+    };
+    inp.addEventListener('blur', finish);
+    inp.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Enter') finish();
+      if (ev.key === 'Escape') {
+        if (closed) return;
+        closed = true;
+        restoreSpan();
+      }
+    });
+  });
+  const delBtn = header.querySelector('.del');
+  if (delBtn) {
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const liveGuard = _resolveDeleteProtectionForNode(node);
+      if (liveGuard.protected) {
+        if (typeof toast === 'function') toast(`⚠ ${liveGuard.reason}`);
+        if (typeof logActivity === 'function') logActivity(liveGuard.reason, 'warn');
+        return;
+      }
+      deleteNode(node.id);
+    });
+  }
+  header.addEventListener('mousedown', (e) => {
+    if (e.target.closest('button') || shouldGuardCanvasDrag(e.target)) return;
+    e.stopPropagation();
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      if (selectedIds.has(node.id)) selectedIds.delete(node.id);
+      else selectedIds.add(node.id);
+    } else if (!selectedIds.has(node.id)) {
+      selectedIds = new Set([node.id]);
+    }
+    document.querySelectorAll('.node').forEach(dom => {
+      dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+    });
+    const startPositions = {};
+    selectedIds.forEach(id => {
+      const n = state.nodes.find(x => x.id === id);
+      if (n) startPositions[id] = { x: n.x, y: n.y };
+    });
+    interaction = { type: 'drag', startX: e.clientX, startY: e.clientY, startPositions, moved: false };
+  });
+  header.addEventListener('touchstart', (e) => {
+    if (e.target.closest('button') || e.touches.length !== 1 || shouldGuardCanvasDrag(e.target)) return;
+    e.stopPropagation();
+    const t = e.touches[0];
+    selectedIds = new Set([node.id]);
+    document.querySelectorAll('.node').forEach(dom => {
+      dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+    });
+    const startPositions = {};
+    selectedIds.forEach(id => {
+      const n = state.nodes.find(x => x.id === id);
+      if (n) startPositions[id] = { x: n.x, y: n.y };
+    });
+    interaction = { type: 'drag', startX: t.clientX, startY: t.clientY, startPositions, moved: false, isTouch: true, tappedNodeId: node.id };
+  }, { passive: true });
+  el.appendChild(header);
+  if (isStale) {
+    el.appendChild(buildStaleBannerEl(node));
+  }
+  const slotBar = buildRefSlotBarEl(node);
+  if (slotBar) el.appendChild(slotBar);
+  const agentMeta = getAgentStatusMeta(node);
+  if (agentMeta) {
+    el.appendChild(buildAgentStatusBarEl(agentMeta));
+  }
+
+  // Body
+  const body = document.createElement('div');
+  body.className = 'node-body';
+  body.addEventListener('touchend', (e) => {
+    if (e.target.closest('button, input, select, textarea, label')) return;
+    if (interaction && interaction.moved) return;
+    selectedIds = new Set([node.id]);
+    document.querySelectorAll('.node').forEach(dom => {
+      dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+    });
+    renderInspector();
+    if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobileInspectorDrawer === 'function') {
+      openMobileInspectorDrawer();
+    }
+  }, { passive: true });
+  body.addEventListener('mousedown', (e) => {
+    e.stopPropagation();
+    if (!selectedIds.has(node.id)) {
+      selectedIds = new Set([node.id]);
+      document.querySelectorAll('.node').forEach(dom => {
+        dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+      });
+      renderInspector();
+    }
+  });
+
+  if (node.type === 'script') buildScriptBody(body, node);
+  else if (node.type === 'text') buildTextBody(body, node);
+  else if (node.type === 'image') buildImageBody(body, node);
+  else if (node.type === 'video') buildVideoBody(body, node);
+  else if (node.type === 'audio') buildAudioBody(body, node);
+  else if (node.type === 'compose') buildComposeBody(body, node);
+  else if (node.type === 'character_card' && typeof buildCharacterCardBody === 'function') buildCharacterCardBody(body, node);
+  else if (node.type === 'scene_card' && typeof buildSceneCardBody === 'function') buildSceneCardBody(body, node);
+  else if (node.type === 'turnaround_4' && typeof buildTurnaround4Body === 'function') buildTurnaround4Body(body, node);
+  else if (node.type === 'anchor_grid' && typeof buildAnchorGridBody === 'function') buildAnchorGridBody(body, node);
+
+  el.appendChild(body);
+  applyNodeInputGuards(el);
+  return el;
+}
+
 function renderNodes(options) {
   const layer = document.getElementById('nodesLayer');
   if (!layer) return;
@@ -1475,183 +1857,7 @@ function renderNodes(options) {
         layer.appendChild(buildVirtualPlaceholderEl(node, pw, ph));
         return;
       }
-      const el = document.createElement('div');
-      const isStale = Boolean(node.data && node.data.stale);
-      el.className = `node${selectedIds.has(node.id) ? ' selected' : ''}${isStale ? ' node-stale' : ''}`;
-      if (isStale) el.dataset.stale = 'true';
-      el.id = `node-${node.id}`;
-      el.style.left = `${node.x}px`;
-      el.style.top = `${node.y}px`;
-      el.style.width = `${meta.width}px`;
-
-      // Ports
-      const portIn = document.createElement('div');
-      portIn.className = 'port port-in';
-      portIn.dataset.nodeId = node.id;
-      portIn.dataset.side = 'in';
-      portIn.title = '输入端口（拖入连线）';
-      portIn.addEventListener('mouseup', (e) => {
-        if (interaction && interaction.type === 'wire' && interaction.fromId !== node.id) {
-          e.stopPropagation();
-          connectNodes(interaction.fromId, node.id);
-          interaction = null; tempWire = null; renderEdges();
-        }
-      });
-
-      const portOut = document.createElement('div');
-      portOut.className = 'port port-out';
-      portOut.dataset.nodeId = node.id;
-      portOut.dataset.side = 'out';
-      portOut.title = '输出端口（拖出连线）';
-      portOut.addEventListener('mousedown', (e) => {
-        e.stopPropagation();
-        const pt = screenToWorld(e.clientX, e.clientY);
-        interaction = { type: 'wire', fromId: node.id };
-        tempWire = { fromId: node.id, x2: pt.x, y2: pt.y };
-        renderEdges();
-      });
-
-      el.appendChild(portIn);
-      el.appendChild(portOut);
-
-      // Header
-      const header = document.createElement('div');
-      header.className = 'node-header';
-      header.innerHTML = `
-      <div class="node-title-wrap">
-        <span class="node-type-bar" style="background:${meta.color}"></span>
-        <span class="node-title">${escapeHtml(node.title)}</span>
-      </div>
-      <div class="node-actions">
-        <span class="node-badge">${meta.label}</span>
-        <button class="node-icon-btn del nodrag" title="删除节点">✕</button>
-      </div>
-    `;
-      header.querySelector('.node-title').title = '双击重命名';
-      header.querySelector('.node-title').addEventListener('dblclick', (e) => {
-        e.stopPropagation();
-        const span = e.currentTarget;
-        const inp = document.createElement('input');
-        inp.className = 'input node-title-input nodrag nowheel';
-        inp.dataset.fieldKey = 'title';
-        inp.value = node.title;
-        inp.style.height = '22px'; inp.style.padding = '0 5px'; inp.style.fontSize = '11.5px';
-        span.replaceWith(inp);
-        inp.focus(); inp.select();
-        let closed = false;
-        const restoreSpan = () => {
-          span.textContent = node.title;
-          if (inp.parentNode) inp.replaceWith(span);
-        };
-        const finish = () => {
-          if (closed) return;
-          closed = true;
-          const val = inp.value.trim();
-          if (val && val !== node.title) { pushHistory(); node.title = val; }
-          restoreSpan();
-          if (!updateNodePatch(node.id)) renderNodes();
-          renderTimeline();
-        };
-        inp.addEventListener('blur', finish);
-        inp.addEventListener('keydown', (ev) => {
-          if (ev.isComposing || ev.keyCode === 229) return;
-          if (ev.key === 'Enter') finish();
-          if (ev.key === 'Escape') {
-            if (closed) return;
-            closed = true;
-            restoreSpan();
-          }
-        });
-      });
-      header.querySelector('.del').addEventListener('click', (e) => {
-        e.stopPropagation();
-        deleteNode(node.id);
-      });
-      header.addEventListener('mousedown', (e) => {
-        if (e.target.closest('button') || shouldGuardCanvasDrag(e.target)) return;
-        e.stopPropagation();
-        if (e.shiftKey || e.metaKey || e.ctrlKey) {
-          if (selectedIds.has(node.id)) selectedIds.delete(node.id);
-          else selectedIds.add(node.id);
-        } else if (!selectedIds.has(node.id)) {
-          selectedIds = new Set([node.id]);
-        }
-        document.querySelectorAll('.node').forEach(dom => {
-          dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
-        });
-        const startPositions = {};
-        selectedIds.forEach(id => {
-          const n = state.nodes.find(x => x.id === id);
-          if (n) startPositions[id] = { x: n.x, y: n.y };
-        });
-        interaction = { type: 'drag', startX: e.clientX, startY: e.clientY, startPositions, moved: false };
-      });
-      header.addEventListener('touchstart', (e) => {
-        if (e.target.closest('button') || e.touches.length !== 1 || shouldGuardCanvasDrag(e.target)) return;
-        e.stopPropagation();
-        const t = e.touches[0];
-        selectedIds = new Set([node.id]);
-        document.querySelectorAll('.node').forEach(dom => {
-          dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
-        });
-        const startPositions = {};
-        selectedIds.forEach(id => {
-          const n = state.nodes.find(x => x.id === id);
-          if (n) startPositions[id] = { x: n.x, y: n.y };
-        });
-        interaction = { type: 'drag', startX: t.clientX, startY: t.clientY, startPositions, moved: false, isTouch: true, tappedNodeId: node.id };
-      }, { passive: true });
-      el.appendChild(header);
-      if (isStale) {
-        el.appendChild(buildStaleBannerEl(node));
-      }
-      const slotBar = buildRefSlotBarEl(node);
-      if (slotBar) el.appendChild(slotBar);
-      const agentMeta = getAgentStatusMeta(node);
-      if (agentMeta) {
-        el.appendChild(buildAgentStatusBarEl(agentMeta));
-      }
-
-      // Body
-      const body = document.createElement('div');
-      body.className = 'node-body';
-      body.addEventListener('touchend', (e) => {
-        if (e.target.closest('button, input, select, textarea, label')) return;
-        if (interaction && interaction.moved) return;
-        selectedIds = new Set([node.id]);
-        document.querySelectorAll('.node').forEach(dom => {
-          dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
-        });
-        renderInspector();
-        if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobileInspectorDrawer === 'function') {
-          openMobileInspectorDrawer();
-        }
-      }, { passive: true });
-      body.addEventListener('mousedown', (e) => {
-        e.stopPropagation();
-        if (!selectedIds.has(node.id)) {
-          selectedIds = new Set([node.id]);
-          document.querySelectorAll('.node').forEach(dom => {
-            dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
-          });
-          renderInspector();
-        }
-      });
-
-      if (node.type === 'script') buildScriptBody(body, node);
-      else if (node.type === 'text') buildTextBody(body, node);
-      else if (node.type === 'image') buildImageBody(body, node);
-      else if (node.type === 'video') buildVideoBody(body, node);
-      else if (node.type === 'audio') buildAudioBody(body, node);
-      else if (node.type === 'compose') buildComposeBody(body, node);
-      else if (node.type === 'character_card' && typeof buildCharacterCardBody === 'function') buildCharacterCardBody(body, node);
-      else if (node.type === 'scene_card' && typeof buildSceneCardBody === 'function') buildSceneCardBody(body, node);
-      else if (node.type === 'turnaround_4' && typeof buildTurnaround4Body === 'function') buildTurnaround4Body(body, node);
-      else if (node.type === 'anchor_grid' && typeof buildAnchorGridBody === 'function') buildAnchorGridBody(body, node);
-
-      el.appendChild(body);
-      applyNodeInputGuards(el);
-      layer.appendChild(el);
+      layer.appendChild(buildCanvasNodeEl(node));
     });
 
     restoreEditingFocus(focusDecision, scrollSnap);
