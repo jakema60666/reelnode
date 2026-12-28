@@ -138,7 +138,7 @@ test('r38: computeFitView fits all nodes inside desktop and mobile viewports', (
 });
 
 test('r38: browser mvp-layout.js stays zero-dependency and mirrors all column labels', () => {
-  const src = fs.readFileSync(new URL('../mvp-layout.js', import.meta.url), 'utf8');
+  const src = fs.readFileSync(new URL('../canvas/mvp-layout.js', import.meta.url), 'utf8');
   for (const col of SWIMLANE_COLUMNS) {
     assert.ok(src.includes(col.label), `missing column label ${col.label}`);
   }
