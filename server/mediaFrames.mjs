@@ -3,10 +3,354 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectSystemBinary } from './core.mjs';
-import { resolveSafeMediaRealpath } from './securityR2.mjs';
-import { createTailFrameRelayCandidate } from '../src/core/tailFrameRelay.js';
+import { assertSafeSegment, resolveSafeMediaRealpath } from './securityR2.mjs';
+import {
+  createTailFrameRelayCandidate,
+  applyTailFrameRelayCandidate,
+  TailFrameRelayError,
+} from '../src/core/tailFrameRelay.js';
 
 const execFileAsync = promisify(execFile);
+
+function atomicWriteJson(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function getTailFrameRelayPath(dataDir, projectId) {
+  const projCheck = assertSafeSegment(projectId, 'projectId');
+  if (!projCheck.ok) return projCheck;
+  return {
+    ok: true,
+    projectId: projCheck.value,
+    filePath: path.resolve(dataDir, 'projects', projCheck.value, 'tail-frame-relays.json'),
+  };
+}
+
+function defaultRelayLedger(projectId) {
+  return {
+    schema: 'reelnode-tail-frame-relays/v1',
+    projectId,
+    updatedAt: null,
+    candidates: {},
+    firstFrameRefs: {},
+    history: [],
+  };
+}
+
+export function loadTailFrameRelays(dataDir, projectId = 'default') {
+  const loc = getTailFrameRelayPath(dataDir, projectId);
+  if (!loc.ok) return loc;
+  if (!fs.existsSync(loc.filePath)) {
+    return { ok: true, projectId: loc.projectId, filePath: loc.filePath, state: defaultRelayLedger(loc.projectId) };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const base = defaultRelayLedger(loc.projectId);
+    return {
+      ok: true,
+      projectId: loc.projectId,
+      filePath: loc.filePath,
+      state: {
+        ...base,
+        ...(raw && typeof raw === 'object' ? raw : {}),
+        projectId: loc.projectId,
+        candidates: raw && typeof raw.candidates === 'object' && raw.candidates ? raw.candidates : {},
+        firstFrameRefs: raw && typeof raw.firstFrameRefs === 'object' && raw.firstFrameRefs ? raw.firstFrameRefs : {},
+        history: Array.isArray(raw?.history) ? raw.history : [],
+      },
+    };
+  } catch {
+    return { ok: true, projectId: loc.projectId, filePath: loc.filePath, state: defaultRelayLedger(loc.projectId) };
+  }
+}
+
+function makeRelayKey(fromSegmentId, toSegmentId) {
+  return `${String(fromSegmentId || 'prev').trim()}->${String(toSegmentId || 'next').trim()}`;
+}
+
+function matchTargetNode(nodes, targetId, explicitNodeId = '') {
+  if (!Array.isArray(nodes)) return null;
+  if (explicitNodeId) {
+    const exact = nodes.find((n) => n && n.id === explicitNodeId);
+    if (exact) return exact;
+  }
+  return nodes.find((n) => n && (n.id === targetId || n.data?.segmentId === targetId || n.data?.shotId === targetId)) || null;
+}
+
+export function persistTailFrameRelayCandidate(dataDir, store, projectId, candidate, opts = {}) {
+  const loaded = loadTailFrameRelays(dataDir, projectId);
+  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!candidate || typeof candidate !== 'object') {
+    return { ok: false, status: 400, error: 'INVALID_RELAY_CANDIDATE' };
+  }
+  const nowIso = new Date().toISOString();
+  const key = makeRelayKey(candidate.fromSegmentId, candidate.toSegmentId);
+  const candidateId = String(opts.candidateId || `${key}@${Date.now().toString(36)}`);
+  const entry = {
+    candidateId,
+    key,
+    recordedAt: nowIso,
+    candidate,
+  };
+  const nextState = {
+    ...loaded.state,
+    updatedAt: nowIso,
+    candidates: {
+      ...loaded.state.candidates,
+      [key]: entry,
+    },
+    history: [
+      ...loaded.state.history,
+      {
+        event: 'candidate_recorded',
+        candidateId,
+        key,
+        fromSegmentId: candidate.fromSegmentId,
+        toSegmentId: candidate.toSegmentId,
+        mode: candidate.mode,
+        status: candidate.status,
+        active: Boolean(candidate.active),
+        blocked: Boolean(candidate.blocked),
+        breakReason: candidate.breakReason || null,
+        recordedAt: nowIso,
+      },
+    ],
+  };
+  atomicWriteJson(loaded.filePath, nextState);
+
+  let nodeUpdated = false;
+  let revision = null;
+  if (store && typeof store.get === 'function') {
+    const proj = store.get(loaded.projectId);
+    if (proj && Array.isArray(proj.nodes)) {
+      const nodes = [...proj.nodes];
+      const targetNode = matchTargetNode(nodes, candidate.toSegmentId, opts.nextNodeId || '');
+      if (targetNode) {
+        if (!targetNode.data || typeof targetNode.data !== 'object') targetNode.data = {};
+        if (!Array.isArray(targetNode.data.tailFrameCandidates)) targetNode.data.tailFrameCandidates = [];
+        const existingIdx = targetNode.data.tailFrameCandidates.findIndex((c) => c && c.key === key);
+        const nodeCand = {
+          candidateId,
+          key,
+          fromSegmentId: candidate.fromSegmentId,
+          toSegmentId: candidate.toSegmentId,
+          mode: candidate.mode,
+          status: candidate.status,
+          active: false,
+          blocked: Boolean(candidate.blocked),
+          pendingConfirmation: Boolean(candidate.pendingConfirmation),
+          breakReason: candidate.breakReason || null,
+          tailFrameSlot: candidate.tailFrameSlot || null,
+          recordedAt: nowIso,
+        };
+        if (existingIdx >= 0) targetNode.data.tailFrameCandidates[existingIdx] = nodeCand;
+        else targetNode.data.tailFrameCandidates.push(nodeCand);
+
+        revision = Number(proj.revision || 0) + 1;
+        const nextProj = { ...proj, id: loaded.projectId, nodes, revision };
+        if (typeof store.set === 'function') store.set(loaded.projectId, nextProj);
+        else if (typeof store.save === 'function') store.save(loaded.projectId, nextProj);
+        nodeUpdated = true;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    projectId: loaded.projectId,
+    candidateId,
+    key,
+    path: loaded.filePath,
+    nodeUpdated,
+    revision,
+  };
+}
+
+export function confirmTailFrameRelayCandidate(dataDir, store, projectId = 'default', payload = {}) {
+  const loaded = loadTailFrameRelays(dataDir, projectId);
+  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+
+  let candidate = payload.candidate && typeof payload.candidate === 'object' ? payload.candidate : null;
+  let matchedEntry = null;
+  if (!candidate) {
+    if (payload.candidateId) {
+      matchedEntry = Object.values(loaded.state.candidates).find((e) => e && e.candidateId === payload.candidateId) || null;
+    } else if (payload.fromSegmentId && payload.toSegmentId) {
+      matchedEntry = loaded.state.candidates[makeRelayKey(payload.fromSegmentId, payload.toSegmentId)] || null;
+    }
+    candidate = matchedEntry?.candidate || null;
+  } else {
+    const key = makeRelayKey(candidate.fromSegmentId, candidate.toSegmentId);
+    matchedEntry = loaded.state.candidates[key] || null;
+  }
+
+  if (!candidate) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'RELAY_CANDIDATE_NOT_FOUND',
+      projectId: loaded.projectId,
+    };
+  }
+
+  const confirmation = payload.confirmation && typeof payload.confirmation === 'object'
+    ? payload.confirmation
+    : {
+        role: payload.role,
+        confirmedBy: payload.confirmedBy,
+        confirmed: payload.confirmed,
+        approved: payload.approved,
+        confirmedAt: payload.confirmedAt,
+        note: payload.note,
+        overrideWide: payload.overrideWide,
+      };
+
+  let applied;
+  try {
+    applied = applyTailFrameRelayCandidate(candidate, confirmation);
+  } catch (err) {
+    if (err instanceof TailFrameRelayError) {
+      const isForbidden = err.code === 'CONFIRMATION_USER_ONLY' || err.code === 'RELAY_NOT_CONFIRMABLE';
+      return {
+        ok: false,
+        status: isForbidden ? 403 : 400,
+        error: err.code,
+        message: err.message,
+        details: err.details || null,
+      };
+    }
+    return { ok: false, status: 400, error: err.message || 'RELAY_CONFIRM_FAILED' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const key = makeRelayKey(applied.fromSegmentId, applied.toSegmentId);
+  const candidateId = String(payload.candidateId || matchedEntry?.candidateId || `${key}@${Date.now().toString(36)}`);
+  const isActivated = Boolean(applied.active && applied.status === 'relayed' && applied.tailFrame);
+
+  const historyRecord = {
+    event: isActivated ? 'relay_confirmed' : `relay_${applied.status}`,
+    candidateId,
+    key,
+    fromSegmentId: applied.fromSegmentId,
+    toSegmentId: applied.toSegmentId,
+    mode: applied.mode,
+    status: applied.status,
+    active: isActivated,
+    blocked: Boolean(applied.blocked),
+    breakReason: applied.breakReason || null,
+    confirmedBy: applied.confirmation?.confirmedBy || null,
+    role: applied.confirmation?.role || null,
+    confirmed: applied.confirmation?.confirmed ?? null,
+    tailFrameUri: isActivated ? applied.tailFrame.uri : null,
+    tailFrameToken: isActivated ? (applied.tailFrameSlot?.token || '{{ref 1}}') : null,
+    recordedAt: nowIso,
+  };
+
+  const nextFirstFrameRefs = { ...loaded.state.firstFrameRefs };
+  let firstFrameRef = null;
+  if (isActivated) {
+    firstFrameRef = {
+      candidateId,
+      token: applied.tailFrameSlot?.token || '{{ref 1}}',
+      usageMode: applied.tailFrameSlot?.usageMode || 'first_frame',
+      uri: applied.tailFrame.uri,
+      mediaUrl: applied.tailFrame.mediaUrl || null,
+      relPath: applied.tailFrame.relPath || null,
+      fromSegmentId: applied.fromSegmentId,
+      toSegmentId: applied.toSegmentId,
+      confirmedBy: applied.confirmation?.confirmedBy || null,
+      confirmedAt: applied.confirmation?.confirmedAt || nowIso,
+      recordedAt: nowIso,
+    };
+    nextFirstFrameRefs[applied.toSegmentId] = firstFrameRef;
+  }
+
+  const nextState = {
+    ...loaded.state,
+    updatedAt: nowIso,
+    candidates: {
+      ...loaded.state.candidates,
+      [key]: {
+        candidateId,
+        key,
+        recordedAt: matchedEntry?.recordedAt || nowIso,
+        updatedAt: nowIso,
+        candidate: applied,
+      },
+    },
+    firstFrameRefs: nextFirstFrameRefs,
+    history: [...loaded.state.history, historyRecord],
+  };
+  atomicWriteJson(loaded.filePath, nextState);
+
+  let nodeUpdated = false;
+  let revision = null;
+  let matchedNodeId = null;
+  if (store && typeof store.get === 'function') {
+    const proj = store.get(loaded.projectId);
+    if (proj && Array.isArray(proj.nodes)) {
+      const nodes = [...proj.nodes];
+      const targetNode = matchTargetNode(nodes, applied.toSegmentId, payload.nextNodeId || payload.nodeId || '');
+      if (targetNode) {
+        matchedNodeId = targetNode.id;
+        if (!targetNode.data || typeof targetNode.data !== 'object') targetNode.data = {};
+        if (!Array.isArray(targetNode.data.tailFrameCandidates)) targetNode.data.tailFrameCandidates = [];
+        if (!Array.isArray(targetNode.data.tailFrameRelayHistory)) targetNode.data.tailFrameRelayHistory = [];
+        if (!Array.isArray(targetNode.data.firstFrameRefHistory)) targetNode.data.firstFrameRefHistory = [];
+
+        const nodeCand = {
+          candidateId,
+          key,
+          fromSegmentId: applied.fromSegmentId,
+          toSegmentId: applied.toSegmentId,
+          mode: applied.mode,
+          status: applied.status,
+          active: isActivated,
+          blocked: Boolean(applied.blocked),
+          pendingConfirmation: false,
+          breakReason: applied.breakReason || null,
+          tailFrameSlot: applied.tailFrameSlot || null,
+          confirmedBy: applied.confirmation?.confirmedBy || null,
+          updatedAt: nowIso,
+        };
+        const idx = targetNode.data.tailFrameCandidates.findIndex((c) => c && c.key === key);
+        if (idx >= 0) targetNode.data.tailFrameCandidates[idx] = nodeCand;
+        else targetNode.data.tailFrameCandidates.push(nodeCand);
+
+        targetNode.data.tailFrameRelay = applied;
+        targetNode.data.tailFrameRelayHistory.push(historyRecord);
+        if (isActivated && firstFrameRef) {
+          targetNode.data.firstFrameRef = firstFrameRef;
+          targetNode.data.firstFrameRefHistory.push(firstFrameRef);
+        }
+
+        revision = Number(proj.revision || 0) + 1;
+        const nextProj = { ...proj, id: loaded.projectId, nodes, revision };
+        if (typeof store.set === 'function') store.set(loaded.projectId, nextProj);
+        else if (typeof store.save === 'function') store.save(loaded.projectId, nextProj);
+        nodeUpdated = true;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    projectId: loaded.projectId,
+    candidateId,
+    key,
+    persisted: true,
+    path: loaded.filePath,
+    nodeUpdated,
+    matchedNodeId,
+    revision,
+    firstFrameRef,
+    relay: applied,
+  };
+}
 
 function parseFps(rawRate) {
   const text = String(rawRate || '').trim();

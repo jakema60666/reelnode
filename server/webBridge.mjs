@@ -57,9 +57,78 @@ function saveReceiptsLedger(dataDir, projectId, ledger) {
   return { ok: true, projectId: loc.projectId, filePath: loc.filePath };
 }
 
-export function getBridgeReceipts(dataDir, projectId) {
+function getReceiptsLockPath(dataDir, projectId) {
+  const projCheck = assertSafeSegment(projectId, 'projectId');
+  if (!projCheck.ok) return projCheck;
+  return {
+    ok: true,
+    projectId: projCheck.value,
+    lockPath: path.resolve(dataDir, 'locks', `${projCheck.value}.receipts.lock`),
+  };
+}
+
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, Math.max(1, ms));
+}
+
+function withReceiptsLockSync(dataDir, projectId, fn, timeoutMs = 5000, staleMs = 10000) {
+  const loc = getReceiptsLockPath(dataDir, projectId);
+  if (!loc.ok) return loc;
+  ensureDir(path.dirname(loc.lockPath));
+  const deadline = Date.now() + timeoutMs;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(loc.lockPath, 'wx');
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }));
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(loc.lockPath);
+        if (Date.now() - stat.mtimeMs > staleMs) {
+          fs.unlinkSync(loc.lockPath);
+          continue;
+        }
+      } catch {
+        // lock released concurrently
+      }
+      if (Date.now() >= deadline) {
+        return { ok: false, status: 503, error: `RECEIPTS_LOCK_TIMEOUT:${loc.projectId}` };
+      }
+      sleepSync(15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(loc.lockPath); } catch { /* ignore */ }
+  }
+}
+
+export function getBridgeReceipts(dataDir, projectId, options = {}) {
   const loaded = loadReceiptsLedger(dataDir, projectId);
   if (!loaded.ok) return loaded;
+  const filterJobId = options && options.jobId ? String(options.jobId).trim() : '';
+  if (filterJobId) {
+    const inspected = inspectBridgeJob(dataDir, projectId, filterJobId);
+    if (!inspected.ok) return inspected;
+    return {
+      ok: true,
+      projectId: loaded.projectId,
+      path: loaded.filePath,
+      jobId: filterJobId,
+      inFlightCount: Object.keys(loaded.ledger.inFlight || {}).length,
+      receiptCount: (loaded.ledger.receipts || []).length,
+      inspection: inspected,
+      receipts: inspected.receipts,
+      inFlight: inspected.inFlightEntry ? [inspected.inFlightEntry] : [],
+      ledger: loaded.ledger,
+    };
+  }
   return {
     ok: true,
     projectId: loaded.projectId,
@@ -75,13 +144,233 @@ function findOutboxJobByReceiptId(outboxDir, receiptId) {
   for (const name of fs.readdirSync(outboxDir)) {
     if (!name.endsWith('.json')) continue;
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(outboxDir, name), 'utf-8'));
-      if (raw && raw.receiptId === receiptId) return raw;
+      const filePath = path.join(outboxDir, name);
+      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      if (raw && (raw.receiptId === receiptId || raw.settlementReceiptId === receiptId)) return raw;
     } catch {
       // skip corrupt job file
     }
   }
   return null;
+}
+
+function findOutboxJobById(outboxDir, jobId) {
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok || !fs.existsSync(outboxDir)) return null;
+  const jobFile = path.join(outboxDir, `${jobCheck.value}.json`);
+  if (!fs.existsSync(jobFile)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(jobFile, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+function findInboxFilesByJobId(inboxDir, jobId) {
+  if (!jobId || !fs.existsSync(inboxDir)) return [];
+  const escaped = String(jobId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^[A-Za-z0-9_-]+__${escaped}\\.[A-Za-z0-9]+$`);
+  return fs.readdirSync(inboxDir).filter((f) => ALLOWED_INBOX_EXTS.has(path.extname(f).toLowerCase()) && re.test(f));
+}
+
+export function inspectBridgeJob(dataDir, projectId, jobId) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return { ok: false, status: 400, error: jobCheck.error };
+
+  const job = findOutboxJobById(dirs.outboxDir, jobCheck.value);
+  const inboxFiles = findInboxFilesByJobId(dirs.inboxDir, jobCheck.value);
+  const loaded = loadReceiptsLedger(dataDir, dirs.projectId);
+  if (!loaded.ok) return loaded;
+  const ledger = loaded.ledger;
+
+  const receiptIds = new Set();
+  if (job?.receiptId) receiptIds.add(String(job.receiptId));
+  if (job?.settlementReceiptId) receiptIds.add(String(job.settlementReceiptId));
+
+  const targetId = job?.targetId ? String(job.targetId) : '';
+  const inputHash = job?.inputHash ? String(job.inputHash) : '';
+
+  const matchedReceipts = (ledger.receipts || []).filter((r) => {
+    if (!r) return false;
+    if (receiptIds.has(String(r.receiptId || ''))) return true;
+    if (r.outputId === `job_${jobCheck.value}` || r.outputId === `take_${jobCheck.value}`) return true;
+    if (targetId && inputHash && r.targetId === targetId && r.inputHash === inputHash) return true;
+    return false;
+  });
+
+  const inFlightEntry = Object.values(ledger.inFlight || {}).find((entry) => {
+    if (!entry) return false;
+    if (receiptIds.has(String(entry.receiptId || ''))) return true;
+    if (targetId && inputHash && entry.targetId === targetId && entry.inputHash === inputHash) return true;
+    return false;
+  }) || null;
+
+  const found = Boolean(job || matchedReceipts.length > 0 || inFlightEntry || inboxFiles.length > 0);
+  if (!found) {
+    return { ok: false, status: 404, error: 'BRIDGE_JOB_NOT_FOUND', projectId: dirs.projectId, jobId: jobCheck.value };
+  }
+
+  const dispatchReceipt = matchedReceipts.find((r) => r.kind === 'dispatch' && (!job?.receiptId || r.receiptId === job.receiptId))
+    || matchedReceipts.find((r) => r.kind === 'dispatch')
+    || null;
+  const settlementReceipt = [...matchedReceipts].reverse().find((r) => r.kind === 'settlement') || null;
+  const effectiveReceiptId = job?.receiptId || inFlightEntry?.receiptId || dispatchReceipt?.receiptId || settlementReceipt?.receiptId || null;
+
+  return {
+    ok: true,
+    status: 200,
+    projectId: dirs.projectId,
+    jobId: jobCheck.value,
+    found: true,
+    receiptId: effectiveReceiptId,
+    jobStatus: job?.status || settlementReceipt?.status || (inFlightEntry ? 'in_flight' : 'unknown'),
+    inFlight: Boolean(inFlightEntry),
+    canRelease: Boolean(inFlightEntry),
+    inFlightEntry,
+    receipt: dispatchReceipt,
+    settlementReceipt,
+    receipts: matchedReceipts,
+    job,
+    inboxFiles,
+    inFlightCount: Object.keys(ledger.inFlight || {}).length,
+  };
+}
+
+export function settleBridgeReceipt(dataDir, projectId, receiptId, payload = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ...dirs, status: 400 };
+  const rawReceiptId = String(receiptId || '').trim();
+  const rcptCheck = assertSafeSegment(rawReceiptId, 'receiptId');
+  if (!rcptCheck.ok) return { ok: false, status: 400, error: rcptCheck.error };
+
+  const rawStatus = String(payload.status || 'failed').trim().toLowerCase();
+  const normalizedStatus = rawStatus === 'canceled' ? 'cancelled' : rawStatus;
+  if (normalizedStatus !== 'failed' && normalizedStatus !== 'cancelled') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_SETTLE_STATUS',
+      allowedStatuses: ['failed', 'cancelled'],
+    };
+  }
+
+  const reasonText = String(payload.reason || payload.error || '').trim().slice(0, 300) || null;
+  const fallbackJobId = payload.jobId ? String(payload.jobId).trim() : '';
+
+  return withReceiptsLockSync(dataDir, dirs.projectId, () => {
+    const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
+    if (!ledgerLoaded.ok) return { ...ledgerLoaded, status: 400 };
+    const ledger = ledgerLoaded.ledger;
+
+    const job = findOutboxJobByReceiptId(dirs.outboxDir, rcptCheck.value)
+      || (fallbackJobId ? findOutboxJobById(dirs.outboxDir, fallbackJobId) : null);
+
+    const inFlightEntries = Object.entries(ledger.inFlight || {});
+    let matchedInFlight = inFlightEntries.find(([, e]) => e && e.receiptId === rcptCheck.value) || null;
+    if (!matchedInFlight && job?.targetId && job?.inputHash) {
+      matchedInFlight = inFlightEntries.find(([, e]) => e && e.targetId === job.targetId && e.inputHash === job.inputHash) || null;
+    }
+
+    const matchedReceipt = (ledger.receipts || []).find((r) => r && r.receiptId === rcptCheck.value) || null;
+    const effectiveReceiptId = matchedInFlight?.[1]?.receiptId || matchedReceipt?.receiptId || job?.receiptId || rcptCheck.value;
+    const targetId = String(matchedInFlight?.[1]?.targetId || matchedReceipt?.targetId || job?.targetId || payload.targetId || '').trim();
+    const inputHash = String(matchedInFlight?.[1]?.inputHash || matchedReceipt?.inputHash || job?.inputHash || payload.inputHash || '').trim();
+
+    if (!matchedInFlight && !matchedReceipt && !job) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'RECEIPT_NOT_FOUND',
+        projectId: dirs.projectId,
+        receiptId: rcptCheck.value,
+      };
+    }
+
+    if (!targetId) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'MISSING_TARGET_ID',
+        projectId: dirs.projectId,
+        receiptId: rcptCheck.value,
+      };
+    }
+
+    const existingSettlement = [...(ledger.receipts || [])]
+      .reverse()
+      .find((r) => r && r.kind === 'settlement' && r.targetId === targetId && (!inputHash || r.inputHash === inputHash));
+    if (!matchedInFlight && existingSettlement && (existingSettlement.status === 'failed' || existingSettlement.status === 'cancelled' || existingSettlement.status === 'succeeded')) {
+      return {
+        ok: true,
+        status: 200,
+        alreadySettled: true,
+        released: false,
+        projectId: dirs.projectId,
+        receiptId: effectiveReceiptId,
+        settlementReceiptId: existingSettlement.receiptId,
+        settledStatus: existingSettlement.status,
+        targetId,
+        inputHash: inputHash || null,
+        inFlightCount: Object.keys(ledger.inFlight || {}).length,
+        preservedExistingKeep: Boolean(ledger.keeps?.[targetId]),
+        receipt: existingSettlement,
+        jobUpdated: false,
+      };
+    }
+
+    const settled = settleGenerationResult(ledger, {
+      targetId,
+      inputHash,
+      receiptId: effectiveReceiptId,
+      outputId: job?.jobId ? `job_${job.jobId}` : `manual_${effectiveReceiptId}`,
+      status: normalizedStatus,
+      error: reasonText,
+      now: Date.now(),
+    });
+    saveReceiptsLedger(dataDir, dirs.projectId, settled.ledger);
+
+    let jobUpdated = false;
+    if (job && job.jobId) {
+      const jobCheck = assertSafeSegment(job.jobId, 'jobId');
+      if (jobCheck.ok) {
+        const jobFile = path.join(dirs.outboxDir, `${jobCheck.value}.json`);
+        if (fs.existsSync(jobFile)) {
+          const settledAt = new Date().toISOString();
+          const nextJob = {
+            ...job,
+            status: normalizedStatus,
+            settleReason: settled.reason,
+            settlementReceiptId: settled.receipt.receiptId,
+            settledAt,
+            error: reasonText,
+          };
+          atomicWriteJson(jobFile, nextJob);
+          jobUpdated = true;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      alreadySettled: false,
+      released: Boolean(matchedInFlight),
+      projectId: dirs.projectId,
+      receiptId: effectiveReceiptId,
+      settlementReceiptId: settled.receipt.receiptId,
+      settledStatus: normalizedStatus,
+      reason: settled.reason,
+      targetId,
+      inputHash: inputHash || null,
+      inFlightCount: Object.keys(settled.ledger.inFlight || {}).length,
+      preservedExistingKeep: settled.preservedExistingKeep,
+      receipt: settled.receipt,
+      jobId: job?.jobId || null,
+      jobUpdated,
+    };
+  });
 }
 
 function getBridgeDirs(dataDir, projectId) {
@@ -298,33 +587,37 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
         params,
       });
 
-  // P0-3: (targetId, inputHash) in-flight deduplication before writing outbox
-  const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
-  if (!ledgerLoaded.ok) return ledgerLoaded;
-  const dispatchOut = dispatchTarget(
-    ledgerLoaded.ledger,
-    {
-      targetId,
-      inputHash,
-      basisHash,
-      currentBasisHash: payload.currentBasisHash ? String(payload.currentBasisHash).trim() : '',
-      prompt,
-      model: resolved.providerId,
-      protocol: 'web_bridge',
-      references,
-      params,
-      preview: payload.preview,
-      blocked: payload.blocked,
-      blockReason: payload.blockReason,
-    },
-    {
-      now: Date.now(),
-      requireBasisHash: Boolean(payload.requireBasisHash),
-      requireMatchingBasis: Boolean(payload.requireMatchingBasis),
-    }
-  );
-  const rcpt = dispatchOut.receipt;
-  saveReceiptsLedger(dataDir, dirs.projectId, dispatchOut.ledger);
+  // P0-3: (targetId, inputHash) in-flight deduplication before writing outbox (under unified receipts lock)
+  const lockedDispatch = withReceiptsLockSync(dataDir, dirs.projectId, () => {
+    const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
+    if (!ledgerLoaded.ok) return ledgerLoaded;
+    const out = dispatchTarget(
+      ledgerLoaded.ledger,
+      {
+        targetId,
+        inputHash,
+        basisHash,
+        currentBasisHash: payload.currentBasisHash ? String(payload.currentBasisHash).trim() : '',
+        prompt,
+        model: resolved.providerId,
+        protocol: 'web_bridge',
+        references,
+        params,
+        preview: payload.preview,
+        blocked: payload.blocked,
+        blockReason: payload.blockReason,
+      },
+      {
+        now: Date.now(),
+        requireBasisHash: Boolean(payload.requireBasisHash),
+        requireMatchingBasis: Boolean(payload.requireMatchingBasis),
+      }
+    );
+    saveReceiptsLedger(dataDir, dirs.projectId, out.ledger);
+    return { ok: true, dispatchOut: out };
+  });
+  if (!lockedDispatch.ok) return lockedDispatch;
+  const rcpt = lockedDispatch.dispatchOut.receipt;
 
   if (rcpt.status === 'duplicate') {
     const originalJob = findOutboxJobByReceiptId(dirs.outboxDir, rcpt.duplicateOf);
@@ -458,186 +751,191 @@ export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
   const realInbox = fs.realpathSync(dirs.inboxDir);
   const proj = store.get(dirs.projectId) || { id: dirs.projectId, nodes: [], edges: [], revision: 0 };
   const nodes = Array.isArray(proj.nodes) ? [...proj.nodes] : [];
-  const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
-  let ledger = ledgerLoaded.ok ? ledgerLoaded.ledger : createReceiptLedger();
-  let ledgerDirty = false;
   let keptCount = 0;
   let candidatesCount = 0;
   const ingested = [];
   const skipped = [];
 
-  for (const entry of fs.readdirSync(dirs.inboxDir)) {
-    const segCheck = assertSafeSegment(entry, 'filename');
-    if (!segCheck.ok) {
-      skipped.push({ file: entry, reason: segCheck.error });
-      continue;
-    }
-    const ext = path.extname(entry).toLowerCase();
-    if (!ALLOWED_INBOX_EXTS.has(ext)) {
-      skipped.push({ file: entry, reason: 'DISALLOWED_EXT' });
-      continue;
-    }
+  const scanLockResult = withReceiptsLockSync(dataDir, dirs.projectId, () => {
+    const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
+    let ledger = ledgerLoaded.ok ? ledgerLoaded.ledger : createReceiptLedger();
+    let ledgerDirty = false;
 
-    const candidatePath = path.join(dirs.inboxDir, entry);
-    let realCandidate;
-    try {
-      realCandidate = fs.realpathSync(candidatePath);
-    } catch {
-      skipped.push({ file: entry, reason: 'UNREADABLE' });
-      continue;
-    }
-    if (!realCandidate.startsWith(realInbox + path.sep)) {
-      skipped.push({ file: entry, reason: 'SYMLINK_ESCAPE' });
-      continue;
-    }
-    const stat = fs.statSync(realCandidate);
-    if (!stat.isFile()) {
-      continue;
-    }
-    if (stat.size === 0) {
-      skipped.push({ file: entry, reason: 'EMPTY_FILE' });
-      continue;
-    }
-
-    const baseName = path.basename(entry, ext);
-    const match = /^([A-Za-z0-9_-]+)__(wb_[A-Za-z0-9_-]+)$/.exec(baseName);
-    if (!match) {
-      skipped.push({ file: entry, reason: 'PATTERN_MISMATCH' });
-      continue;
-    }
-    const [, nodeId, jobId] = match;
-    const jobFile = path.join(dirs.outboxDir, `${jobId}.json`);
-    let jobMeta = null;
-    if (fs.existsSync(jobFile)) {
-      try {
-        jobMeta = JSON.parse(fs.readFileSync(jobFile, 'utf-8'));
-      } catch {
-        jobMeta = null;
-      }
-    }
-
-    let node = nodes.find((n) => n.id === nodeId);
-    if (!node) {
-      if (options.strictNodeMatch) {
-        skipped.push({ file: entry, reason: 'NODE_NOT_FOUND' });
+    for (const entry of fs.readdirSync(dirs.inboxDir)) {
+      const segCheck = assertSafeSegment(entry, 'filename');
+      if (!segCheck.ok) {
+        skipped.push({ file: entry, reason: segCheck.error });
         continue;
       }
-      node = { id: nodeId, type: ['.mp4', '.mov', '.webm'].includes(ext) ? 'video' : 'image', title: nodeId, data: { takes: [] } };
-      nodes.push(node);
-    }
-    if (!node.data) node.data = {};
-    if (!Array.isArray(node.data.takes)) node.data.takes = [];
+      const ext = path.extname(entry).toLowerCase();
+      if (!ALLOWED_INBOX_EXTS.has(ext)) {
+        skipped.push({ file: entry, reason: 'DISALLOWED_EXT' });
+        continue;
+      }
 
-    const already = node.data.takes.some((t) => t.filename === entry);
-    if (already) continue;
+      const candidatePath = path.join(dirs.inboxDir, entry);
+      let realCandidate;
+      try {
+        realCandidate = fs.realpathSync(candidatePath);
+      } catch {
+        skipped.push({ file: entry, reason: 'UNREADABLE' });
+        continue;
+      }
+      if (!realCandidate.startsWith(realInbox + path.sep)) {
+        skipped.push({ file: entry, reason: 'SYMLINK_ESCAPE' });
+        continue;
+      }
+      const stat = fs.statSync(realCandidate);
+      if (!stat.isFile()) {
+        continue;
+      }
+      if (stat.size === 0) {
+        skipped.push({ file: entry, reason: 'EMPTY_FILE' });
+        continue;
+      }
 
-    const targetId = String(jobMeta?.targetId || nodeId).trim();
-    const submittedBasisHash = String(jobMeta?.basisHash || '').trim();
-    const currentBasisHash = String(
-      (options.currentBasisHashes && (options.currentBasisHashes[targetId] ?? options.currentBasisHashes[nodeId]))
-      ?? options.currentBasisHash
-      ?? node.data?.basisHash
-      ?? node.basisHash
-      ?? ''
-    ).trim();
-    const resultBasisHash = String(
-      (options.resultBasisHashes && (options.resultBasisHashes[jobId] ?? options.resultBasisHashes[targetId] ?? options.resultBasisHashes[nodeId]))
-      ?? submittedBasisHash
-    ).trim();
+      const baseName = path.basename(entry, ext);
+      const match = /^([A-Za-z0-9_-]+)__(wb_[A-Za-z0-9_-]+)$/.exec(baseName);
+      if (!match) {
+        skipped.push({ file: entry, reason: 'PATTERN_MISMATCH' });
+        continue;
+      }
+      const [, nodeId, jobId] = match;
+      const jobFile = path.join(dirs.outboxDir, `${jobId}.json`);
+      let jobMeta = null;
+      if (fs.existsSync(jobFile)) {
+        try {
+          jobMeta = JSON.parse(fs.readFileSync(jobFile, 'utf-8'));
+        } catch {
+          jobMeta = null;
+        }
+      }
 
-    const takeId = `take_${jobId}`;
-    const mediaUrl = `/api/media/${dirs.projectId}/bridge/inbox/${entry}`;
-    const ingestedAt = new Date().toISOString();
+      let node = nodes.find((n) => n.id === nodeId);
+      if (!node) {
+        if (options.strictNodeMatch) {
+          skipped.push({ file: entry, reason: 'NODE_NOT_FOUND' });
+          continue;
+        }
+        node = { id: nodeId, type: ['.mp4', '.mov', '.webm'].includes(ext) ? 'video' : 'image', title: nodeId, data: { takes: [] } };
+        nodes.push(node);
+      }
+      if (!node.data) node.data = {};
+      if (!Array.isArray(node.data.takes)) node.data.takes = [];
 
-    const settled = settleGenerationResult(ledger, {
-      targetId,
-      inputHash: jobMeta?.inputHash || '',
-      receiptId: jobMeta?.receiptId || '',
-      outputId: takeId,
-      status: 'succeeded',
-      submittedBasisHash,
-      resultBasisHash,
-      currentBasisHash,
-      promoteToKeep: options.promoteToKeep !== false,
-      artifact: {
+      const already = node.data.takes.some((t) => t.filename === entry);
+      if (already) continue;
+
+      const targetId = String(jobMeta?.targetId || nodeId).trim();
+      const submittedBasisHash = String(jobMeta?.basisHash || '').trim();
+      const currentBasisHash = String(
+        (options.currentBasisHashes && (options.currentBasisHashes[targetId] ?? options.currentBasisHashes[nodeId]))
+        ?? options.currentBasisHash
+        ?? node.data?.basisHash
+        ?? node.basisHash
+        ?? ''
+      ).trim();
+      const resultBasisHash = String(
+        (options.resultBasisHashes && (options.resultBasisHashes[jobId] ?? options.resultBasisHashes[targetId] ?? options.resultBasisHashes[nodeId]))
+        ?? submittedBasisHash
+      ).trim();
+
+      const takeId = `take_${jobId}`;
+      const mediaUrl = `/api/media/${dirs.projectId}/bridge/inbox/${entry}`;
+      const ingestedAt = new Date().toISOString();
+
+      const settled = settleGenerationResult(ledger, {
+        targetId,
+        inputHash: jobMeta?.inputHash || '',
+        receiptId: jobMeta?.receiptId || '',
+        outputId: takeId,
+        status: 'succeeded',
+        submittedBasisHash,
+        resultBasisHash,
+        currentBasisHash,
+        promoteToKeep: options.promoteToKeep !== false,
+        artifact: {
+          jobId,
+          nodeId,
+          filename: entry,
+          mediaUrl,
+          providerId: jobMeta?.providerId || 'web-bridge',
+        },
+        now: Date.now(),
+      });
+      ledger = settled.ledger;
+      ledgerDirty = true;
+
+      const isCandidateOnly = settled.disposition === 'candidate_only';
+      const isBasisMismatch = settled.reason === 'BASIS_MISMATCH';
+
+      const take = {
+        id: takeId,
+        source: 'WEB_BRIDGE',
+        providerId: jobMeta?.providerId || 'web-bridge',
         jobId,
-        nodeId,
+        receiptId: settled.receipt.receiptId,
         filename: entry,
         mediaUrl,
-        providerId: jobMeta?.providerId || 'web-bridge',
-      },
-      now: Date.now(),
-    });
-    ledger = settled.ledger;
-    ledgerDirty = true;
-
-    const isCandidateOnly = settled.disposition === 'candidate_only';
-    const isBasisMismatch = settled.reason === 'BASIS_MISMATCH';
-
-    const take = {
-      id: takeId,
-      source: 'WEB_BRIDGE',
-      providerId: jobMeta?.providerId || 'web-bridge',
-      jobId,
-      receiptId: settled.receipt.receiptId,
-      filename: entry,
-      mediaUrl,
-      ingestedAt,
-      disposition: settled.disposition,
-      promotedToKeep: settled.promotedToKeep,
-      basisMismatch: isBasisMismatch,
-      mismatchReason: isBasisMismatch ? 'BASIS_MISMATCH' : null,
-      submittedBasisHash: submittedBasisHash || null,
-      currentBasisHash: currentBasisHash || null,
-    };
-    node.data.takes.push(take);
-
-    if (settled.promotedToKeep) {
-      node.data.activeTakeId = take.id;
-      node.data.keptTakeId = take.id;
-      keptCount += 1;
-    } else {
-      if (!Array.isArray(node.data.candidates)) node.data.candidates = [];
-      node.data.candidates.push({
-        takeId: take.id,
-        jobId,
-        filename: entry,
-        receiptId: settled.receipt.receiptId,
-        reason: settled.reason,
+        ingestedAt,
+        disposition: settled.disposition,
+        promotedToKeep: settled.promotedToKeep,
+        basisMismatch: isBasisMismatch,
+        mismatchReason: isBasisMismatch ? 'BASIS_MISMATCH' : null,
         submittedBasisHash: submittedBasisHash || null,
         currentBasisHash: currentBasisHash || null,
-        recordedAt: ingestedAt,
+      };
+      node.data.takes.push(take);
+
+      if (settled.promotedToKeep) {
+        node.data.activeTakeId = take.id;
+        node.data.keptTakeId = take.id;
+        keptCount += 1;
+      } else {
+        if (!Array.isArray(node.data.candidates)) node.data.candidates = [];
+        node.data.candidates.push({
+          takeId: take.id,
+          jobId,
+          filename: entry,
+          receiptId: settled.receipt.receiptId,
+          reason: settled.reason,
+          submittedBasisHash: submittedBasisHash || null,
+          currentBasisHash: currentBasisHash || null,
+          recordedAt: ingestedAt,
+        });
+        if (isCandidateOnly) candidatesCount += 1;
+      }
+
+      if (jobMeta) {
+        jobMeta.status = settled.promotedToKeep ? 'ingested' : 'candidate_only';
+        jobMeta.disposition = settled.disposition;
+        jobMeta.settleReason = settled.reason;
+        jobMeta.settlementReceiptId = settled.receipt.receiptId;
+        jobMeta.ingestedFile = entry;
+        jobMeta.ingestedAt = ingestedAt;
+        atomicWriteJson(jobFile, jobMeta);
+      }
+
+      ingested.push({
+        nodeId,
+        targetId,
+        jobId,
+        filename: entry,
+        take,
+        disposition: settled.disposition,
+        promotedToKeep: settled.promotedToKeep,
+        preservedExistingKeep: settled.preservedExistingKeep,
+        reason: settled.reason,
+        settlementReceiptId: settled.receipt.receiptId,
       });
-      if (isCandidateOnly) candidatesCount += 1;
     }
 
-    if (jobMeta) {
-      jobMeta.status = settled.promotedToKeep ? 'ingested' : 'candidate_only';
-      jobMeta.disposition = settled.disposition;
-      jobMeta.settleReason = settled.reason;
-      jobMeta.settlementReceiptId = settled.receipt.receiptId;
-      jobMeta.ingestedFile = entry;
-      jobMeta.ingestedAt = ingestedAt;
-      atomicWriteJson(jobFile, jobMeta);
+    if (ledgerDirty) {
+      saveReceiptsLedger(dataDir, dirs.projectId, ledger);
     }
-
-    ingested.push({
-      nodeId,
-      targetId,
-      jobId,
-      filename: entry,
-      take,
-      disposition: settled.disposition,
-      promotedToKeep: settled.promotedToKeep,
-      preservedExistingKeep: settled.preservedExistingKeep,
-      reason: settled.reason,
-      settlementReceiptId: settled.receipt.receiptId,
-    });
-  }
-
-  if (ledgerDirty) {
-    saveReceiptsLedger(dataDir, dirs.projectId, ledger);
-  }
+    return { ok: true };
+  });
+  if (!scanLockResult || !scanLockResult.ok) return scanLockResult;
 
   let newRevision = Number(proj.revision || 0);
   if (ingested.length > 0) {

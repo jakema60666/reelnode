@@ -174,6 +174,29 @@ function pushHistory() {
   saveLocal();
 }
 
+function setSaveIndicatorState(kind, detail) {
+  const ind = typeof document !== 'undefined' ? document.getElementById('saveIndicator') : null;
+  if (!ind) return;
+  if (ind.classList && typeof ind.classList.remove === 'function') {
+    ind.classList.remove('is-saving', 'is-saved', 'is-error');
+  }
+  if (ind.dataset) ind.dataset.saveState = kind || 'saved';
+  if (kind === 'saving') {
+    ind.textContent = detail || '保存中…';
+    if (ind.classList && typeof ind.classList.add === 'function') ind.classList.add('is-saving');
+    if (ind.style) ind.style.color = '';
+  } else if (kind === 'error') {
+    ind.textContent = detail || '保存失败（存储已满）';
+    if (ind.classList && typeof ind.classList.add === 'function') ind.classList.add('is-error');
+    if (ind.style) ind.style.color = '#f87171';
+  } else {
+    const now = new Date();
+    ind.textContent = detail || `已保存 ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+    if (ind.classList && typeof ind.classList.add === 'function') ind.classList.add('is-saved');
+    if (ind.style) ind.style.color = '';
+  }
+}
+
 function saveLocal() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -186,14 +209,9 @@ function saveLocal() {
       nextId: state.nextId,
       referenceMeta: typeof buildReferenceMetaForSave === 'function' ? buildReferenceMetaForSave() : undefined,
     }));
-    const ind = document.getElementById('saveIndicator');
-    if (ind) {
-      const now = new Date();
-      ind.textContent = `已保存 ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
-    }
+    setSaveIndicatorState('saved');
   } catch (e) {
-    const ind = document.getElementById('saveIndicator');
-    if (ind) ind.textContent = '存储已满';
+    setSaveIndicatorState('error', '保存失败（存储已满）');
   }
 }
 

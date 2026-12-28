@@ -257,6 +257,7 @@ function getNodePromptText(node) {
   if (!node || !node.data) return '';
   const parts = [];
   if (node.data.prompt) parts.push(String(node.data.prompt));
+  if (node.data.refinePrompt) parts.push(String(node.data.refinePrompt));
   if (node.data.storyPrompt) parts.push(String(node.data.storyPrompt));
   if (node.data.caption) parts.push(String(node.data.caption));
   if (Array.isArray(node.data.shots)) {

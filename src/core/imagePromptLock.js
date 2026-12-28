@@ -18,6 +18,9 @@
  *    lock blocks and 8-char FNV-1a fingerprints (`lockHash`) across shots.
  */
 
+import { ANTI_SPLIT_NEGATIVE_PROMPT } from './protocolPromptCompiler.js';
+export { ANTI_SPLIT_NEGATIVE_PROMPT };
+
 export const CHAR_LOCK_BLOCK_REGEX = /\[\[CHAR_LOCK:[\s\S]*?\]\]/gi;
 export const SCENE_LOCK_BLOCK_REGEX = /\[\[SCENE_LOCK:[\s\S]*?\]\]/gi;
 // PROP_LOCK regex exported below with resolvePropLock
@@ -847,10 +850,29 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
 
   const contractValidation = validatePromptContracts(prompt, {
     kind: opts.contractKind || 'image',
+    ...(opts.propLocks !== undefined ? { propLocks: opts.propLocks } : {}),
+    ...(opts.props !== undefined ? { props: opts.props } : {}),
+    ...(opts.propCount !== undefined ? { propCount: opts.propCount } : {}),
+    ...(opts.hasProps !== undefined ? { hasProps: opts.hasProps } : {}),
+    ...(opts.refCount !== undefined ? { refCount: opts.refCount } : {}),
+    ...(opts.referenceImages !== undefined ? { referenceImages: opts.referenceImages } : {}),
+    ...(opts.refSlots !== undefined ? { refSlots: opts.refSlots } : {}),
+    ...(opts.isGridSheet !== undefined ? { isGridSheet: opts.isGridSheet } : {}),
+    ...(opts.sheetType !== undefined ? { sheetType: opts.sheetType } : {}),
+    ...(opts.era !== undefined ? { era: opts.era } : {}),
   });
 
+  const locksOk = missing.length === 0;
+  const contractsOk = contractValidation.ok;
+  const allOk = locksOk && contractsOk;
+
   return {
-    ok: missing.length === 0,
+    // `ok` keeps legacy lock-only meaning (see r89-07); callers that need
+    // combined status should read `allOk` or check `locksOk` / `contractsOk`.
+    ok: locksOk,
+    locksOk,
+    contractsOk,
+    allOk,
     consistencyScore,
     totalChecks,
     passedChecks,
@@ -970,9 +992,100 @@ export function resolvePropLock(refOrObj, context = {}) {
   const block = name ? `[[PROP_LOCK: ${name} | 材质:${material||'待填'} | 颜色:${color||'待填'} | 尺寸:${size||'待填'}${wear?` | 磨损:${wear}`:''} | #${lockHash}]]` : '';
   return { name, material, color, size, wear, missingFields, complete: missingFields.length===0, lockHash, block };
 }
-export function buildPropSheetPrompt(prop = {}) {
-  const lock = resolvePropLock(prop);
-  return `${lock.block}\n纯白背景单品静物，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${lock.name}，材质${lock.material||'待填'}，颜色${lock.color||'待填'}，尺寸${lock.size||'待填'}。No text, no watermark.`;
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripNamesFromText(text, namedEntries, field, warnings, strippedTerms) {
+  let out = cleanStr(text);
+  if (!out || !namedEntries.length) return out;
+  for (const { category, term } of namedEntries) {
+    const re = new RegExp(escapeRegExp(term), 'gi');
+    if (re.test(out)) {
+      out = out.replace(re, '');
+      strippedTerms.push({ category, term, field });
+      warnings.push({
+        code: 'PROP_SHEET_PROPER_NOUN_STRIPPED',
+        severity: 'warning',
+        category,
+        term,
+        field,
+        message: `道具白模图已剥离${category === 'character' ? '角色' : category === 'place' ? '地点' : '组织'}专有名词「${term}」（字段：${field}）`,
+      });
+    }
+  }
+  return out
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Builds a prop white-model reference sheet prompt with proper-noun isolation
+ * (strips characterNames / placeNames / orgNames and emits warnings) and strict
+ * zero-support-surface constraints (no tabletop, floor, shadow, reflection, bokeh).
+ * Never labels a solo prop sheet as "次要环境元素".
+ */
+export function buildPropSheetPromptDetailed(prop = {}, opts = {}) {
+  const characterNames = uniqueStrings([
+    ...(Array.isArray(opts.characterNames) ? opts.characterNames : []),
+    ...(Array.isArray(prop.characterNames) ? prop.characterNames : []),
+  ].map(stripAt));
+  const placeNames = uniqueStrings([
+    ...(Array.isArray(opts.placeNames) ? opts.placeNames : []),
+    ...(Array.isArray(prop.placeNames) ? prop.placeNames : []),
+  ].map(stripAt));
+  const orgNames = uniqueStrings([
+    ...(Array.isArray(opts.orgNames) ? opts.orgNames : []),
+    ...(Array.isArray(prop.orgNames) ? prop.orgNames : []),
+  ].map(stripAt));
+
+  const namedEntries = [
+    ...characterNames.map((term) => ({ category: 'character', term })),
+    ...placeNames.map((term) => ({ category: 'place', term })),
+    ...orgNames.map((term) => ({ category: 'org', term })),
+  ].sort((a, b) => b.term.length - a.term.length);
+
+  const warnings = [];
+  const strippedTerms = [];
+
+  const sanitizedProp = {
+    ...prop,
+    name: stripNamesFromText(prop.name || prop.propId || prop.id || '', namedEntries, 'name', warnings, strippedTerms),
+    material: stripNamesFromText(prop.material || '', namedEntries, 'material', warnings, strippedTerms),
+    color: stripNamesFromText(prop.color || '', namedEntries, 'color', warnings, strippedTerms),
+    size: stripNamesFromText(prop.size || prop.scale || '', namedEntries, 'size', warnings, strippedTerms),
+    wear: stripNamesFromText(prop.wear || prop.condition || '', namedEntries, 'wear', warnings, strippedTerms),
+  };
+  const description = stripNamesFromText(
+    prop.description || prop.notes || prop.extra || '',
+    namedEntries,
+    'description',
+    warnings,
+    strippedTerms,
+  );
+
+  const lock = resolvePropLock(sanitizedProp);
+  const propLabel = lock.name || '未命名道具';
+  const lines = [
+    ...(lock.block ? [lock.block] : []),
+    `单一无缝纯白棚拍背景单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${lock.material || '待填'}，颜色${lock.color || '待填'}，尺寸${lock.size || '待填'}${lock.wear ? `，磨损${lock.wear}` : ''}${description ? `，特征：${description}` : ''}。No text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
+  ];
+
+  return {
+    prompt: lines.join('\n'),
+    lock,
+    warnings,
+    strippedTerms,
+  };
+}
+
+export function buildPropSheetPrompt(prop = {}, opts = {}) {
+  const detailed = buildPropSheetPromptDetailed(prop, opts);
+  if (opts && opts.detailed === true) return detailed;
+  return detailed.prompt;
 }
 export function validateSceneSheetPrompt(prompt = '') {
   const text = cleanStr(prompt); const issues = [];
@@ -992,10 +1105,10 @@ export function markShotStaleOnActionChange(prevShot = {}, nextShot = {}) {
 }
 
 /* ---------------------------------------------------------------------------
- * Prompt 契约三件（单一事实来源 SSOT / R89 P1）
- *  1. 道具真实比例与次要元素铁律（写入首帧/视频提示词模板）
- *  2. 多参考图防分屏负向词（禁止分屏/拼贴/多宫格/边框，[图N] 只作参考不拼版）
- *  3. 同镜首帧→尾帧运镜演化（镜头从首帧演化到尾帧、主体动作连续，防定格防跳切）
+ * Prompt 契约三件（单一事实来源 SSOT / R89 P1 + R92 门控收口）
+ *  1. 道具真实比例与角色唯一主焦点铁律（仅 propLocks.length > 0 注入，含时代自适应尺度 + 现代套话检出）
+ *  2. 多参考图防分屏负向词（仅 refCount > 1 && !isGridSheet 注入，机检兼容 {{ref N}} 与英文 no split panels）
+ *  3. 同镜首帧→尾帧运镜演化（static 固定镜豁免；并提供 buildLastFramePrompt 纯函数）
  * ------------------------------------------------------------------------- */
 
 export const PROMPT_CONTRACTS = Object.freeze({
@@ -1003,7 +1116,7 @@ export const PROMPT_CONTRACTS = Object.freeze({
     id: 'prop_scale_secondary',
     label: '道具真实比例与次要元素铁律',
     appliesTo: Object.freeze(['image', 'video']),
-    text: '道具真实比例铁律：道具严格按真实物理尺寸比例与人物手部及身形比例呈现，严禁夸大或畸变；次要元素与背景物件保持克制，不抢主体视觉焦点。',
+    text: '道具真实比例铁律：道具严格按真实物理尺寸比例与人物手部及身形比例呈现，严禁夸大畸变或反客为主；角色为唯一首要视觉焦点，次要元素与背景物件保持克制，不抢主体视觉焦点。',
   }),
   antiSplitScreen: Object.freeze({
     id: 'anti_split_screen',
@@ -1019,13 +1132,167 @@ export const PROMPT_CONTRACTS = Object.freeze({
   }),
 });
 
+const ANCIENT_ERA_RE = /(?:古代|古装|古风|仙侠|武侠|修仙|玄幻|宫廷|江湖|宗门|汉服|长衫|长袍|短打|客栈|大殿|驿站|案几|书卷|竹简|衙门|朝堂|前朝|ancient|period|wuxia|xianxia|dynasty|historical)/i;
+const MODERN_ERA_RE = /(?:现代|当代|都市|写字楼|电梯|地铁|高铁|办公室|公寓|商场|咖啡馆|学校|医院|街道|汽车|赛博|未来|科幻|modern|contemporary|urban|cyberpunk|sci[- ]?fi)/i;
+
+/**
+ * Detects era hint ('ancient' | 'modern' | 'unknown') from explicit tag or text.
+ */
+export function detectEraFromText(text = '') {
+  const src = cleanStr(text);
+  if (!src) return 'unknown';
+  const isAncient = ANCIENT_ERA_RE.test(src);
+  const isModern = MODERN_ERA_RE.test(src);
+  if (isAncient && !isModern) return 'ancient';
+  if (isModern && !isAncient) return 'modern';
+  if (/^(?:ancient|period|wuxia|xianxia|historical|古装|古代|古风)$/i.test(src)) return 'ancient';
+  if (/^(?:modern|contemporary|urban|sci[- ]?fi|现代|都市|当代)$/i.test(src)) return 'modern';
+  return 'unknown';
+}
+
+const MODERN_PROP_BOILERPLATE_PATTERNS = Object.freeze([
+  { id: 'inch_on_coffee_table', label: '英寸平放于茶几上', regex: /\d*\s*英寸(?:的)?[^，。；\n]{0,12}(?:平放|摆放|置于|放在)(?:于|在)?茶几上/gi },
+  { id: 'remote_control', label: '遥控器', regex: /遥控器/g },
+  { id: 'lcd_tv', label: '液晶电视', regex: /(?:液晶电视|智能电视|电视机)/g },
+  { id: 'coffee_table', label: '茶几', regex: /现代茶几|玻璃茶几|茶几上/g },
+  { id: 'smartphone', label: '智能手机', regex: /(?:智能手机|iPhone|手机屏幕|充电器|数据线)/gi },
+  { id: 'appliance_misc', label: '现代家电', regex: /(?:微波炉|电饭煲|空调遥控|路由器|Wi[- ]?Fi|蓝牙音箱)/gi },
+]);
+
+/**
+ * Detects modern prop boilerplate phrases that often leak from generic templates
+ * into period/ancient shots.
+ */
+export function detectModernPropBoilerplate(text = '') {
+  const src = cleanStr(text);
+  if (!src) return { hasHits: false, hits: [], matches: [] };
+  const matches = [];
+  for (const pat of MODERN_PROP_BOILERPLATE_PATTERNS) {
+    const found = src.match(pat.regex);
+    if (found && found.length > 0) {
+      for (const m of found) {
+        matches.push({ id: pat.id, label: pat.label, text: m });
+      }
+    }
+  }
+  return {
+    hasHits: matches.length > 0,
+    hits: uniqueStrings(matches.map((m) => m.text)),
+    matches,
+  };
+}
+
+/**
+ * Strips cross-era modern prop boilerplate from text (preserving all appearance
+ * words and surrounding sentences).
+ */
+export function stripModernPropBoilerplate(text = '') {
+  let out = cleanStr(text);
+  const removed = [];
+  if (!out) return { text: '', removed };
+  for (const pat of MODERN_PROP_BOILERPLATE_PATTERNS) {
+    const re = new RegExp(pat.regex.source, pat.regex.flags);
+    out = out.replace(re, (m) => {
+      removed.push(m);
+      return '';
+    });
+  }
+  out = out
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return { text: out, removed: uniqueStrings(removed) };
+}
+
+/**
+ * Compiles an era-adaptive prop scale & character-focus contract line.
+ */
+export function formatPropScaleContract({ era = '', propNames = [], contextText = '' } = {}) {
+  const resolvedEra = detectEraFromText(era || '') !== 'unknown'
+    ? detectEraFromText(era)
+    : detectEraFromText(contextText);
+  const propHint = Array.isArray(propNames) && propNames.length > 0
+    ? `（${uniqueStrings(propNames).slice(0, 4).join('、')}）`
+    : '';
+  const scaleGuide = resolvedEra === 'ancient'
+    ? '按古代案几、书卷、器皿与掌心真实物理尺度自然陈设或持握，严禁无故立起或夸大占主导'
+    : resolvedEra === 'modern'
+      ? '按现代桌面、边桌、手掌与日常物件真实物理比例自然放置或持握，严禁夸张放大占主导'
+      : '严格按真实物理尺寸比例与人物手部及身形比例呈现，严禁夸大畸变或反客为主';
+  return `道具真实比例铁律${propHint}：道具${scaleGuide}；角色为唯一首要视觉焦点，次要元素与背景物件保持克制，不抢主体视觉焦点。`;
+}
+
+const GRID_SHEET_RE = /(?:四视图|三视图|九宫格|多视图|多宫格|设定表|角色设定图|场景设定图|turnaround|character\s*sheet|scene\s*sheet|grid\s*sheet|model\s*sheet|ref\s*sheet|4[- ]?view|9[- ]?grid)/i;
+
+/**
+ * Detects whether the current generation target is a multi-panel reference/grid
+ * sheet (where anti-split rules would conflict with the intended layout).
+ */
+export function isGridSheetContext(ctx = {}) {
+  if (!ctx || typeof ctx !== 'object') return false;
+  if (ctx.isGridSheet === true || ctx.gridSheet === true || ctx.isSheet === true) return true;
+  if (ctx.isGridSheet === false) return false;
+  const sheetType = cleanStr(ctx.sheetType || '');
+  if (sheetType && /(?:character|scene|prop|turnaround|four_view|nine_grid|grid|sheet)/i.test(sheetType)) return true;
+  const probe = [ctx.camera, ctx.composition, ctx.shotType, ctx.prompt, ctx.title].filter(Boolean).join(' ');
+  return GRID_SHEET_RE.test(probe);
+}
+
+const STATIC_CAMERA_EXACT_RE = /(?:static|fixed|locked[-_\s]*off|tripod|固定|定格|静止|机位不动|三脚架固定)/i;
+const DYNAMIC_CAMERA_RE = /(?:push|pull|dolly|zoom|pan|tilt|track|orbit|arc|handheld|shake|whip|推镜|缓推|推进|急推|前推|慢推|推近|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|跟拍|横移|环绕|弧线|绕拍|手持|晃动|微摇|摇晃|旋转)/i;
+
+/**
+ * Canonical movement classifier: 'push' | 'pull' | 'handheld' | 'pan' | 'orbit' | 'static'.
+ */
+export function normalizeMovementType(raw = '') {
+  const s = cleanStr(raw);
+  if (!s) return 'static';
+  if (/(?:orbit|arc|环绕|弧线|绕拍|旋转镜)/i.test(s)) return 'orbit';
+  if (/(?:handheld|shake|手持|晃动|摇晃|颤动)/i.test(s)) return 'handheld';
+  if (/(?:push(?:[-_\s]*in)?|dolly[-_\s]*in|zoom[-_\s]*in|缓推|推进|推镜|急推|前推|慢推|推近|拉近)/i.test(s)) return 'push';
+  if (/(?:pull(?:[-_\s]*out)?|dolly[-_\s]*out|zoom[-_\s]*out|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉)/i.test(s)) return 'pull';
+  if (/(?:pan|tilt|track(?:ing)?|whip|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|俯仰摇|横移|跟拍|微摇)/i.test(s)) return 'pan';
+  if (STATIC_CAMERA_EXACT_RE.test(s)) return 'static';
+  return 'static';
+}
+
+/**
+ * Returns true when camera/movement describes a static locked-off shot.
+ * Compound moving labels like "固定视角缓推" return false.
+ */
+export function isStaticCamera(cameraOrMovement = '') {
+  const s = cleanStr(cameraOrMovement);
+  if (!s) return false;
+  if (DYNAMIC_CAMERA_RE.test(s)) return false;
+  return STATIC_CAMERA_EXACT_RE.test(s);
+}
+
 /**
  * 基于 SSOT 构造首帧→尾帧运镜演化契约句（可带入本镜真实起止机位描述）。
+ * static 固定镜豁免：返回 ''，避免与“固定机位”语义自相矛盾。
  */
-export function formatFirstToLastMotionRule({ startCamera = '', endCamera = '', evolution = '' } = {}) {
+export function formatFirstToLastMotionRule({
+  startCamera = '',
+  endCamera = '',
+  evolution = '',
+  movement = '',
+  isStatic = undefined,
+} = {}) {
   const start = cleanStr(startCamera);
   const end = cleanStr(endCamera);
   const evo = cleanStr(evolution);
+  const move = cleanStr(movement);
+
+  const staticExempt = isStatic === true
+    || (
+      isStatic !== false
+      && !evo
+      && (!end || end === start)
+      && (isStaticCamera(move) || (!move && isStaticCamera(start)))
+    );
+  if (staticExempt) return '';
+
   if (evo) {
     return `首帧→尾帧运镜演化：${evo}，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
   }
@@ -1038,28 +1305,216 @@ export function formatFirstToLastMotionRule({ startCamera = '', endCamera = '', 
   return PROMPT_CONTRACTS.firstToLastMotion.text;
 }
 
-/**
- * 返回指定提示词类型（'image' | 'video'）的标准契约模板行数组（SSOT）。
- */
-export function getPromptContractLines(kind = 'image', motionCtx = {}) {
-  if (kind === 'video') {
-    return [
-      PROMPT_CONTRACTS.propScaleSecondary.text,
-      PROMPT_CONTRACTS.antiSplitScreen.text,
-      formatFirstToLastMotionRule(motionCtx),
-    ];
-  }
-  return [
-    PROMPT_CONTRACTS.propScaleSecondary.text,
-    PROMPT_CONTRACTS.antiSplitScreen.text,
-  ];
+function resolveContractGating(ctx = {}) {
+  const hasPropSignal = ctx.propLocks !== undefined
+    || ctx.props !== undefined
+    || ctx.propCount !== undefined
+    || ctx.hasProps !== undefined;
+  let propCount = 0;
+  if (Array.isArray(ctx.propLocks)) propCount = ctx.propLocks.length;
+  else if (Array.isArray(ctx.props)) propCount = ctx.props.length;
+  else if (Number.isFinite(Number(ctx.propCount))) propCount = Number(ctx.propCount);
+  else if (ctx.hasProps === true) propCount = 1;
+  const needPropScale = hasPropSignal ? propCount > 0 : false;
+
+  const hasRefSignal = ctx.refCount !== undefined
+    || ctx.referenceImages !== undefined
+    || ctx.refSlots !== undefined
+    || ctx.isGridSheet !== undefined
+    || ctx.gridSheet !== undefined
+    || ctx.isSheet !== undefined
+    || ctx.sheetType !== undefined;
+  let refCount = 0;
+  if (ctx.refCount !== undefined && Number.isFinite(Number(ctx.refCount))) refCount = Number(ctx.refCount);
+  else if (Array.isArray(ctx.referenceImages)) refCount = ctx.referenceImages.length;
+  else if (Array.isArray(ctx.refSlots)) refCount = ctx.refSlots.length;
+  const isGridSheet = isGridSheetContext(ctx);
+  const needAntiSplit = refCount > 1 && !isGridSheet;
+
+  const hasStaticSignal = ctx.isStatic !== undefined
+    || ctx.movement !== undefined
+    || ctx.camera !== undefined
+    || ctx.startCamera !== undefined;
+  const evo = cleanStr(ctx.evolution || '');
+  const start = cleanStr(ctx.startCamera || ctx.camera || '');
+  const end = cleanStr(ctx.endCamera || '');
+  const isStatic = ctx.isStatic === true
+    || (
+      ctx.isStatic !== false
+      && !evo
+      && (!end || end === start)
+      && (isStaticCamera(ctx.movement || '') || (!cleanStr(ctx.movement || '') && isStaticCamera(start)))
+    );
+  const needFirstToLast = !isStatic;
+
+  return {
+    hasPropSignal,
+    propCount,
+    needPropScale,
+    hasRefSignal,
+    refCount,
+    isGridSheet,
+    needAntiSplit,
+    hasStaticSignal,
+    isStatic,
+    needFirstToLast,
+  };
 }
 
-const PROP_REAL_SCALE_RE = /(?:道具.{0,12}(?:真实.{0,6}比例|真实尺寸|物理尺寸|尺寸比例)|真实物理尺寸比例|真实尺寸比例)/;
+/**
+ * 返回指定提示词类型（'image' | 'video'）的门控后契约模板行数组（SSOT）。
+ * - ① 道具真实比例：仅 propLocks.length > 0（或 props/propCount>0/hasProps:true）注入
+ * - ② 防分屏负向词：仅 refCount > 1 && !isGridSheet 注入
+ * - ③ 首帧→尾帧演化：仅 kind === 'video' 且非 static 固定镜注入
+ */
+export function getPromptContractLines(kind = 'image', ctx = {}) {
+  const safeCtx = ctx && typeof ctx === 'object' ? ctx : {};
+  const gate = resolveContractGating(safeCtx);
+  const lines = [];
+
+  if (gate.needPropScale) {
+    const useEraForm = Boolean(cleanStr(safeCtx.era || '') || (Array.isArray(safeCtx.propNames) && safeCtx.propNames.length > 0) || cleanStr(safeCtx.contextText || ''));
+    lines.push(useEraForm
+      ? formatPropScaleContract({
+        era: safeCtx.era || '',
+        propNames: safeCtx.propNames || [],
+        contextText: safeCtx.contextText || '',
+      })
+      : PROMPT_CONTRACTS.propScaleSecondary.text);
+  }
+
+  if (gate.needAntiSplit) {
+    lines.push(PROMPT_CONTRACTS.antiSplitScreen.text);
+  }
+
+  if (kind === 'video' && gate.needFirstToLast) {
+    const motionLine = formatFirstToLastMotionRule(safeCtx);
+    if (motionLine) lines.push(motionLine);
+  }
+
+  return lines;
+}
+
+const LAST_FRAME_EVOLUTION_MATRIX = Object.freeze({
+  push: Object.freeze({
+    subtle: '主体在画幅中的占比小幅增大，背景透视轻微压缩，主体五官/姿态保持连贯',
+    moderate: '主体占比明显增大、景别收紧一档，背景纵深压缩并略微收窄两侧环境',
+    strong: '镜头大幅推进至更近景别，主体成为压迫性视觉中心，背景强烈压缩、边缘元素自然出画',
+  }),
+  pull: Object.freeze({
+    subtle: '主体略微缩小，周边紧邻环境开始展露，保持空间轴线连续',
+    moderate: '主体占比明显减小、景别放宽一档，周围环境锚点与空间关系展开',
+    strong: '镜头大幅拉远至全景/远景尺度，大范围环境元素入画，突出人物与空间纵深关系',
+  }),
+  handheld: Object.freeze({
+    subtle: '机位呈现轻微呼吸式偏移，构图中心微幅松动，保持临场自然感',
+    moderate: '机位产生自然手持偏移与微倾，主体相对画幅位置有轻微位移呼吸',
+    strong: '连续手持跟移带来明显视角偏移与景别浮动，边缘元素动态微变，强化纪实动感',
+  }),
+  pan: Object.freeze({
+    subtle: '机位小幅摇移，一侧画幅边缘元素略微进出，视线方向自然过渡',
+    moderate: '机位平稳横摇/移镜，原侧边缘元素出画、新侧环境锚点清晰入画',
+    strong: '大幅度摇移完成空间或主体重心转移，起落画幅背景布局明显切换',
+  }),
+  orbit: Object.freeze({
+    subtle: '机位小幅弧线环绕，主体侧脸与肩部透视轻转，前景微有视差',
+    moderate: '机位绕主体中幅弧线移动，主体受光面与前后景视差明显重组',
+    strong: '大角度弧线环绕切换至新象限视角，背景方位全面转换，保持主体形态连续',
+  }),
+  static: Object.freeze({
+    static: '固定机位稳定取景，豁免强制景别演化；仅允许主体呼吸微动、衣袂轻摆及光影细微延续',
+  }),
+});
+
+/**
+ * Pure function: compiles a same-shot last-frame still-image prompt from the
+ * shot and movement × durationSec framing evolution mapping.
+ * Deliberately does NOT enforce a 100%-identical-composition hard lock so
+ * camera motion has realistic breathing room while preserving identity/scene locks.
+ */
+export function buildLastFramePrompt(shot = {}, opts = {}) {
+  const s = shot && typeof shot === 'object' ? shot : {};
+  const rawMove = cleanStr(opts.movement || s.movement || s.camera || s.shotType || s.shot_type || '');
+  const movement = normalizeMovementType(rawMove);
+  const durRaw = Number(opts.durationSec ?? s.durationSec ?? s.duration ?? 4);
+  const durationSec = Number.isFinite(durRaw) && durRaw > 0 ? durRaw : 4;
+  const isStatic = movement === 'static';
+  const intensityTier = isStatic
+    ? 'static'
+    : durationSec <= 3
+      ? 'subtle'
+      : durationSec <= 6
+        ? 'moderate'
+        : 'strong';
+
+  const evolutionRule = LAST_FRAME_EVOLUTION_MATRIX[movement][intensityTier];
+  const startCamera = cleanStr(opts.startCamera || s.camera || s.shotSize || '首帧机位');
+  const endCamera = cleanStr(opts.endCamera || s.endFrameCamera || (isStatic ? startCamera : `${startCamera}→${movement}落点`));
+
+  const locksPreserved = [];
+  const firstPrompt = cleanStr(opts.firstFramePrompt || s.image_prompt || '');
+  if (firstPrompt) {
+    const existingLocks = firstPrompt.match(/\[\[(?:SCENE_LOCK|CHAR_LOCK|PROP_LOCK):[\s\S]*?\]\]/gi) || [];
+    locksPreserved.push(...uniqueStrings(existingLocks));
+  }
+  const sceneText = cleanStr(s.scene || s.location || opts.scene || '');
+  const chars = Array.isArray(s.characters)
+    ? uniqueStrings(s.characters.map((c) => (typeof c === 'string' ? c : c?.name || '')).filter(Boolean))
+    : [];
+  const endAction = cleanStr(opts.endAction || s.endAction || s.exitAction || s.action || s.firstFrameAction || '');
+  const lighting = cleanStr(opts.lighting || s.lighting || s.lighting_style || s.atmosphere || '');
+
+  const lines = [
+    '[尾帧静态画面 / last_frame_prompt]',
+    ...locksPreserved,
+    ...(sceneText ? [`场景锚点：${sceneText}`] : []),
+    ...(chars.length > 0 ? [`出场人物：${chars.join(' ')}`] : []),
+    `运镜与时长：${movement} × ${durationSec}s（强度档：${intensityTier}，起：${startCamera} → 落：${endCamera}）`,
+    `景别演化指引：${evolutionRule}`,
+    ...(endAction ? [`尾帧落点姿态：${endAction}`] : []),
+    ...(lighting ? [`光影延续：${lighting}`] : []),
+    isStatic
+      ? '尾帧约束：保持角色外貌服装与场景核心锚点连续一致，固定机位静止落点，无多余动态残影。'
+      : '尾帧约束：保持角色外貌服装、核心站位关系与场景锚点连续一致，允许随运镜自然产生景别、视差与背景元素进出变化（不做死板同构图锁死），无动态残影与过程拖影。',
+  ];
+
+  const refCount = Number.isFinite(Number(opts.refCount)) ? Number(opts.refCount) : (chars.length + (sceneText ? 1 : 0) + (firstPrompt ? 1 : 0));
+  const propCount = Array.isArray(opts.propLocks)
+    ? opts.propLocks.length
+    : (Array.isArray(s.props) ? s.props.length : 0);
+  const contractLines = getPromptContractLines('image', {
+    propCount,
+    refCount,
+    isGridSheet: isGridSheetContext({ ...opts, camera: rawMove }),
+    era: opts.era || s.era || '',
+    contextText: [sceneText, endAction].filter(Boolean).join(' '),
+  });
+  lines.push(...contractLines);
+
+  return {
+    movement,
+    durationSec,
+    intensityTier,
+    isStatic,
+    evolutionRule,
+    endFrameGuidance: evolutionRule,
+    startCamera,
+    endCamera,
+    locksPreserved,
+    prompt: lines.join('\n'),
+  };
+}
+
+const PROP_REAL_SCALE_RE = /(?:道具.{0,16}(?:真实.{0,6}比例|真实尺寸|物理尺寸|物理尺度|尺寸比例)|真实物理尺寸比例|真实物理尺度|真实尺寸比例)/;
 const SECONDARY_ELEMENT_RE = /(?:次要元素|背景物件|次要物件).{0,16}(?:不抢|克制|弱化|不压过|主次分明)/;
-const ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)/;
+const ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)|\bno\s+(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b/i;
 const ANTI_SPLIT_TERMS = ['分屏', '拼贴', '多宫格', '边框'];
-const REF_ONLY_RE = /(?:\[图\s*(?:N|\d+)\]|图\s*(?:N|\d+)|参考图).{0,12}(?:只作|仅作|仅用于|不拼版|不拼贴|参考)/;
+const ANTI_SPLIT_EN_TERMS = [
+  'split panel', 'side-by-side', 'collage', 'diptych', 'triptych',
+  'grid layout', 'multiple panels', 'comparison view', 'composite image', 'two images in one frame',
+];
+const REF_ONLY_RE = /(?:\[图\s*(?:N|\d+)\]|图\s*(?:N|\d+)|参考图|\{\{\s*ref\s*(?:N|\d+)\s*\}\}).{0,20}(?:只作|仅作|仅用于|不拼版|不拼贴|参考|only\s+as\s+ref|for\s+reference|no\s+collage|no\s+split)/i;
+const EN_NO_SPLIT_PANELS_RE = /\bno\s+split\s+panels?\b/i;
 const FIRST_TO_LAST_EVO_RE = /(?:首帧\s*(?:→|->|到|至)\s*尾帧|从首帧.{0,20}尾帧).{0,24}(?:运镜|演化|过渡|衔接|连续)|运镜演化/;
 const MOTION_CONT_RE = /(?:连续|连贯|衔接)/;
 const ANTI_FREEZE_CUT_RE = /(?:防定格|禁止定格|严禁定格|不定格|防跳切|禁止跳切|严禁跳切|不跳切|防冻结)/;
@@ -1067,13 +1522,26 @@ const ANTI_FREEZE_CUT_RE = /(?:防定格|禁止定格|严禁定格|不定格|防
 /**
  * 机检 prompt 契约三件是否存在；缺失时返回明确警告（不阻塞生成，ok=false）。
  * - opts.kind: 'image'（查 ①②）| 'video'（查 ①②③）| 'both'（默认，查 ①②③）
+ * - 可选门控参数（传入时生效，未传时维持全量校验兼容旧调用）：
+ *   propLocks/props/propCount/hasProps、refCount/referenceImages/refSlots/isGridSheet、
+ *   isStatic/movement/camera/startCamera
+ * - 额外检测跨时代现代道具套话（当 era 为 ancient/period 或 checkModernProps:true 时告警）
  */
 export function validatePromptContracts(text = '', opts = {}) {
   const kind = cleanStr(opts.kind || 'both').toLowerCase();
   const src = cleanStr(text);
-  const required = kind === 'image'
-    ? ['prop_scale_secondary', 'anti_split_screen']
-    : ['prop_scale_secondary', 'anti_split_screen', 'first_to_last_motion'];
+  const gate = resolveContractGating(opts);
+
+  const required = [];
+  if (!gate.hasPropSignal || gate.needPropScale) {
+    required.push('prop_scale_secondary');
+  }
+  if (!gate.hasRefSignal || gate.needAntiSplit) {
+    required.push('anti_split_screen');
+  }
+  if (kind !== 'image' && (!gate.hasStaticSignal || gate.needFirstToLast)) {
+    required.push('first_to_last_motion');
+  }
 
   const checks = {};
   const warnings = [];
@@ -1099,8 +1567,11 @@ export function validatePromptContracts(text = '', opts = {}) {
 
   if (required.includes('anti_split_screen')) {
     const hasNegDirective = ANTI_SPLIT_NEG_RE.test(src);
-    const matchedTerms = ANTI_SPLIT_TERMS.filter((t) => src.includes(t));
-    const hasRefOnly = REF_ONLY_RE.test(src);
+    const lowerSrc = src.toLowerCase();
+    const matchedZh = ANTI_SPLIT_TERMS.filter((t) => src.includes(t));
+    const matchedEn = ANTI_SPLIT_EN_TERMS.filter((t) => lowerSrc.includes(t));
+    const matchedTerms = [...matchedZh, ...matchedEn];
+    const hasRefOnly = REF_ONLY_RE.test(src) || EN_NO_SPLIT_PANELS_RE.test(src);
     const missingParts = [];
     if (!hasNegDirective || matchedTerms.length < 2) missingParts.push('anti_split_negative_terms');
     if (!hasRefOnly) missingParts.push('ref_slot_no_collage');
@@ -1112,7 +1583,7 @@ export function validatePromptContracts(text = '', opts = {}) {
         severity: 'warning',
         contractId: PROMPT_CONTRACTS.antiSplitScreen.id,
         missingParts,
-        message: `缺少「${PROMPT_CONTRACTS.antiSplitScreen.label}」（缺失：${missingParts.join('、')}）——应禁止分屏/拼贴/多宫格/边框并声明 [图N] 只作参考不拼版`,
+        message: `缺少「${PROMPT_CONTRACTS.antiSplitScreen.label}」（缺失：${missingParts.join('、')}）——应禁止分屏/拼贴/多宫格/边框并声明 [图N]/{{ref N}} 只作参考不拼版`,
       });
     }
   }
@@ -1134,6 +1605,23 @@ export function validatePromptContracts(text = '', opts = {}) {
         contractId: PROMPT_CONTRACTS.firstToLastMotion.id,
         missingParts,
         message: `缺少「${PROMPT_CONTRACTS.firstToLastMotion.label}」（缺失：${missingParts.join('、')}）——应描述镜头如何从首帧演化到尾帧、主体动作连续、防定格防跳切`,
+      });
+    }
+  }
+
+  const detectedEra = detectEraFromText(opts.era || '') !== 'unknown'
+    ? detectEraFromText(opts.era)
+    : detectEraFromText(`${opts.contextText || ''} ${src}`);
+  if (opts.checkModernProps === true || detectedEra === 'ancient') {
+    const mp = detectModernPropBoilerplate(src);
+    checks.modern_prop_boilerplate = { ok: !mp.hasHits, era: detectedEra, hits: mp.hits };
+    if (mp.hasHits) {
+      warnings.push({
+        code: 'modern_prop_boilerplate',
+        severity: 'warning',
+        era: detectedEra,
+        hits: mp.hits,
+        message: `检测到跨时代现代道具套话：${mp.hits.join('、')}（古代/古风场景应剥离或改写为符合时代的器物）`,
       });
     }
   }

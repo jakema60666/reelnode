@@ -5,6 +5,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { assertSafeSegment } from './securityR2.mjs';
 import { runEpisodeQc } from './episodeQc.mjs';
+import { buildSingleSlotAudioAlignment, probeAudioDurationSync } from './audioGraph.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -436,6 +437,16 @@ function normalizeClipInput(clips) {
         if (typeof c.shotId === 'string' && c.shotId.trim()) normalized.shotId = c.shotId.trim();
         if (typeof c.nodeId === 'string' && c.nodeId.trim()) normalized.nodeId = c.nodeId.trim();
         if (typeof c.trimMode === 'string' && c.trimMode.trim()) normalized.trimMode = c.trimMode.trim();
+        if (typeof c.audioPath === 'string' && c.audioPath.trim()) normalized.audioPath = c.audioPath.trim();
+        if (c.audioDurationSec !== undefined && c.audioDurationSec !== null && c.audioDurationSec !== '') {
+          const ad = Number(c.audioDurationSec);
+          if (Number.isFinite(ad) && ad > 0) normalized.audioDurationSec = ad;
+        }
+        if (typeof c.alignAudio === 'boolean') normalized.alignAudio = c.alignAudio;
+        if (typeof c.audioSlotRole === 'string' && c.audioSlotRole.trim()) normalized.audioSlotRole = c.audioSlotRole.trim();
+        if (typeof c.allowSlowdown === 'boolean') normalized.allowSlowdown = c.allowSlowdown;
+        if (c.maxAtempo !== undefined) normalized.maxAtempo = c.maxAtempo;
+        if (c.minAtempo !== undefined) normalized.minAtempo = c.minAtempo;
         return normalized;
       }
       return null;
@@ -475,10 +486,15 @@ export function buildEpisodeStitchArgs(spec = {}) {
   const hasDialogueStem = Boolean(dialogueStemPath);
   const hasAmbienceStem = Boolean(ambienceStemPath);
   const hasStems = hasDialogueStem || hasAmbienceStem;
-  const anyClipHasAudio = clips.some((c) => Boolean(c.hasAudio));
+  const anyClipHasAudio = clips.some((c) => Boolean(c.hasAudio || c.audioPath));
+  const useSlotAudioAlign = Boolean(
+    spec.audioSlotAlign === true
+    || spec.alignAudioSlots === true
+    || clips.some((c) => c.alignAudio === true || Boolean(c.audioPath) || c.audioDurationSec !== undefined)
+  );
   const useStemMix = hasStems;
-  const concatIncludesAudio = anyClipHasAudio && !hasDialogueStem;
-  const hasAudio = hasBgm || hasStems || anyClipHasAudio;
+  const concatIncludesAudio = (anyClipHasAudio || useSlotAudioAlign) && !hasDialogueStem;
+  const hasAudio = hasBgm || hasStems || anyClipHasAudio || useSlotAudioAlign;
   const dialogueVolume = clampVol(spec.dialogueVolume, 1.0);
   const ambienceVolume = clampVol(spec.ambienceVolume, 0.7);
   const bgmVolume = clampVol(spec.bgmVolume, 0.35);
@@ -513,6 +529,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
   const alignToSpec = spec.alignToSpec !== false;
 
   const args = ['-hide_banner', '-loglevel', 'error'];
+  const clipWindows = [];
 
   for (const clip of clips) {
     let effStart = toNonNegativeNum(clip.startSec);
@@ -528,6 +545,7 @@ export function buildEpisodeStitchArgs(spec = {}) {
       effStart = win.startSec ?? null;
       effDur = win.durationSec ?? null;
     }
+    clipWindows.push({ effStart, effDur });
     if (effStart !== null && effStart > 0) {
       args.push('-ss', formatSecArg(effStart));
     }
@@ -538,6 +556,22 @@ export function buildEpisodeStitchArgs(spec = {}) {
   }
 
   let nextInputIdx = clips.length;
+  const slotAudioInputIndices = [];
+  if (useSlotAudioAlign && !hasDialogueStem) {
+    for (let i = 0; i < clips.length; i += 1) {
+      const clip = clips[i];
+      if (clip.audioPath) {
+        slotAudioInputIndices.push(nextInputIdx);
+        args.push('-i', clip.audioPath);
+        nextInputIdx += 1;
+      } else {
+        slotAudioInputIndices.push(-1);
+      }
+    }
+  } else {
+    for (let i = 0; i < clips.length; i += 1) slotAudioInputIndices.push(-1);
+  }
+
   let dialogueInputIdx = -1;
   if (hasDialogueStem) {
     dialogueInputIdx = nextInputIdx;
@@ -568,6 +602,9 @@ export function buildEpisodeStitchArgs(spec = {}) {
 
   const filterParts = [];
   const concatInputs = [];
+  const slotAlignments = [];
+  const audioWarnings = [];
+  let hasOverLimitAudio = false;
   for (let i = 0; i < clips.length; i += 1) {
     filterParts.push(
       `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
@@ -575,7 +612,51 @@ export function buildEpisodeStitchArgs(spec = {}) {
       `fps=${fps},setsar=1,format=yuv420p[v${i}]`
     );
     if (concatIncludesAudio) {
-      if (clips[i].hasAudio) {
+      const slotAudioIdx = slotAudioInputIndices[i];
+      const clipSlotAlignEnabled = useSlotAudioAlign;
+      if (clipSlotAlignEnabled) {
+        const slotDur = toPositiveNum(clips[i].targetDurationSec)
+          ?? toPositiveNum(clipWindows[i]?.effDur)
+          ?? toPositiveNum(clips[i].durationSec)
+          ?? toPositiveNum(clips[i].probedDurationSec)
+          ?? 1;
+        const useSeparateAudio = slotAudioIdx >= 0;
+        const clipHasAudio = useSeparateAudio
+          ? (clips[i].hasAudio !== false)
+          : Boolean(clips[i].hasAudio);
+        const explicitAudioDur = clips[i].audioDurationSec !== undefined
+          ? clips[i].audioDurationSec
+          : (!useSeparateAudio && clips[i].hasAudio ? clips[i].probedDurationSec : null);
+        const aligned = buildSingleSlotAudioAlignment({
+          shotDurationSec: slotDur,
+          audioDurationSec: explicitAudioDur,
+          audioPath: useSeparateAudio ? clips[i].audioPath : undefined,
+          ffprobeBin: spec.ffprobeBin,
+          hasAudio: clipHasAudio,
+          inputLabel: useSeparateAudio ? `${slotAudioIdx}:a` : `${i}:a`,
+          outputLabel: `a${i}`,
+          slotRole: clips[i].audioSlotRole || 'dialogue',
+          sampleRate: 44100,
+          channelLayout: 'stereo',
+          maxAtempo: clips[i].maxAtempo ?? spec.maxAtempo,
+          minAtempo: clips[i].minAtempo ?? spec.minAtempo,
+          allowSlowdown: clips[i].allowSlowdown ?? spec.allowSlowdown,
+        });
+        slotAlignments.push(aligned);
+        if (Array.isArray(aligned.warnings) && aligned.warnings.length > 0) {
+          audioWarnings.push(...aligned.warnings.map((w) => ({ ...w, clipIndex: i, shotId: clips[i].shotId || null })));
+        }
+        if (aligned.overLimit && aligned.preserveFullDialogue) {
+          hasOverLimitAudio = true;
+        }
+        if (aligned.strategy === 'anullsrc') {
+          filterParts.push(aligned.filter);
+        } else {
+          // Ensure unified sample format/rate/channel layout for concat
+          const formatSuffix = 'aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo';
+          filterParts.push(aligned.filter.replace(/\[a\d+\]$/, `,${formatSuffix}[a${i}]`));
+        }
+      } else if (clips[i].hasAudio) {
         filterParts.push(
           `[${i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a${i}]`
         );
@@ -651,6 +732,8 @@ export function buildEpisodeStitchArgs(spec = {}) {
 
   if (useExplicitDuration) {
     args.push('-t', String(explicitDuration));
+  } else if (hasOverLimitAudio) {
+    // Preserve full dialogue when any slot exceeds maxAtempo (never hard-cut dialogue)
   } else if (useStemMix && allClipsHaveDuration && computedClipDuration > 0) {
     args.push('-t', computedClipDuration.toFixed(3));
   } else if ((hasBgm || hasStems) && (!anyClipHasAudio || hasDialogueStem)) {
@@ -669,6 +752,12 @@ export function buildEpisodeStitchArgs(spec = {}) {
     clipCount: clips.length,
     subtitleMode,
     hasAudio,
+    ...(useSlotAudioAlign ? {
+      audioSlotAlign: true,
+      hasOverLimitAudio,
+      slotAlignments,
+      warnings: audioWarnings,
+    } : {}),
   };
 }
 
@@ -968,6 +1057,22 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
       hasSpecOverride,
     });
 
+    let slotAudioPath = null;
+    let slotAudioDurationSec = clip.audioDurationSec;
+    let slotHasAudio = probe.hasAudio;
+    if (clip.audioPath) {
+      const checkedAudio = resolveSafeProjectInput(dataDir, rootInfo.projectId, String(clip.audioPath));
+      if (!checkedAudio.ok) return checkedAudio;
+      slotAudioPath = checkedAudio.path;
+      if (slotAudioDurationSec === undefined || slotAudioDurationSec === null || slotAudioDurationSec === '') {
+        const audioProbe = probeAudioDurationSync(slotAudioPath, { ffprobeBin });
+        slotHasAudio = audioProbe.hasAudio;
+        slotAudioDurationSec = audioProbe.durationSec;
+      } else {
+        slotHasAudio = true;
+      }
+    }
+
     resolvedClips.push({
       path: checked.path,
       relativePath: checked.relativePath,
@@ -976,9 +1081,16 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
       startSec: win.startSec,
       durationSec: win.durationSec,
       targetDurationSec: win.targetDurationSec,
-      hasAudio: probe.hasAudio,
+      hasAudio: slotHasAudio,
       probedDurationSec: probe.durationSec,
       trimMode: win.trimMode,
+      ...(slotAudioPath ? { audioPath: slotAudioPath } : {}),
+      ...(slotAudioDurationSec !== undefined ? { audioDurationSec: slotAudioDurationSec } : {}),
+      ...(typeof clip.alignAudio === 'boolean' ? { alignAudio: clip.alignAudio } : {}),
+      ...(clip.audioSlotRole ? { audioSlotRole: clip.audioSlotRole } : {}),
+      ...(clip.maxAtempo !== undefined ? { maxAtempo: clip.maxAtempo } : {}),
+      ...(clip.minAtempo !== undefined ? { minAtempo: clip.minAtempo } : {}),
+      ...(typeof clip.allowSlowdown === 'boolean' ? { allowSlowdown: clip.allowSlowdown } : {}),
     });
 
     clipReports.push({
@@ -1047,6 +1159,11 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
     subtitleMode: opts.subtitleMode,
     alignToSpec,
     trimMode,
+    audioSlotAlign: Boolean(opts.audioSlotAlign || opts.alignAudioSlots),
+    maxAtempo: opts.maxAtempo,
+    minAtempo: opts.minAtempo,
+    allowSlowdown: opts.allowSlowdown,
+    ffprobeBin,
   });
   if (!plan.ok) return plan;
 
@@ -1102,6 +1219,12 @@ export function previewRenderPlan(dataDir, projectId = 'default', opts = {}) {
     targetDurationSec: prep.targetDurationSec,
     durationReport: prep.durationReport,
     ffmpegArgs: prep.plan.args,
+    ...(prep.plan.audioSlotAlign ? {
+      audioSlotAlign: true,
+      hasOverLimitAudio: Boolean(prep.plan.hasOverLimitAudio),
+      slotAlignments: prep.plan.slotAlignments || [],
+      warnings: prep.plan.warnings || [],
+    } : {}),
   };
 }
 
@@ -1188,7 +1311,7 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
       : prep.plan.aspectRatio;
     const qcOverrides = opts.qc && typeof opts.qc === 'object' ? opts.qc : {};
     let qc = null;
-    const warnings = [];
+    const warnings = Array.isArray(prep.plan.warnings) ? [...prep.plan.warnings] : [];
     if (opts.runQc !== false && opts.qc !== false) {
       try {
         qc = await runEpisodeQc(dataDir, prep.projectId, {

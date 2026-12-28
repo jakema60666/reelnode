@@ -1,4 +1,9 @@
+import fs from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { escapeSrtPathForFfmpeg } from './securityR2.mjs';
+
+const execFileAsync = promisify(execFile);
 
 export const AUDIO_ATEMPO_STAGE_MIN = 0.5;
 export const AUDIO_ATEMPO_STAGE_MAX = 2.0;
@@ -6,9 +11,106 @@ export const AUDIO_DEFAULT_MAX_ATEMPO = 1.5;
 export const AUDIO_DEFAULT_MIN_ATEMPO = 0.5;
 export const AUDIO_DEFAULT_SAMPLE_RATE = 48000;
 export const AUDIO_DEFAULT_TOLERANCE_SEC = 0.05;
+export const AUDIO_DEFAULT_PROBE_TIMEOUT_MS = 8000;
 
 function round3(n) {
   return Math.round(n * 1000) / 1000;
+}
+
+function parseProbeDurationJson(stdout) {
+  const parsed = JSON.parse(String(stdout || '{}'));
+  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+  const audioStream = streams.find((s) => s && s.codec_type === 'audio') || (streams.length > 0 && !streams[0].codec_type ? streams[0] : null);
+  const hasAudio = streams.some((s) => s && s.codec_type === 'audio');
+  if (!hasAudio) {
+    return { ok: true, hasAudio: false, durationSec: null, error: 'NO_AUDIO_STREAM' };
+  }
+  const rawDur = Number(audioStream?.duration ?? parsed.format?.duration);
+  const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
+  if (durationSec === null) {
+    return { ok: true, hasAudio: true, durationSec: null, error: 'AUDIO_DURATION_UNAVAILABLE' };
+  }
+  return { ok: true, hasAudio: true, durationSec, error: null };
+}
+
+function resolveProbeOptions(opts) {
+  if (typeof opts === 'string') {
+    return {
+      ffprobeBin: opts.trim() || process.env.FFPROBE_PATH || 'ffprobe',
+      timeoutMs: AUDIO_DEFAULT_PROBE_TIMEOUT_MS,
+    };
+  }
+  const bin = String((opts && opts.ffprobeBin) || process.env.FFPROBE_PATH || 'ffprobe').trim() || 'ffprobe';
+  const rawTimeout = Number(opts && opts.timeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+    ? Math.max(500, Math.min(60000, Math.round(rawTimeout)))
+    : AUDIO_DEFAULT_PROBE_TIMEOUT_MS;
+  return { ffprobeBin: bin, timeoutMs };
+}
+
+/**
+ * 同步安全调用 ffprobe 实测音频流时长（execFileSync 参数数组，带超时，无 shell 拼接）。
+ */
+export function probeAudioDurationSync(filePath, opts = {}) {
+  const target = String(filePath || '').trim();
+  if (!target) return { ok: false, hasAudio: false, durationSec: null, error: 'AUDIO_PATH_EMPTY' };
+  if (!fs.existsSync(target)) return { ok: false, hasAudio: false, durationSec: null, error: 'FILE_NOT_FOUND' };
+  const { ffprobeBin, timeoutMs } = resolveProbeOptions(opts);
+  try {
+    const stdout = execFileSync(ffprobeBin, [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type,duration:format=duration',
+      '-of', 'json',
+      target,
+    ], {
+      encoding: 'utf-8',
+      timeout: timeoutMs,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return parseProbeDurationJson(stdout);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, hasAudio: false, durationSec: null, error: 'FFPROBE_UNAVAILABLE' };
+    }
+    if (err && err.killed) {
+      return { ok: false, hasAudio: false, durationSec: null, error: 'FFPROBE_TIMEOUT' };
+    }
+    return { ok: false, hasAudio: false, durationSec: null, error: 'FFPROBE_FAILED' };
+  }
+}
+
+/**
+ * 异步安全调用 ffprobe 实测音频流时长（execFile 参数数组，带超时，无 shell 拼接）。
+ */
+export async function probeAudioDurationAsync(filePath, opts = {}) {
+  const target = String(filePath || '').trim();
+  if (!target) return { ok: false, hasAudio: false, durationSec: null, error: 'AUDIO_PATH_EMPTY' };
+  if (!fs.existsSync(target)) return { ok: false, hasAudio: false, durationSec: null, error: 'FILE_NOT_FOUND' };
+  const { ffprobeBin, timeoutMs } = resolveProbeOptions(opts);
+  try {
+    const { stdout } = await execFileAsync(ffprobeBin, [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type,duration:format=duration',
+      '-of', 'json',
+      target,
+    ], {
+      encoding: 'utf-8',
+      timeout: timeoutMs,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return parseProbeDurationJson(stdout);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, hasAudio: false, durationSec: null, error: 'FFPROBE_UNAVAILABLE' };
+    }
+    if (err && err.killed) {
+      return { ok: false, hasAudio: false, durationSec: null, error: 'FFPROBE_TIMEOUT' };
+    }
+    return { ok: false, hasAudio: false, durationSec: null, error: 'FFPROBE_FAILED' };
+  }
 }
 
 /**
@@ -92,14 +194,62 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
 
   const shotDurFixed = round3(shotDur);
   const shotDurStr = shotDurFixed.toFixed(3);
-  const audioDur = audioDurationSec === null || audioDurationSec === undefined || audioDurationSec === ''
-    ? NaN
-    : Number(audioDurationSec);
-  const emptyAudio = hasAudio === false || !Number.isFinite(audioDur) || audioDur <= 0;
+  const explicitDurMissing = audioDurationSec === null || audioDurationSec === undefined || audioDurationSec === '';
+  let resolvedHasAudio = hasAudio;
+  let audioDur = explicitDurMissing ? NaN : Number(audioDurationSec);
+  let probedAudio = null;
+  const probePath = String(opts.audioPath || opts.filePath || '').trim();
+  if (explicitDurMissing && probePath && hasAudio !== false) {
+    const probed = typeof opts.probeFn === 'function'
+      ? opts.probeFn(probePath)
+      : probeAudioDurationSync(probePath, {
+          ffprobeBin: opts.ffprobeBin,
+          timeoutMs: opts.probeTimeoutMs,
+        });
+    if (probed && probed.hasAudio && Number.isFinite(Number(probed.durationSec)) && Number(probed.durationSec) > 0) {
+      audioDur = Number(probed.durationSec);
+      resolvedHasAudio = true;
+      probedAudio = {
+        source: 'ffprobe',
+        path: probePath,
+        hasAudio: true,
+        durationSec: round3(audioDur),
+        fallback: false,
+        error: null,
+      };
+    } else {
+      resolvedHasAudio = false;
+      audioDur = NaN;
+      probedAudio = {
+        source: 'ffprobe_fallback',
+        path: probePath,
+        hasAudio: false,
+        durationSec: null,
+        fallback: true,
+        error: probed?.error || 'FFPROBE_FAILED',
+      };
+    }
+  }
+  const emptyAudio = resolvedHasAudio === false || !Number.isFinite(audioDur) || audioDur <= 0;
 
   // 策略 3：anullsrc 空轨兜底
   if (emptyAudio) {
     const nullSrc = `anullsrc=channel_layout=${safeLayout}:sample_rate=${safeRate}`;
+    const warnings = [{
+      code: 'AUDIO_SLOT_EMPTY_FALLBACK',
+      severity: 'warning',
+      message: `${roleLabel}单槽无有效音频，已使用 anullsrc 空轨兜底补齐至镜头时长 ${shotDurFixed}s`,
+      shotDurationSec: shotDurFixed,
+    }];
+    if (probedAudio && probedAudio.fallback) {
+      warnings.push({
+        code: 'AUDIO_PROBE_FALLBACK',
+        severity: 'warning',
+        message: `${roleLabel}实测时长失败（${probedAudio.error}），已回退为 anullsrc 空轨兜底`,
+        audioPath: probedAudio.path,
+        probeError: probedAudio.error,
+      });
+    }
     return {
       ok: true,
       strategy: 'anullsrc',
@@ -116,12 +266,8 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
       filter: `${nullSrc}:d=${shotDurStr},atrim=0:${shotDurStr},asetpts=PTS-STARTPTS[${safeOutLabel}]`,
       inputArgs: ['-f', 'lavfi', '-i', nullSrc],
       trimArgs: ['-t', String(shotDurFixed)],
-      warnings: [{
-        code: 'AUDIO_SLOT_EMPTY_FALLBACK',
-        severity: 'warning',
-        message: `${roleLabel}单槽无有效音频，已使用 anullsrc 空轨兜底补齐至镜头时长 ${shotDurFixed}s`,
-        shotDurationSec: shotDurFixed,
-      }],
+      warnings,
+      ...(probedAudio ? { probedAudio } : {}),
     };
   }
 
@@ -147,6 +293,7 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
       inputArgs: [],
       trimArgs: [],
       warnings: [],
+      ...(probedAudio ? { probedAudio } : {}),
     };
   }
 
@@ -189,6 +336,7 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
         inputArgs: [],
         trimArgs: ['-t', String(shotDurFixed)],
         warnings,
+        ...(probedAudio ? { probedAudio } : {}),
       };
     }
 
@@ -221,6 +369,7 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
       inputArgs: [],
       trimArgs: ['-t', String(shotDurFixed)],
       warnings,
+      ...(probedAudio ? { probedAudio } : {}),
     };
   }
 
@@ -266,6 +415,7 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
         suggestedShotDurationSec: suggestedShotDur,
         truncatedDialogue: false,
       }],
+      ...(probedAudio ? { probedAudio } : {}),
     };
   }
 
@@ -288,7 +438,74 @@ export function buildSingleSlotAudioAlignment(opts = {}) {
     inputArgs: [],
     trimArgs: ['-t', String(shotDurFixed)],
     warnings: [],
+    ...(probedAudio ? { probedAudio } : {}),
   };
+}
+
+/**
+ * 异步版单槽音频对齐：先用异步 ffprobe 测长，再生成安全对齐滤镜（不硬切台词）。
+ */
+export async function alignSingleSlotAudioAsync(opts = {}) {
+  const explicitDurMissing = opts.audioDurationSec === null || opts.audioDurationSec === undefined || opts.audioDurationSec === '';
+  const probePath = String(opts.audioPath || opts.filePath || '').trim();
+  if (explicitDurMissing && probePath && opts.hasAudio !== false) {
+    const probed = typeof opts.probeFn === 'function'
+      ? await opts.probeFn(probePath)
+      : await probeAudioDurationAsync(probePath, {
+          ffprobeBin: opts.ffprobeBin,
+          timeoutMs: opts.probeTimeoutMs,
+        });
+    if (probed && probed.hasAudio && Number.isFinite(Number(probed.durationSec)) && Number(probed.durationSec) > 0) {
+      const aligned = buildSingleSlotAudioAlignment({
+        ...opts,
+        audioDurationSec: Number(probed.durationSec),
+        hasAudio: true,
+        audioPath: undefined,
+        filePath: undefined,
+      });
+      return {
+        ...aligned,
+        probedAudio: {
+          source: 'ffprobe_async',
+          path: probePath,
+          hasAudio: true,
+          durationSec: round3(Number(probed.durationSec)),
+          fallback: false,
+          error: null,
+        },
+      };
+    }
+    const aligned = buildSingleSlotAudioAlignment({
+      ...opts,
+      hasAudio: false,
+      audioDurationSec: null,
+      audioPath: undefined,
+      filePath: undefined,
+    });
+    const probeError = probed?.error || 'FFPROBE_FAILED';
+    return {
+      ...aligned,
+      warnings: [
+        ...(aligned.warnings || []),
+        {
+          code: 'AUDIO_PROBE_FALLBACK',
+          severity: 'warning',
+          message: `音频异步实测时长失败（${probeError}），已回退为 anullsrc 空轨兜底`,
+          audioPath: probePath,
+          probeError,
+        },
+      ],
+      probedAudio: {
+        source: 'ffprobe_async_fallback',
+        path: probePath,
+        hasAudio: false,
+        durationSec: null,
+        fallback: true,
+        error: probeError,
+      },
+    };
+  }
+  return buildSingleSlotAudioAlignment(opts);
 }
 
 /**
@@ -313,6 +530,7 @@ export function buildAudioFilterComplex(opts = {}) {
 
   const wantsSingleSlotAlign = opts.alignSingleSlot === true
     || opts.audioDurationSec !== undefined
+    || Boolean(opts.audioPath || opts.filePath)
     || opts.hasAudio === false;
   const rawTarget = Number(opts.targetDurationSec ?? opts.shotDurationSec ?? (Number(totalDurationSec) > 0 ? totalDurationSec : 0));
   const safeDuration = Number.isFinite(rawTarget) && rawTarget > 0 ? Number(rawTarget.toFixed(3)) : null;
@@ -322,6 +540,10 @@ export function buildAudioFilterComplex(opts = {}) {
     slotAlignment = buildSingleSlotAudioAlignment({
       shotDurationSec: opts.shotDurationSec ?? safeDuration,
       audioDurationSec: opts.audioDurationSec,
+      audioPath: opts.audioPath || opts.filePath,
+      ffprobeBin: opts.ffprobeBin,
+      probeTimeoutMs: opts.probeTimeoutMs,
+      probeFn: opts.probeFn,
       hasAudio: opts.hasAudio !== undefined ? opts.hasAudio : hasDialogue,
       inputLabel: '0:a',
       outputLabel: hasBgm ? 'aligned_d' : 'outa_raw',

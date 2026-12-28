@@ -414,6 +414,10 @@
       retryable: Boolean(t.retryable),
       lastCompletedStep: String(t.lastCompletedStep || cp.lastCompletedStep || ''),
       checkpoint: cp,
+      groupId: t.groupId !== undefined && t.groupId !== null ? String(t.groupId) : '',
+      topoLayer: t.topoLayer !== undefined && t.topoLayer !== null && Number.isFinite(Number(t.topoLayer)) ? Number(t.topoLayer) : undefined,
+      source: t.source !== undefined && t.source !== null ? String(t.source) : '',
+      reason: t.reason !== undefined && t.reason !== null ? String(t.reason) : '',
     };
   }
 
@@ -486,12 +490,22 @@
     const runningCount = queueTasks.filter((t) => t.status === 'running').length;
     const modRunning = queueTasks.filter((t) => t.status === 'running' && t.modality === modality).length;
     const canRun = runningCount < DEFAULT_CONCURRENCY_CAP && modRunning < DEFAULT_CONCURRENCY_CAP;
+    const metaGroupId = options && options.groupId ? String(options.groupId) : '';
+    const metaTopoLayer = options && options.topoLayer !== undefined && options.topoLayer !== null && Number.isFinite(Number(options.topoLayer))
+      ? Number(options.topoLayer)
+      : undefined;
+    const metaSource = options && options.source ? String(options.source) : '';
+    const metaReason = options && options.reason ? String(options.reason) : '';
     let task = hydrateLocalTask({
       id: `q_${modality}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       modality,
       title: title || `${MOD_LABEL[modality] || modality}任务`,
       prompt,
       nodeId: options && options.nodeId ? String(options.nodeId) : '',
+      groupId: metaGroupId,
+      topoLayer: metaTopoLayer,
+      source: metaSource,
+      reason: metaReason,
       provider: eng.provider,
       engineId: eng.engineId,
       effectiveEngine: eng.effectiveEngine,
@@ -523,11 +537,23 @@
             prompt,
             nodeId: task.nodeId || undefined,
             engineOverride: eng.engineOverride || undefined,
+            groupId: metaGroupId || undefined,
+            topoLayer: metaTopoLayer !== undefined ? metaTopoLayer : undefined,
+            source: metaSource || undefined,
+            reason: metaReason || undefined,
           }),
         });
         if (r.ok) {
           const data = await r.json();
-          if (data.task) task = hydrateLocalTask(data.task);
+          if (data.task) {
+            task = hydrateLocalTask({
+              ...data.task,
+              groupId: data.task.groupId !== undefined ? data.task.groupId : metaGroupId,
+              topoLayer: data.task.topoLayer !== undefined ? data.task.topoLayer : metaTopoLayer,
+              source: data.task.source !== undefined ? data.task.source : metaSource,
+              reason: data.task.reason !== undefined ? data.task.reason : metaReason,
+            });
+          }
         }
       } catch {}
     }
