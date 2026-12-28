@@ -2550,5 +2550,5 @@ try {
 }
 
 server.listen(config.port, config.host, () => {
-  console.log(`ReelNode Linux Server v2.3 listening on http://${config.host}:${config.port} (dataDir=${config.dataDir})`);
+  console.log(`ReelNode Linux Server v2.3 listening on http://${config.host}:${server.address().port} (dataDir=${config.dataDir})`);
 });
