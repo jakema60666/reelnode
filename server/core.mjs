@@ -9,7 +9,8 @@ export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 export function parseEnvConfig(env = process.env) {
   const host = String(env.HOST || '127.0.0.1').trim();
-  const port = Math.max(1, Math.min(65535, Number(env.PORT) || 8787));
+  const rawPort = env.PORT === undefined || env.PORT === '' ? 8787 : Number(env.PORT);
+  const port = Number.isFinite(rawPort) ? Math.max(0, Math.min(65535, rawPort)) : 8787; // PORT=0 = ephemeral (tests/CI parallel servers)
   const dataDir = path.resolve(String(env.DATA_DIR || './data'));
   const accessToken = String(env.REELNODE_ACCESS_TOKEN || '').trim();
   const geminiApiKey = String(env.GEMINI_API_KEY || '').trim();
