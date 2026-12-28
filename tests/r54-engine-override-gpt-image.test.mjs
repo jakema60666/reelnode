@@ -315,8 +315,8 @@ describe('R54 #2 — HTTP API & UI Contract', () => {
   });
 
   it('exposes consistent UI controls in inspector and queue drawer without breaking r41 contract', () => {
-    const inspector = fs.readFileSync(path.resolve('mvp-inspector.js'), 'utf-8');
-    const parity = fs.readFileSync(path.resolve('mvp-yingce-parity.js'), 'utf-8');
+    const inspector = fs.readFileSync(path.resolve('canvas/mvp-inspector.js'), 'utf-8');
+    const parity = fs.readFileSync(path.resolve('canvas/mvp-yingce-parity.js'), 'utf-8');
     assert.match(inspector, /生图引擎 Override/);
     assert.match(inspector, /默认（Gemini）/);
     assert.match(inspector, /GPT 生图（override）/);
