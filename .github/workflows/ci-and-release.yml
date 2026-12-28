@@ -17,8 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15-intel: arm64 macos-latest queue-starved/cancelled every run 2026-12-28; macos-14 retired
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        # xcode-27: arm64 macos-latest queue-starved/cancelled every run 2026-12-28; macos-14 retired
+        os: [ubuntu-latest, windows-latest, xcode-27]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
