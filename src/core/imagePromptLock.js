@@ -845,6 +845,10 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
     ...sortedPropHashes.map((h) => `P:${h}`),
   ].join('|'));
 
+  const contractValidation = validatePromptContracts(prompt, {
+    kind: opts.contractKind || 'image',
+  });
+
   return {
     ok: missing.length === 0,
     consistencyScore,
@@ -854,7 +858,9 @@ export function validateImagePromptLocks(imagePrompt = '', opts = {}) {
     hasSceneLock: hasSceneLockTag,
     lockHash,
     missing,
-    warnings: missing,
+    warnings: [...missing, ...contractValidation.warnings],
+    contractValidation,
+    contractWarnings: contractValidation.warnings,
   };
 }
 
@@ -983,4 +989,161 @@ export function markShotStaleOnActionChange(prevShot = {}, nextShot = {}) {
   return { ...nextShot, stale: true,
     staleFields: ['image_prompt','video_prompt','sfx'],
     actionHash: computeLockHash(cleanStr(nextShot.action)+'|'+cleanStr(nextShot.dialogue)) };
+}
+
+/* ---------------------------------------------------------------------------
+ * Prompt 契约三件（单一事实来源 SSOT / R89 P1）
+ *  1. 道具真实比例与次要元素铁律（写入首帧/视频提示词模板）
+ *  2. 多参考图防分屏负向词（禁止分屏/拼贴/多宫格/边框，[图N] 只作参考不拼版）
+ *  3. 同镜首帧→尾帧运镜演化（镜头从首帧演化到尾帧、主体动作连续，防定格防跳切）
+ * ------------------------------------------------------------------------- */
+
+export const PROMPT_CONTRACTS = Object.freeze({
+  propScaleSecondary: Object.freeze({
+    id: 'prop_scale_secondary',
+    label: '道具真实比例与次要元素铁律',
+    appliesTo: Object.freeze(['image', 'video']),
+    text: '道具真实比例铁律：道具严格按真实物理尺寸比例与人物手部及身形比例呈现，严禁夸大或畸变；次要元素与背景物件保持克制，不抢主体视觉焦点。',
+  }),
+  antiSplitScreen: Object.freeze({
+    id: 'anti_split_screen',
+    label: '多参考图防分屏负向词',
+    appliesTo: Object.freeze(['image', 'video']),
+    text: '多参考图防分屏：禁止分屏、拼贴、多宫格、画框与边框分割，[图N] 只作参考不拼版，保持单一完整画幅。',
+  }),
+  firstToLastMotion: Object.freeze({
+    id: 'first_to_last_motion',
+    label: '同镜首帧→尾帧运镜演化',
+    appliesTo: Object.freeze(['video']),
+    text: '首帧→尾帧运镜演化：镜头从首帧机位连续运镜演化到尾帧落点，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。',
+  }),
+});
+
+/**
+ * 基于 SSOT 构造首帧→尾帧运镜演化契约句（可带入本镜真实起止机位描述）。
+ */
+export function formatFirstToLastMotionRule({ startCamera = '', endCamera = '', evolution = '' } = {}) {
+  const start = cleanStr(startCamera);
+  const end = cleanStr(endCamera);
+  const evo = cleanStr(evolution);
+  if (evo) {
+    return `首帧→尾帧运镜演化：${evo}，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
+  }
+  if (start && end && start !== end) {
+    return `首帧→尾帧运镜演化：镜头从首帧（${start}）连续运镜演化到尾帧（${end}），主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
+  }
+  if (start) {
+    return `首帧→尾帧运镜演化：镜头从首帧（${start}）连续运镜演化到尾帧落点，主体动作与视线连贯衔接，防定格、防跳切、不突然中断。`;
+  }
+  return PROMPT_CONTRACTS.firstToLastMotion.text;
+}
+
+/**
+ * 返回指定提示词类型（'image' | 'video'）的标准契约模板行数组（SSOT）。
+ */
+export function getPromptContractLines(kind = 'image', motionCtx = {}) {
+  if (kind === 'video') {
+    return [
+      PROMPT_CONTRACTS.propScaleSecondary.text,
+      PROMPT_CONTRACTS.antiSplitScreen.text,
+      formatFirstToLastMotionRule(motionCtx),
+    ];
+  }
+  return [
+    PROMPT_CONTRACTS.propScaleSecondary.text,
+    PROMPT_CONTRACTS.antiSplitScreen.text,
+  ];
+}
+
+const PROP_REAL_SCALE_RE = /(?:道具.{0,12}(?:真实.{0,6}比例|真实尺寸|物理尺寸|尺寸比例)|真实物理尺寸比例|真实尺寸比例)/;
+const SECONDARY_ELEMENT_RE = /(?:次要元素|背景物件|次要物件).{0,16}(?:不抢|克制|弱化|不压过|主次分明)/;
+const ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)/;
+const ANTI_SPLIT_TERMS = ['分屏', '拼贴', '多宫格', '边框'];
+const REF_ONLY_RE = /(?:\[图\s*(?:N|\d+)\]|图\s*(?:N|\d+)|参考图).{0,12}(?:只作|仅作|仅用于|不拼版|不拼贴|参考)/;
+const FIRST_TO_LAST_EVO_RE = /(?:首帧\s*(?:→|->|到|至)\s*尾帧|从首帧.{0,20}尾帧).{0,24}(?:运镜|演化|过渡|衔接|连续)|运镜演化/;
+const MOTION_CONT_RE = /(?:连续|连贯|衔接)/;
+const ANTI_FREEZE_CUT_RE = /(?:防定格|禁止定格|严禁定格|不定格|防跳切|禁止跳切|严禁跳切|不跳切|防冻结)/;
+
+/**
+ * 机检 prompt 契约三件是否存在；缺失时返回明确警告（不阻塞生成，ok=false）。
+ * - opts.kind: 'image'（查 ①②）| 'video'（查 ①②③）| 'both'（默认，查 ①②③）
+ */
+export function validatePromptContracts(text = '', opts = {}) {
+  const kind = cleanStr(opts.kind || 'both').toLowerCase();
+  const src = cleanStr(text);
+  const required = kind === 'image'
+    ? ['prop_scale_secondary', 'anti_split_screen']
+    : ['prop_scale_secondary', 'anti_split_screen', 'first_to_last_motion'];
+
+  const checks = {};
+  const warnings = [];
+
+  if (required.includes('prop_scale_secondary')) {
+    const hasPropScale = PROP_REAL_SCALE_RE.test(src);
+    const hasSecondaryRule = SECONDARY_ELEMENT_RE.test(src);
+    const missingParts = [];
+    if (!hasPropScale) missingParts.push('prop_real_scale');
+    if (!hasSecondaryRule) missingParts.push('secondary_non_competing');
+    const passed = missingParts.length === 0;
+    checks.prop_scale_secondary = { ok: passed, hasPropScale, hasSecondaryRule, missingParts };
+    if (!passed) {
+      warnings.push({
+        code: 'contract_missing_prop_scale_secondary',
+        severity: 'warning',
+        contractId: PROMPT_CONTRACTS.propScaleSecondary.id,
+        missingParts,
+        message: `缺少「${PROMPT_CONTRACTS.propScaleSecondary.label}」（缺失：${missingParts.join('、')}）——应写明道具按真实尺寸比例且次要元素不抢主体`,
+      });
+    }
+  }
+
+  if (required.includes('anti_split_screen')) {
+    const hasNegDirective = ANTI_SPLIT_NEG_RE.test(src);
+    const matchedTerms = ANTI_SPLIT_TERMS.filter((t) => src.includes(t));
+    const hasRefOnly = REF_ONLY_RE.test(src);
+    const missingParts = [];
+    if (!hasNegDirective || matchedTerms.length < 2) missingParts.push('anti_split_negative_terms');
+    if (!hasRefOnly) missingParts.push('ref_slot_no_collage');
+    const passed = missingParts.length === 0;
+    checks.anti_split_screen = { ok: passed, hasNegDirective, matchedTerms, hasRefOnly, missingParts };
+    if (!passed) {
+      warnings.push({
+        code: 'contract_missing_anti_split_screen',
+        severity: 'warning',
+        contractId: PROMPT_CONTRACTS.antiSplitScreen.id,
+        missingParts,
+        message: `缺少「${PROMPT_CONTRACTS.antiSplitScreen.label}」（缺失：${missingParts.join('、')}）——应禁止分屏/拼贴/多宫格/边框并声明 [图N] 只作参考不拼版`,
+      });
+    }
+  }
+
+  if (required.includes('first_to_last_motion')) {
+    const hasEvolution = FIRST_TO_LAST_EVO_RE.test(src);
+    const hasContinuity = MOTION_CONT_RE.test(src);
+    const hasAntiFreezeCut = ANTI_FREEZE_CUT_RE.test(src);
+    const missingParts = [];
+    if (!hasEvolution) missingParts.push('first_to_last_evolution');
+    if (!hasContinuity) missingParts.push('continuous_action');
+    if (!hasAntiFreezeCut) missingParts.push('anti_freeze_anti_jumpcut');
+    const passed = missingParts.length === 0;
+    checks.first_to_last_motion = { ok: passed, hasEvolution, hasContinuity, hasAntiFreezeCut, missingParts };
+    if (!passed) {
+      warnings.push({
+        code: 'contract_missing_first_to_last_motion',
+        severity: 'warning',
+        contractId: PROMPT_CONTRACTS.firstToLastMotion.id,
+        missingParts,
+        message: `缺少「${PROMPT_CONTRACTS.firstToLastMotion.label}」（缺失：${missingParts.join('、')}）——应描述镜头如何从首帧演化到尾帧、主体动作连续、防定格防跳切`,
+      });
+    }
+  }
+
+  return {
+    ok: warnings.length === 0,
+    kind,
+    required,
+    checks,
+    warnings,
+    missingCodes: warnings.map((w) => w.code),
+  };
 }
