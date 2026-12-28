@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import readline from 'node:readline';
 import { parseEnvConfig, createJsonProjectStore, createMcpHandlers } from './core.mjs';
 import { createAgentMcpHandlers } from './agentRuntime.mjs';
@@ -314,6 +315,6 @@ function startStdioMcp() {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startStdioMcp();
 }

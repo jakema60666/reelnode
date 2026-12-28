@@ -30,7 +30,7 @@ test('isAuthorizedRequest enforces Bearer or x-reelnode-token when token is set'
 
 test('resolveSafeProjectMedia prevents path traversal and invalid project IDs', () => {
   const root = '/tmp/reelnode-data';
-  assert.ok(resolveSafeProjectMedia(root, 'demo_1', 'clips/s01.mp4').endsWith('projects/demo_1/media/clips/s01.mp4'));
+  assert.ok(resolveSafeProjectMedia(root, 'demo_1', 'clips/s01.mp4').replaceAll('\\', '/').endsWith('projects/demo_1/media/clips/s01.mp4'));
   assert.equal(resolveSafeProjectMedia(root, 'demo_1', '../../etc/passwd'), null);
   assert.equal(resolveSafeProjectMedia(root, 'demo_1', '/etc/passwd'), null);
   assert.equal(resolveSafeProjectMedia(root, '../evil', 'a.mp4'), null);

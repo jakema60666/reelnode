@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkMediaToolchain } from './timelinePlanner.mjs';
 import { MCP_TOOL_SCHEMAS } from './mcp.mjs';
 
@@ -252,6 +252,6 @@ async function runCli() {
   process.exitCode = result.ok ? 0 : 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   runCli();
 }
