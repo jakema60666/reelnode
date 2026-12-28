@@ -181,3 +181,203 @@ export function alignNodes(nodes, mode) {
     return n;
   });
 }
+
+export const RUNNABLE_QUEUE_MODALITY_MAP = Object.freeze({
+  image: 'image',
+  turnaround_4: 'image',
+  anchor_grid: 'image',
+  video: 'video',
+  audio: 'audio',
+  text: 'text',
+  script: 'text',
+});
+
+export function resolveNodeQueueModality(node) {
+  if (!node || typeof node !== 'object') return null;
+  const type = String(node.type || '').trim().toLowerCase();
+  return RUNNABLE_QUEUE_MODALITY_MAP[type] || null;
+}
+
+export function isNodeApproved(node) {
+  const data = node && typeof node === 'object' && node.data && typeof node.data === 'object' ? node.data : {};
+  const agentStatus = String(data.agentStatus || '').trim().toLowerCase();
+  const reviewDecision = String(data.reviewDecision || '').trim().toLowerCase();
+  const reviewStatus = String(data.reviewStatus || '').trim().toLowerCase();
+  return (
+    agentStatus === 'done'
+    || data.approved === true
+    || reviewDecision === 'approve'
+    || reviewStatus === 'approved'
+  );
+}
+
+export function isNodeStaleOrFailed(node) {
+  const data = node && typeof node === 'object' && node.data && typeof node.data === 'object' ? node.data : {};
+  if (Boolean(data.stale)) return true;
+  const agentStatus = String(data.agentStatus || '').trim().toLowerCase();
+  const status = String(data.status || '').trim().toLowerCase();
+  const lastRunStatus = String(data.lastRunStatus || '').trim().toLowerCase();
+  return (
+    agentStatus === 'failed'
+    || status === 'failed'
+    || lastRunStatus === 'failed'
+    || data.failed === true
+  );
+}
+
+function normalizeGraphEdge(edge) {
+  if (!edge || typeof edge !== 'object') return null;
+  const source = edge.source ?? edge.from;
+  const target = edge.target ?? edge.to;
+  if (!source || !target) return null;
+  return { source: String(source), target: String(target) };
+}
+
+/**
+ * 规划编组整组重跑计划（纯函数，复用 Kahn topoSortLayers）。
+ * - 默认跳过已批准节点（skipApproved !== false），不得绕过审片门禁。
+ * - 可选 onlyStaleOrFailed 仅入队 STALE 或失败节点。
+ * - 空组 / 环路返回 ok: false 并给出明确原因。
+ */
+export function planGroupRerun({
+  group,
+  nodes = [],
+  edges = [],
+  onlyStaleOrFailed = false,
+  skipApproved = true,
+} = {}) {
+  const emptyResult = (reason, message, extra = {}) => ({
+    ok: false,
+    reason,
+    message,
+    error: message,
+    groupId: group && group.id ? String(group.id) : '',
+    groupLabel: group && group.label ? String(group.label) : '',
+    totalGroupNodes: 0,
+    orderedNodes: [],
+    nodeIds: [],
+    layers: [],
+    skippedApproved: [],
+    skippedNonStale: [],
+    skippedNonRunnable: [],
+    onlyStaleOrFailed: Boolean(onlyStaleOrFailed),
+    skipApproved: skipApproved !== false,
+    empty: true,
+    confirmMessage: '',
+    ...extra,
+  });
+
+  if (!group || typeof group !== 'object') {
+    return emptyResult('NO_GROUP', '未选中编组，请先选择编组');
+  }
+  const rawMemberIds = Array.isArray(group.nodeIds) ? group.nodeIds : [];
+  if (rawMemberIds.length === 0) {
+    return emptyResult('EMPTY_GROUP', `编组「${group.label || group.id || '未命名'}」为空，无可重跑节点`);
+  }
+
+  const nodeMap = new Map();
+  for (const n of Array.isArray(nodes) ? nodes : []) {
+    if (n && n.id != null) nodeMap.set(String(n.id), n);
+  }
+
+  const seen = new Set();
+  const subNodes = [];
+  for (const rawId of rawMemberIds) {
+    const id = String(rawId);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const live = nodeMap.get(id);
+    if (live) subNodes.push(live);
+  }
+
+  if (subNodes.length === 0) {
+    return emptyResult('EMPTY_GROUP', `编组「${group.label || group.id || '未命名'}」内无有效节点`);
+  }
+
+  const subIdSet = new Set(subNodes.map((n) => String(n.id)));
+  const subEdges = [];
+  for (const e of Array.isArray(edges) ? edges : []) {
+    const norm = normalizeGraphEdge(e);
+    if (norm && subIdSet.has(norm.source) && subIdSet.has(norm.target)) {
+      subEdges.push(norm);
+    }
+  }
+
+  const topo = topoSortLayers(subNodes, subEdges);
+  if (!topo.ok) {
+    return emptyResult('CYCLE_DETECTED', topo.error || '编组内存在循环依赖，无法拓扑排序', {
+      totalGroupNodes: subNodes.length,
+    });
+  }
+
+  const enforceSkipApproved = skipApproved !== false;
+  const onlyStale = Boolean(onlyStaleOrFailed);
+  const orderedNodes = [];
+  const skippedApproved = [];
+  const skippedNonStale = [];
+  const skippedNonRunnable = [];
+  const filteredLayers = [];
+
+  topo.layers.forEach((layer, layerIndex) => {
+    const keptInLayer = [];
+    for (const id of layer) {
+      const node = nodeMap.get(String(id));
+      if (!node) continue;
+      const modality = resolveNodeQueueModality(node);
+      if (!modality) {
+        skippedNonRunnable.push({ nodeId: String(node.id), title: node.title || String(node.id), type: node.type || '' });
+        continue;
+      }
+      const approved = isNodeApproved(node);
+      const stale = Boolean(node.data && node.data.stale);
+      const staleOrFailed = isNodeStaleOrFailed(node);
+      const failed = staleOrFailed && !stale;
+      if (enforceSkipApproved && approved) {
+        skippedApproved.push({ nodeId: String(node.id), title: node.title || String(node.id), stale, failed });
+        continue;
+      }
+      if (onlyStale && !staleOrFailed) {
+        skippedNonStale.push({ nodeId: String(node.id), title: node.title || String(node.id) });
+        continue;
+      }
+      orderedNodes.push({
+        nodeId: String(node.id),
+        title: node.title || String(node.id),
+        type: node.type || '',
+        modality,
+        layerIndex,
+        stale,
+        failed,
+        approved,
+      });
+      keptInLayer.push(String(node.id));
+    }
+    if (keptInLayer.length > 0) filteredLayers.push(keptInLayer);
+  });
+
+  const groupLabel = String(group.label || group.id || '未命名编组');
+  const confirmMessage = [
+    `确认整组重跑「${groupLabel}」？`,
+    `将按拓扑序入队 ${orderedNodes.length} 个节点（组内共 ${subNodes.length} 个节点）。`,
+    `过滤模式：${onlyStale ? '仅 STALE/失败节点' : '全部待重跑节点'}；默认跳过已批准：${skippedApproved.length} 个；跳过未失效：${skippedNonStale.length} 个；跳过非执行节点：${skippedNonRunnable.length} 个。`,
+    '已批准节点与审片门禁不会被绕过。',
+  ].join('\n');
+
+  return {
+    ok: true,
+    reason: orderedNodes.length > 0 ? 'OK' : 'NO_RUNNABLE_NODES',
+    groupId: String(group.id || ''),
+    groupLabel,
+    totalGroupNodes: subNodes.length,
+    orderedNodes,
+    nodeIds: orderedNodes.map((n) => n.nodeId),
+    layers: filteredLayers,
+    skippedApproved,
+    skippedNonStale,
+    skippedNonRunnable,
+    onlyStaleOrFailed: onlyStale,
+    skipApproved: enforceSkipApproved,
+    empty: orderedNodes.length === 0,
+    confirmMessage,
+  };
+}

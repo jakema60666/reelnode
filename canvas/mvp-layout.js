@@ -83,12 +83,40 @@ function getSwimlaneColumnIndex(nodeOrType) {
 
 function measureNodeBox(node) {
   const el = node && node.id ? document.getElementById(`node-${node.id}`) : null;
+  const isVirtualized = Boolean(el && el.dataset && el.dataset.virtualized === 'true');
   const meta = (typeof NODE_META !== 'undefined' && NODE_META[node?.type]) ? NODE_META[node.type] : null;
   const fallbackW = meta ? meta.width : 280;
   const fallbackH = DEFAULT_NODE_HEIGHTS[node?.type] || 240;
   return {
-    w: el && el.offsetWidth > 0 ? el.offsetWidth : fallbackW,
-    h: el && el.offsetHeight > 0 ? el.offsetHeight : fallbackH,
+    w: !isVirtualized && el && el.offsetWidth > 0 ? el.offsetWidth : fallbackW,
+    h: !isVirtualized && el && el.offsetHeight > 0 ? el.offsetHeight : fallbackH,
+  };
+}
+
+/**
+ * 将 CSS translate 形式的视口（state.viewport.x/y/zoom）换算为世界坐标矩形，
+ * 与 src/core/canvasVirtualization.js 的 computeViewportWorldRect 语义保持一致。
+ */
+function computeCanvasWorldViewportRect(viewport, screenWidth, screenHeight) {
+  const vp = viewport && typeof viewport === 'object' ? viewport : { x: 0, y: 0, zoom: 1 };
+  const zoom = Number(vp.zoom);
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const vw = Math.max(0, Number(screenWidth) || 0);
+  const vh = Math.max(0, Number(screenHeight) || 0);
+  const worldX = -(Number(vp.x) || 0) / safeZoom;
+  const worldY = -(Number(vp.y) || 0) / safeZoom;
+  const worldW = vw / safeZoom;
+  const worldH = vh / safeZoom;
+  return {
+    x: worldX,
+    y: worldY,
+    width: worldW,
+    height: worldH,
+    right: worldX + worldW,
+    bottom: worldY + worldH,
+    centerX: worldX + worldW / 2,
+    centerY: worldY + worldH / 2,
+    zoom: safeZoom,
   };
 }
 
