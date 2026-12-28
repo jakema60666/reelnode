@@ -5,6 +5,11 @@ function bindEvents() {
 
   // Pan & Drag & Wire
   vp.addEventListener('mousedown', (e) => {
+    if (typeof shouldGuardCanvasDrag === 'function'
+      ? shouldGuardCanvasDrag(e.target)
+      : (e.target && e.target.closest && e.target.closest('.nodrag'))) {
+      return;
+    }
     if (e.target === vp || e.target.id === 'gridLayer' || e.target.id === 'edgesLayer') {
       selectedIds.clear();
       document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
@@ -53,6 +58,11 @@ function bindEvents() {
   // Mobile Touch Gestures: single-finger pan/drag, tap -> bottom drawer, two-finger pinch-to-zoom
   let touchPinch = null;
   vp.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1 && (typeof shouldGuardCanvasDrag === 'function'
+      ? shouldGuardCanvasDrag(e.target)
+      : (e.target && e.target.closest && e.target.closest('.nodrag')))) {
+      return;
+    }
     if (e.touches.length === 2) {
       e.preventDefault();
       interaction = null;
@@ -174,6 +184,11 @@ function bindEvents() {
 
   // Wheel Zoom
   vp.addEventListener('wheel', (e) => {
+    if (typeof shouldGuardCanvasWheel === 'function'
+      ? shouldGuardCanvasWheel(e.target)
+      : (e.target && e.target.closest && e.target.closest('.nowheel, textarea, input, select, .shot-table-wrap'))) {
+      return;
+    }
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.09 : 0.92;
     const newZoom = Math.min(2, Math.max(0.12, state.viewport.zoom * factor));
@@ -220,7 +235,13 @@ function bindEvents() {
     };
     selectedIds = new Set([node.id]);
     applyViewport();
-    renderNodes();
+    if (document.querySelectorAll('.node').length === state.nodes.length) {
+      document.querySelectorAll('.node').forEach(dom => {
+        dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+      });
+    } else {
+      renderNodes();
+    }
     renderInspector();
     saveLocal();
     toast('已定位至「' + node.title + '」');
@@ -459,8 +480,10 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
+    const edit = e.target;
+    if (e.isComposing || e.keyCode === 229 || (typeof isActiveEditingComposing === 'function' && isActiveEditingComposing())) return;
     const tag = document.activeElement && document.activeElement.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable) || (edit && edit.isContentEditable)) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
@@ -586,7 +609,7 @@ function injectInspectorReviewCard() {
     sel.data.requireReview = Boolean(e.target.checked);
     saveLocal();
     pushAgentEvent('agent.gate_updated', sel.id, sel.data.requireReview ? '已开启「需我确认」审片门禁' : '已关闭审片门禁');
-    renderNodes();
+    if (typeof updateNodePatch !== 'function' || !updateNodePatch(sel.id)) renderNodes();
   });
   const btnApp = card.querySelector('#btnAgentApprove');
   if (btnApp) {
@@ -598,7 +621,7 @@ function injectInspectorReviewCard() {
       sel.data.lastReviewFeedback = fb;
       saveLocal();
       pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, 100);
-      renderNodes();
+      if (typeof updateNodePatch !== 'function' || !updateNodePatch(sel.id)) renderNodes();
       renderInspector();
     });
   }
@@ -612,7 +635,7 @@ function injectInspectorReviewCard() {
       sel.data.lastReviewFeedback = fb;
       saveLocal();
       pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, 0);
-      renderNodes();
+      if (typeof updateNodePatch !== 'function' || !updateNodePatch(sel.id)) renderNodes();
       renderInspector();
     });
   }
@@ -648,7 +671,12 @@ async function runMuseDemoTakeover() {
       n.data.agentMessage = '待领取';
       pushAgentEvent('agent.queued', n.id, `已加入队列：${n.title}`, 0);
     }
-    renderNodes();
+    if (typeof updateNodePatch === 'function') {
+      const missed = targets.some(n => !updateNodePatch(n.id));
+      if (missed) renderNodes();
+    } else {
+      renderNodes();
+    }
     renderInspector();
     await sleep(350);
 
@@ -659,7 +687,7 @@ async function runMuseDemoTakeover() {
       n.data.agentPercent = 10;
       n.data.agentMessage = 'Muse 已领取';
       pushAgentEvent('agent.claimed', n.id, `Muse 领取了 ${n.title}`, 10);
-      renderNodes();
+      if (typeof updateNodePatch !== 'function' || !updateNodePatch(n.id)) renderNodes();
       if (selectedIds.has(n.id)) renderInspector();
       await sleep(380);
 
@@ -668,7 +696,7 @@ async function runMuseDemoTakeover() {
       n.data.agentPercent = 65;
       n.data.agentMessage = '生成核心画面中...';
       pushAgentEvent('agent.progress', n.id, 'Muse 生成中 · 65%', 65);
-      renderNodes();
+      if (typeof updateNodePatch !== 'function' || !updateNodePatch(n.id)) renderNodes();
       if (selectedIds.has(n.id)) renderInspector();
       await sleep(420);
 
@@ -679,13 +707,16 @@ async function runMuseDemoTakeover() {
         n.data.agentMessage = '等待人工审片确认';
         pushAgentEvent('agent.submitted', n.id, '已提交成片，停留在「待审片」门禁', 100);
         selectedIds = new Set([n.id]);
+        document.querySelectorAll('.node').forEach(dom => {
+          dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+        });
       } else {
         n.data.agentStatus = 'done';
         n.data.agentPercent = 100;
         n.data.agentMessage = '已自动入轨';
         pushAgentEvent('agent.submitted', n.id, '已入轨完成', 100);
       }
-      renderNodes();
+      if (typeof updateNodePatch !== 'function' || !updateNodePatch(n.id)) renderNodes();
       renderInspector();
       await sleep(350);
     }
@@ -751,8 +782,21 @@ function bindAgentConsole() {
             else if (p.type === 'agent.claimed') node.data.agentStatus = 'claimed';
             else if (p.type === 'agent.progress') node.data.agentStatus = 'in_progress';
             else if (p.type === 'agent.review_requested') node.data.agentStatus = 'awaiting_review';
-            renderNodes();
-            if (selectedIds.has(node.id)) renderInspector();
+            if (p.stale !== undefined) node.data.stale = Boolean(p.stale);
+            if (p.staleReason !== undefined) node.data.staleReason = p.staleReason;
+            if (typeof updateNodePatch !== 'function' || !updateNodePatch(node.id)) {
+              renderNodes();
+            }
+            if (selectedIds.has(node.id)) {
+              const inspEl = document.getElementById('inspectorBody');
+              const ae = document.activeElement;
+              const editingInsp = Boolean(
+                inspEl && ae && typeof inspEl.contains === 'function' && inspEl.contains(ae)
+                && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)
+              );
+              const composingNow = typeof isActiveEditingComposing === 'function' && isActiveEditingComposing();
+              if (!editingInsp && !composingNow) renderInspector();
+            }
           }
           pushAgentEvent(p.type || 'agent.event', p.nodeId, p.message || p.type || 'live event', p.percent);
         } catch { /* ignore malformed SSE payload */ }
