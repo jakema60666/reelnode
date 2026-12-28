@@ -59,6 +59,27 @@ const ANCHOR_GRID_PRESETS = {
 function isReferenceNodeType(type) {
   return REFERENCE_NODE_TYPES.includes(String(type || ''));
 }
+function isOrderedRefSourceType(type) {
+  const t = String(type || '');
+  return isReferenceNodeType(t) || t === 'image';
+}
+function getShortRefLabel(refNode) {
+  if (!refNode) return '参考';
+  const rawSlot = String((refNode.data && refNode.data.slotTag) || '').trim().replace(/^@+/, '');
+  if (rawSlot) return rawSlot;
+  const title = String(refNode.title || '').trim();
+  if (title) {
+    const shortTitle = title.split(/[·|\-（(]/)[0].trim();
+    if (shortTitle) return shortTitle;
+  }
+  if (refNode.type === 'image') return '图像';
+  return DEFAULT_SLOT_TAGS[refNode.type] || '参考';
+}
+function getRefSourceDisplayLabel(source) {
+  if (source === 'mention+edge') return '@提及+连线';
+  if (source === 'mention') return '@提及';
+  return '连线';
+}
 function escapeSvgXml(str) {
   return String(str || '')
     .replace(/&/g, '&amp;')
@@ -198,7 +219,14 @@ function buildSceneSheetPrompt(node) {
 }
 
 function getReferenceDescription(node) {
-  if (!node || !isReferenceNodeType(node.type)) return '';
+  if (!node) return '';
+  if (!isReferenceNodeType(node.type)) {
+    if (node.type === 'image') {
+      const d = node.data || {};
+      return String(d.prompt || node.title || '').trim();
+    }
+    return '';
+  }
   const d = node.data || {};
   const lc = d.lockChecklist || {};
   if (node.type === 'character_card') {
@@ -254,49 +282,81 @@ function getReferenceMatchNames(node) {
   return Array.from(new Set(names.filter(Boolean)));
 }
 
-function getReferenceImageUrl(refNode) {
+function getReferenceImageUrl(refNode, mediaMap) {
   if (!refNode) return '';
-  if (typeof mediaCache !== 'undefined' && mediaCache[refNode.id] && mediaCache[refNode.id].imgUrl) {
-    return mediaCache[refNode.id].imgUrl;
+  const cacheObj = mediaMap && typeof mediaMap === 'object'
+    ? mediaMap
+    : (typeof mediaCache !== 'undefined' && mediaCache ? mediaCache : null);
+  if (cacheObj && cacheObj[refNode.id] && cacheObj[refNode.id].imgUrl) {
+    return cacheObj[refNode.id].imgUrl;
   }
   if (refNode.data && refNode.data.imageUrl) return refNode.data.imageUrl;
   if (refNode.type === 'character_card') return buildCharacterSheetSvgDataUri(refNode.title || '角色卡');
   if (refNode.type === 'scene_card') return buildSceneSheetSvgDataUri(refNode.title || '场景卡');
+  if (refNode.type === 'image') {
+    if (refNode.data && refNode.data.generated && typeof generateDemoFrame === 'function') {
+      return generateDemoFrame(refNode.data.seed || refNode.id, refNode.title || '图像节点', refNode.data.ratio || '16:9');
+    }
+    return '';
+  }
+  if (refNode.type === 'turnaround_4' && typeof generateDemoFrame === 'function') {
+    return generateDemoFrame((refNode.data && refNode.data.seed) || refNode.id, refNode.title || '四视图', '16:9', '四视图');
+  }
+  if (refNode.type === 'anchor_grid' && typeof generateDemoFrame === 'function') {
+    return generateDemoFrame((refNode.data && refNode.data.seed) || refNode.id, refNode.title || '锚点格', '16:9', '锚点格');
+  }
   return '';
 }
 
-function resolveOrderedReferencesForNode(targetNodeId) {
-  const target = state.nodes.find((n) => n.id === targetNodeId);
+function resolveOrderedReferencesFromGraph(nodes, edges, targetNodeId, opts = {}) {
+  const listNodes = Array.isArray(nodes) ? nodes : [];
+  const listEdges = Array.isArray(edges) ? edges : [];
+  const target = listNodes.find((n) => n && n.id === targetNodeId);
   if (!target) return [];
-  const refNodes = state.nodes.filter((n) => isReferenceNodeType(n.type) && n.id !== targetNodeId);
+  const refNodes = listNodes.filter((n) => n && n.id !== targetNodeId && isOrderedRefSourceType(n.type));
   const promptText = getNodePromptText(target);
+  const mediaMap = (opts && opts.mediaCache) || (typeof mediaCache !== 'undefined' && mediaCache ? mediaCache : null);
   const ordered = [];
   const byId = new Map();
 
-  const appendRef = (refNode, source) => {
+  const appendRef = (refNode, source, edgeId = '') => {
     if (!refNode) return;
     if (byId.has(refNode.id)) {
       const ex = byId.get(refNode.id);
-      if (ex.source !== source && ex.source !== 'mention+edge') ex.source = 'mention+edge';
+      if (ex.source !== source && ex.source !== 'mention+edge') {
+        ex.source = 'mention+edge';
+        ex.sourceLabel = getRefSourceDisplayLabel(ex.source);
+      }
+      if (edgeId) {
+        if (!ex.edgeId) ex.edgeId = edgeId;
+        if (!ex.edgeIds.includes(edgeId)) ex.edgeIds.push(edgeId);
+      }
       return;
     }
     const idx = ordered.length + 1;
+    const isCard = isReferenceNodeType(refNode.type);
+    const shortLabel = getShortRefLabel(refNode);
+    const kindLabel = refNode.type === 'image' ? '图像' : (DEFAULT_SLOT_TAGS[refNode.type] || '参考');
     const entry = {
       index: idx,
       tag: '[图' + idx + ']',
       nodeId: refNode.id,
       type: refNode.type,
-      kindLabel: DEFAULT_SLOT_TAGS[refNode.type] || '参考',
+      kindLabel,
+      shortLabel,
       title: refNode.title || refNode.id,
-      slot: getReferenceSlotBadge(refNode),
+      slot: isCard ? getReferenceSlotBadge(refNode) : ('@' + shortLabel),
       description: getReferenceDescription(refNode),
-      imageUrl: getReferenceImageUrl(refNode),
-      locked: !(refNode.data && refNode.data.locked === false),
+      imageUrl: getReferenceImageUrl(refNode, mediaMap),
+      locked: isCard ? !(refNode.data && refNode.data.locked === false) : false,
       stale: Boolean(refNode.data && refNode.data.stale),
       voiceSampleUrl: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleUrl) || '') : '',
       voiceSampleLabel: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleLabel) || '') : '',
       dubbingInstruction: refNode.type === 'character_card' ? String((refNode.data && refNode.data.dubbingInstruction) || '') : '',
+      edgeId: edgeId || '',
+      edgeIds: edgeId ? [edgeId] : [],
       source,
+      sourceLabel: getRefSourceDisplayLabel(source),
     };
     ordered.push(entry);
     byId.set(refNode.id, entry);
@@ -309,18 +369,22 @@ function resolveOrderedReferencesForNode(targetNodeId) {
       const token = m[1].trim();
       if (!token) continue;
       const found = refNodes.find((rn) => getReferenceMatchNames(rn).includes(token));
-      if (found) appendRef(found, 'mention');
+      if (found) appendRef(found, 'mention', '');
     }
   }
 
-  state.edges.forEach((e) => {
-    if (e.to !== targetNodeId) return;
-    const src = state.nodes.find((n) => n.id === e.from);
-    if (!src || !isReferenceNodeType(src.type)) return;
-    appendRef(src, 'edge');
+  listEdges.forEach((e) => {
+    if (!e || e.to !== targetNodeId) return;
+    const src = listNodes.find((n) => n && n.id === e.from);
+    if (!src || !isOrderedRefSourceType(src.type)) return;
+    appendRef(src, 'edge', e.id || '');
   });
 
   return ordered;
+}
+
+function resolveOrderedReferencesForNode(targetNodeId) {
+  return resolveOrderedReferencesFromGraph(state.nodes, state.edges, targetNodeId);
 }
 
 function assembleOrderedReferencePayloadForNode(targetNodeId) {
@@ -942,19 +1006,24 @@ function renderReferenceInspectorSection(body, sel) {
   const isStale = Boolean(sel.data && sel.data.stale);
   if (orderedRefs.length === 0 && !isStale) return;
 
-  const refItemsHtml = orderedRefs.map((r) => `
+  const refItemsHtml = orderedRefs.map((r) => {
+    const tagCls = r.type === 'scene_card' ? 'scene' : (r.type === 'turnaround_4' ? 'turnaround' : (r.type === 'anchor_grid' ? 'anchor' : (r.type === 'image' ? 'image' : '')));
+    const srcLabel = r.sourceLabel || getRefSourceDisplayLabel(r.source);
+    return `
     <div class="ordered-ref-item" data-ref-node="${escapeAttr(r.nodeId)}">
-      ${r.imageUrl ? `<img class="ordered-ref-thumb" src="${r.imageUrl}" alt="${escapeAttr(r.title)}">` : ''}
+      ${r.imageUrl ? `<img class="ordered-ref-thumb" src="${escapeAttr(r.imageUrl)}" alt="${escapeAttr(r.title)}">` : ''}
       <div class="ordered-ref-meta">
         <div class="ordered-ref-head">
           <span class="ordered-ref-idx">${escapeHtml(r.tag)}</span>
-          <span class="ref-slot-tag ${r.type === 'scene_card' ? 'scene' : ''}">${escapeHtml(r.kindLabel)} ${escapeHtml(r.slot)}</span>
+          <span class="ref-slot-tag ${tagCls}">${escapeHtml(r.kindLabel)} ${escapeHtml(r.slot)}</span>
+          <span class="ref-thumb-src src-${escapeAttr(r.source === 'mention+edge' ? 'both' : (r.source === 'mention' ? 'mention' : 'edge'))}">${escapeHtml(srcLabel)}</span>
         </div>
         <div class="ordered-ref-desc">${escapeHtml(r.description || r.title)}</div>
         ${r.type === 'character_card' ? `<div class="ordered-ref-voice"><span class="voice-state-badge ${r.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${r.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>${r.dubbingInstruction ? `<span class="voice-dub-chip">配音：${escapeHtml(r.dubbingInstruction)}</span>` : ''}</div>` : ''}
       </div>
     </div>
-  `).join('');
+  `;
+  }).join('');
 
   card.innerHTML = `
     <div class="insp-title"><span>有序 @引用列表（与模型载荷一致）</span>${isStale ? '<span class="stale-badge">STALE</span>' : '<span class="node-badge">' + orderedRefs.length + ' 图已装配</span>'}</div>
