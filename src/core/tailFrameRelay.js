@@ -319,6 +319,9 @@ function hasAnyRefUri(asset) {
   return Boolean(
     cleanString(asset.uri) ||
     cleanString(asset.url) ||
+    cleanString(asset.mediaUrl) ||
+    cleanString(asset.relPath) ||
+    cleanString(asset.outputPath) ||
     cleanString(asset.path) ||
     cleanString(asset.dataUri) ||
     cleanString(asset.filePath),
@@ -435,17 +438,19 @@ export function resolveTailFrameAvailability(segment) {
   }
 
   const status = cleanString(raw.status).toLowerCase();
-  if (status === 'missing' || status === 'failed' || status === 'error') {
-    return deepFreeze({ available: false, reason: `尾帧状态不可用（${status}）`, tailFrame: null });
+  if (raw.ok === false || status === 'missing' || status === 'failed' || status === 'error') {
+    const errDetail = cleanString(raw.error) || status || 'missing';
+    return deepFreeze({ available: false, reason: `尾帧状态不可用（${errDetail}）`, tailFrame: null });
   }
   if (raw.ready === false || status === 'pending') {
     return deepFreeze({ available: false, reason: '尾帧尚未就绪（pending/ready=false）', tailFrame: null });
   }
-  const uri = cleanString(raw.uri || raw.url || raw.path || raw.dataUri || raw.filePath);
+  const uri = cleanString(raw.uri || raw.url || raw.mediaUrl || raw.relPath || raw.outputPath || raw.path || raw.dataUri || raw.filePath);
   if (!uri) {
-    return deepFreeze({ available: false, reason: '尾帧缺少真实资源路径（uri/url/path）', tailFrame: null });
+    return deepFreeze({ available: false, reason: '尾帧缺少真实资源路径（uri/url/mediaUrl/relPath/path）', tailFrame: null });
   }
   const segId = extractSegmentId(segment);
+  const normalizedStatus = (status && !/^\d+$/.test(status)) ? status : 'ready';
   return deepFreeze({
     available: true,
     reason: '尾帧可用',
@@ -453,11 +458,16 @@ export function resolveTailFrameAvailability(segment) {
       id: cleanString(raw.id || raw.assetId) || `${segId}_tail_frame`,
       name: cleanString(raw.name || raw.label) || `${segId} 尾帧`,
       uri,
+      ...(cleanString(raw.mediaUrl) ? { mediaUrl: cleanString(raw.mediaUrl) } : {}),
+      ...(cleanString(raw.relPath) ? { relPath: cleanString(raw.relPath) } : {}),
+      ...(cleanString(raw.outputPath) ? { outputPath: cleanString(raw.outputPath) } : {}),
+      ...(Number.isFinite(raw.timestampSec) ? { timestampSec: raw.timestampSec } : {}),
+      ...(Number.isFinite(raw.offsetSec) ? { offsetSec: raw.offsetSec } : {}),
       aspectRatio: cleanString(raw.aspectRatio || segment.aspectRatio),
       width: Number.isFinite(raw.width) ? raw.width : undefined,
       height: Number.isFinite(raw.height) ? raw.height : undefined,
       sha256: cleanString(raw.sha256) || undefined,
-      status: status || 'ready',
+      status: normalizedStatus,
       ready: true,
       sourceSegmentId: segId,
     },
@@ -913,7 +923,7 @@ export function bindReferenceSlots(assets = [], options = {}) {
     const explicitPriority = Number.isFinite(raw.priority) ? raw.priority : ASSET_ROLE_PRIORITY[role];
     const aspectRatio = cleanString(raw.aspectRatio);
     const uri = hasUri
-      ? cleanString(raw.uri || raw.url || raw.path || raw.dataUri || raw.filePath)
+      ? cleanString(raw.uri || raw.url || raw.mediaUrl || raw.relPath || raw.outputPath || raw.path || raw.dataUri || raw.filePath)
       : '';
 
     normalized.push({
@@ -1536,4 +1546,283 @@ export function formatRelayReport(plan) {
   }
 
   return lines.join('\n');
+}
+
+/* ---------------------------------------------------------------------------
+ * 10. mediaFrames 尾帧提取 → 接力候选自动绑定与用户确认生效（R89 P1）
+ * ------------------------------------------------------------------------- */
+
+/**
+ * 将 mediaFrames 提取结果（成功或缺失/失败）转换为下一段的首帧参考接力候选。
+ *
+ * 不变量：
+ *  1. 提取成功后自动生成接力候选，并把真实槽位 {{ref 1}}（tail_frame / first_frame）绑定到下一段候选槽位；
+ *  2. 候选默认处于 pending_confirmation / mode='independent' / active=false，必须经用户确认（role='user'）才生效；
+ *  3. 换场（sceneId / location / time 变化或显式断点）自动断开，不生成尾帧槽位绑定；
+ *  4. 尾帧缺失/提取失败明确阻断并降级为独立生成（status='blocked_downgraded', blocked=true），绝不静默跳过或伪造首帧。
+ */
+export function createTailFrameRelayCandidate(extractionResult, prevSegment = {}, nextSegment = {}, options = {}) {
+  const prevBase = isPlainObject(prevSegment) ? prevSegment : {};
+  const nextBase = isPlainObject(nextSegment) ? nextSegment : {};
+  const prevId = extractSegmentId(prevBase, 0);
+  const nextId = extractSegmentId(nextBase, 1);
+
+  const ext = isPlainObject(extractionResult) ? extractionResult : null;
+  const extFailed = !ext || ext.ok === false || (typeof ext.status === 'string' && ['missing', 'failed', 'error'].includes(ext.status.toLowerCase()));
+  const extUri = ext && !extFailed
+    ? cleanString(ext.mediaUrl || ext.uri || ext.url || ext.relPath || ext.outputPath || ext.path || ext.dataUri || ext.filePath)
+    : '';
+  const tailReady = Boolean(ext && !extFailed && extUri);
+
+  const prevWithTail = {
+    ...prevBase,
+    id: prevBase.id || prevBase.segmentId || prevId,
+    tailFrame: tailReady
+      ? {
+          id: cleanString(ext.id || ext.assetId) || `${prevId}_tail_frame`,
+          name: cleanString(ext.name || ext.label) || `${prevId} 尾帧`,
+          uri: extUri,
+          ...(cleanString(ext.mediaUrl) ? { mediaUrl: cleanString(ext.mediaUrl) } : {}),
+          ...(cleanString(ext.relPath) ? { relPath: cleanString(ext.relPath) } : {}),
+          ...(cleanString(ext.outputPath) ? { outputPath: cleanString(ext.outputPath) } : {}),
+          ...(Number.isFinite(ext.timestampSec) ? { timestampSec: ext.timestampSec } : {}),
+          ...(Number.isFinite(ext.offsetSec) ? { offsetSec: ext.offsetSec } : {}),
+          aspectRatio: cleanString(ext.aspectRatio || prevBase.aspectRatio),
+          width: Number.isFinite(ext.width) ? ext.width : undefined,
+          height: Number.isFinite(ext.height) ? ext.height : undefined,
+          sha256: cleanString(ext.sha256) || undefined,
+          status: 'ready',
+          ready: true,
+          sourceSegmentId: prevId,
+        }
+      : {
+          status: 'missing',
+          ready: false,
+          error: cleanString(ext?.error) || 'MISSING_TAIL_FRAME',
+        },
+  };
+
+  const nextNormalized = {
+    ...nextBase,
+    id: nextBase.id || nextBase.segmentId || nextId,
+  };
+
+  const evaluation = evaluateTailFrameEligibility(prevWithTail, nextNormalized, {
+    continuityGap: options.continuityGap ?? nextNormalized.continuityGap,
+    forceBreak: options.forceBreak === true,
+  });
+
+  const rawNextAssets = Array.isArray(options.nextAssets)
+    ? options.nextAssets
+    : Array.isArray(nextNormalized.assets)
+      ? nextNormalized.assets
+      : [];
+  const filteredNextAssets = [];
+  const warnings = [...evaluation.warnings];
+  const tailAssetId = evaluation.tailFrame?.id || `${prevId}_tail_frame`;
+
+  for (const a of rawNextAssets) {
+    if (!isPlainObject(a)) continue;
+    const aId = cleanString(a.id || a.assetId);
+    const aRole = normalizeRole(a.role || a.purpose || a.type);
+    if (aId && aId === tailAssetId) continue;
+    if (aRole === 'tail_frame') {
+      warnings.push(
+        makeDiagnostic(
+          'UNBOUND_TAIL_FRAME_SKIPPED',
+          'warning',
+          `段 ${nextId} 待确认前不静默保留既有 tail_frame 槽位，统一由候选评估管控`,
+          { toSegmentId: nextId, assetId: aId || undefined },
+        ),
+      );
+      continue;
+    }
+    filteredNextAssets.push(a);
+  }
+
+  const targetAspectRatio = cleanString(options.targetAspectRatio || nextNormalized.aspectRatio);
+  const bindOpts = {
+    strictAssetCount: options.strictAssetCount === true,
+    hardCap: options.hardCap,
+    targetAspectRatio,
+  };
+
+  // 独立/生效前槽位绑定（绝不含未经确认的 tail_frame）
+  const activeSlotBinding = filteredNextAssets.length > 0
+    ? bindReferenceSlots(filteredNextAssets, bindOpts)
+    : null;
+
+  const extractionMeta = {
+    ok: tailReady,
+    error: tailReady ? null : (cleanString(ext?.error) || 'MISSING_TAIL_FRAME'),
+    mediaUrl: tailReady ? (cleanString(ext.mediaUrl) || null) : null,
+    relPath: tailReady ? (cleanString(ext.relPath) || null) : null,
+    outputPath: tailReady ? (cleanString(ext.outputPath) || null) : null,
+    timestampSec: tailReady && Number.isFinite(ext.timestampSec) ? ext.timestampSec : null,
+    offsetSec: tailReady && Number.isFinite(ext.offsetSec) ? ext.offsetSec : null,
+  };
+
+  // 1) 换场 / 显式断点 / 首段：自动断开，不生成尾帧槽位候选
+  if (evaluation.decision === 'disallowed') {
+    return deepFreeze({
+      schemaVersion: TAIL_FRAME_RELAY_SCHEMA_VERSION,
+      fromSegmentId: prevId,
+      toSegmentId: nextId,
+      mode: 'independent',
+      status: 'broken',
+      active: false,
+      blocked: true,
+      pendingConfirmation: false,
+      requiresUserConfirmation: false,
+      downgradedFrom: null,
+      breakReason: evaluation.breakReason,
+      breakReasonLabel: evaluation.breakReasonLabel,
+      fallbackStrategy: evaluation.fallbackStrategy,
+      decision: evaluation.decision,
+      sceneChanged: evaluation.sceneChanged,
+      sceneChangeReasons: evaluation.sceneChangeReasons,
+      tailFrameAvailable: evaluation.tailFrameAvailable,
+      tailFrame: null,
+      tailFrameSlot: null,
+      candidateSlotBinding: activeSlotBinding,
+      effectiveSlotBinding: activeSlotBinding,
+      extraction: extractionMeta,
+      evaluation,
+      confirmation: null,
+      warnings,
+    });
+  }
+
+  // 2) 尾帧缺失/提取失败：明确阻断并降级为独立生成，不静默跳过、不伪造首帧参考
+  if (!tailReady || !evaluation.tailFrameAvailable || !evaluation.tailFrame) {
+    warnings.push(
+      makeDiagnostic(
+        'MISSING_TAIL_FRAME_DOWNGRADED',
+        'error',
+        `尾帧缺失（${extractionMeta.error || evaluation.tailFrameReason}），已明确阻断接力并降级为独立生成，不静默跳过`,
+        { fromSegmentId: prevId, toSegmentId: nextId },
+      ),
+    );
+    return deepFreeze({
+      schemaVersion: TAIL_FRAME_RELAY_SCHEMA_VERSION,
+      fromSegmentId: prevId,
+      toSegmentId: nextId,
+      mode: 'independent',
+      status: 'blocked_downgraded',
+      active: false,
+      blocked: true,
+      pendingConfirmation: false,
+      requiresUserConfirmation: false,
+      downgradedFrom: 'relay',
+      breakReason: BREAK_REASONS.MISSING_TAIL_FRAME,
+      breakReasonLabel: BREAK_REASON_LABELS.MISSING_TAIL_FRAME,
+      fallbackStrategy: 'rewrite_lighting_and_geometry',
+      decision: evaluation.decision,
+      sceneChanged: false,
+      sceneChangeReasons: [],
+      tailFrameAvailable: false,
+      tailFrame: null,
+      tailFrameSlot: null,
+      candidateSlotBinding: activeSlotBinding,
+      effectiveSlotBinding: activeSlotBinding,
+      extraction: extractionMeta,
+      evaluation,
+      confirmation: null,
+      warnings,
+    });
+  }
+
+  // 3) 真实尾帧可用：构造 {{ref 1}} 首帧参考候选槽位（未确认前 active=false, mode='independent'）
+  const tailAsset = {
+    id: evaluation.tailFrame.id,
+    name: evaluation.tailFrame.name,
+    role: 'tail_frame',
+    kind: 'image',
+    usageMode: 'first_frame',
+    uri: evaluation.tailFrame.uri,
+    ...(evaluation.tailFrame.mediaUrl ? { mediaUrl: evaluation.tailFrame.mediaUrl } : {}),
+    ...(evaluation.tailFrame.relPath ? { relPath: evaluation.tailFrame.relPath } : {}),
+    ...(evaluation.tailFrame.outputPath ? { outputPath: evaluation.tailFrame.outputPath } : {}),
+    ...(evaluation.tailFrame.aspectRatio ? { aspectRatio: evaluation.tailFrame.aspectRatio } : {}),
+    sourceSegmentId: prevId,
+    ready: true,
+    status: 'ready',
+  };
+
+  const candidateSlotBinding = bindReferenceSlots([tailAsset, ...filteredNextAssets], bindOpts);
+  const rawTailSlot = candidateSlotBinding.slots.find((s) => s.role === 'tail_frame') || null;
+  const tailFrameSlot = rawTailSlot
+    ? {
+        ...rawTailSlot,
+        active: false,
+        pendingConfirmation: true,
+        targetSegmentId: nextId,
+      }
+    : null;
+
+  const isWide = evaluation.decision === 'not_recommended';
+  return deepFreeze({
+    schemaVersion: TAIL_FRAME_RELAY_SCHEMA_VERSION,
+    fromSegmentId: prevId,
+    toSegmentId: nextId,
+    mode: 'independent',
+    status: isWide ? 'independent' : 'pending_confirmation',
+    active: false,
+    blocked: false,
+    pendingConfirmation: !isWide,
+    requiresUserConfirmation: true,
+    downgradedFrom: null,
+    breakReason: isWide ? BREAK_REASONS.WIDE_SHOT_NOT_RECOMMENDED : BREAK_REASONS.AWAITING_USER_CONFIRMATION,
+    breakReasonLabel: isWide ? BREAK_REASON_LABELS.WIDE_SHOT_NOT_RECOMMENDED : BREAK_REASON_LABELS.AWAITING_USER_CONFIRMATION,
+    fallbackStrategy: evaluation.fallbackStrategy,
+    decision: evaluation.decision,
+    sceneChanged: false,
+    sceneChangeReasons: [],
+    tailFrameAvailable: true,
+    tailFrame: evaluation.tailFrame,
+    tailFrameSlot,
+    candidateSlotBinding,
+    effectiveSlotBinding: activeSlotBinding,
+    extraction: extractionMeta,
+    evaluation,
+    confirmation: null,
+    warnings,
+  });
+}
+
+/**
+ * 执行尾帧接力候选确认：复用 confirmTailFrameRelay 的全部用户门控与防自批规则。
+ * 只有 role='user' 且 confirmed=true 且无换场/缺失阻断时，候选槽位 {{ref 1}} 才转为 active=true。
+ */
+export function applyTailFrameRelayCandidate(candidate, confirmation = {}) {
+  if (!isPlainObject(candidate) || !isPlainObject(candidate.evaluation)) {
+    throw new TailFrameRelayError(
+      TAIL_FRAME_ERROR_CODES.INVALID_INPUT,
+      'candidate 必须是 createTailFrameRelayCandidate 的返回对象',
+    );
+  }
+
+  const applied = confirmTailFrameRelay(candidate.evaluation, confirmation);
+  const activated = applied.mode === 'relay' && applied.status === 'relayed' && Boolean(candidate.tailFrameSlot);
+  const activeTailSlot = activated
+    ? { ...candidate.tailFrameSlot, active: true, pendingConfirmation: false }
+    : null;
+
+  return deepFreeze({
+    ...candidate,
+    mode: applied.mode,
+    status: applied.status,
+    active: activated,
+    blocked: applied.status === 'blocked_downgraded',
+    pendingConfirmation: false,
+    downgradedFrom: applied.downgradedFrom || null,
+    breakReason: applied.breakReason,
+    breakReasonLabel: applied.breakReasonLabel,
+    fallbackStrategy: applied.fallbackStrategy,
+    tailFrame: activated ? applied.tailFrame : null,
+    tailFrameSlot: activeTailSlot,
+    effectiveSlotBinding: activated ? candidate.candidateSlotBinding : candidate.effectiveSlotBinding,
+    confirmation: applied.confirmation,
+    warnings: [...(applied.warnings || [])],
+  });
 }

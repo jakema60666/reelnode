@@ -232,6 +232,14 @@ import {
   syncProjectReferenceNodes,
   propagateProjectStale,
 } from './referenceNodes.mjs';
+import {
+  ARCHIVE_FORMAT,
+  planProjectArchiveExport,
+  exportProjectArchiveToStream,
+  importProjectArchiveFromFile,
+  receiveArchiveUploadToTempFile,
+  resolveSafeArchiveFilePath,
+} from './projectArchive.mjs';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
 const config = parseEnvConfig(process.env);
@@ -2166,6 +2174,110 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: result?.ok === false ? false : true, result });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Single-project self-contained archive package (reelnode.project.archive/v1)
+  const archiveExportMatch = /^\/api\/projects\/([^/]+)\/archive\/export$/.exec(url.pathname);
+  if (archiveExportMatch && (req.method === 'GET' || req.method === 'POST')) {
+    let rawId = '';
+    try {
+      rawId = decodeURIComponent(archiveExportMatch[1]);
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT_ID' });
+    }
+    const plan = planProjectArchiveExport(config.dataDir, rawId, {
+      allowEmptyMedia: url.searchParams.get('allowEmptyMedia') === '1',
+    });
+    if (!plan.ok) {
+      return sendJson(res, plan.status || 400, plan);
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${plan.projectId}.reelnode.zip"`,
+      'X-Reelnode-Archive-Format': ARCHIVE_FORMAT,
+      'Cache-Control': 'no-store',
+    });
+    try {
+      const out = await exportProjectArchiveToStream(config.dataDir, plan.projectId, res, { _plan: plan });
+      if (!out.ok) {
+        res.destroy(new Error(out.message || out.error));
+        return;
+      }
+      return res.end();
+    } catch (err) {
+      res.destroy(err);
+      return;
+    }
+  }
+
+  if (url.pathname === '/api/projects/archive/import' && req.method === 'POST') {
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    const conflictPolicy = url.searchParams.get('conflictPolicy') === 'error' ? 'error' : 'remap';
+    const targetProjectId = url.searchParams.get('targetProjectId') || undefined;
+    const remapIds = url.searchParams.get('remapIds') === '1' || url.searchParams.get('remapIds') === 'true';
+
+    if (contentType.includes('application/zip') || contentType.includes('application/octet-stream')) {
+      const maxBytes = Number(process.env.REELNODE_MAX_ARCHIVE_BYTES || 512 * 1024 * 1024);
+      const uploaded = await receiveArchiveUploadToTempFile(req, config.dataDir, { maxBytes });
+      if (!uploaded.ok) {
+        return sendJson(res, uploaded.status || 400, uploaded);
+      }
+      try {
+        const out = await withProjectLock(lockDir, '_archive_import', () =>
+          importProjectArchiveFromFile(config.dataDir, uploaded.path, {
+            conflictPolicy,
+            targetProjectId,
+            remapIds,
+          })
+        );
+        if (out.ok) {
+          eventBus.emit(out.projectId, { op: 'archive_imported', sourceProjectId: out.sourceProjectId, remapped: out.remapped }, String(req.headers['x-client-id'] || 'archive'));
+        }
+        return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+      } catch (err) {
+        return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+      } finally {
+        try { fs.rmSync(uploaded.path, { force: true }); } catch { /* ignore */ }
+      }
+    }
+
+    let tmpFromBase64 = null;
+    try {
+      const body = await readJsonBody(req);
+      let archivePath = '';
+      if (body.archiveBase64) {
+        const buf = Buffer.from(String(body.archiveBase64), 'base64');
+        const stagingParent = path.resolve(config.dataDir, '.archive-staging');
+        fs.mkdirSync(stagingParent, { recursive: true });
+        tmpFromBase64 = path.join(stagingParent, `b64_${process.pid}_${Date.now()}.zip`);
+        fs.writeFileSync(tmpFromBase64, buf);
+        archivePath = tmpFromBase64;
+      } else if (body.archivePath) {
+        const safe = resolveSafeArchiveFilePath(config.dataDir, body.archivePath);
+        if (!safe.ok) return sendJson(res, safe.status || 400, safe);
+        archivePath = safe.path;
+      } else {
+        return sendJson(res, 400, { ok: false, error: 'ARCHIVE_INPUT_REQUIRED', message: '请上传 application/zip 请求体，或提供 archivePath / archiveBase64' });
+      }
+
+      const out = await withProjectLock(lockDir, '_archive_import', () =>
+        importProjectArchiveFromFile(config.dataDir, archivePath, {
+          conflictPolicy: body.conflictPolicy || conflictPolicy,
+          targetProjectId: body.targetProjectId || targetProjectId,
+          remapIds: body.remapIds !== undefined ? Boolean(body.remapIds) : remapIds,
+        })
+      );
+      if (out.ok) {
+        eventBus.emit(out.projectId, { op: 'archive_imported', sourceProjectId: out.sourceProjectId, remapped: out.remapped }, String(req.headers['x-client-id'] || 'archive'));
+      }
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    } finally {
+      if (tmpFromBase64) {
+        try { fs.rmSync(tmpFromBase64, { force: true }); } catch { /* ignore */ }
+      }
     }
   }
 

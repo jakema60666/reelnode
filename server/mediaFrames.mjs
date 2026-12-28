@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectSystemBinary } from './core.mjs';
 import { resolveSafeMediaRealpath } from './securityR2.mjs';
+import { createTailFrameRelayCandidate } from '../src/core/tailFrameRelay.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -51,6 +52,17 @@ export async function extractLastSharpFrame(dataDir, {
   outputRelPath = '',
   offsetSec = 0.08,
   backtrackFrames = 0,
+  prevSegment = null,
+  nextSegment = null,
+  nextAssets = null,
+  sourceSegmentId = '',
+  sceneId = '',
+  shotSize = '',
+  aspectRatio = '',
+  targetAspectRatio = '',
+  strictAssetCount = false,
+  hardCap,
+  forceBreak = false,
 } = {}) {
   const normalizedVideoRel = String(videoRelPath || '').trim().replace(/^media[\\/]/, '');
   const inCheck = resolveSafeMediaRealpath(dataDir, projectId, normalizedVideoRel);
@@ -62,15 +74,45 @@ export async function extractLastSharpFrame(dataDir, {
   const outCheck = resolveSafeMediaRealpath(dataDir, projectId, safeOutRel);
   if (!outCheck.ok) return { ok: false, status: 400, error: outCheck.error };
 
+  const baseSegId = String(sourceSegmentId || path.basename(normalizedVideoRel, path.extname(normalizedVideoRel)) || 'prev_segment').trim();
+  const resolvedPrev = {
+    id: baseSegId,
+    ...(sceneId ? { sceneId } : {}),
+    ...(shotSize ? { shotSize } : {}),
+    ...(aspectRatio ? { aspectRatio } : {}),
+    ...(prevSegment && typeof prevSegment === 'object' ? prevSegment : {}),
+  };
+  const resolvedNext = nextSegment && typeof nextSegment === 'object'
+    ? nextSegment
+    : {
+        id: `${resolvedPrev.id || baseSegId}_next`,
+        ...(resolvedPrev.sceneId ? { sceneId: resolvedPrev.sceneId } : {}),
+        ...(resolvedPrev.location ? { location: resolvedPrev.location } : {}),
+        ...(resolvedPrev.time || resolvedPrev.timeOfDay ? { time: resolvedPrev.time || resolvedPrev.timeOfDay } : {}),
+        shotSize: resolvedPrev.endShotSize || resolvedPrev.shotSize || '近景',
+        ...(targetAspectRatio || resolvedPrev.aspectRatio ? { aspectRatio: targetAspectRatio || resolvedPrev.aspectRatio } : {}),
+      };
+  const candidateOpts = {
+    nextAssets: Array.isArray(nextAssets) ? nextAssets : (Array.isArray(resolvedNext.assets) ? resolvedNext.assets : []),
+    targetAspectRatio: String(targetAspectRatio || resolvedNext.aspectRatio || resolvedPrev.aspectRatio || '').trim(),
+    strictAssetCount: strictAssetCount === true,
+    hardCap,
+    forceBreak: forceBreak === true,
+  };
+  const attachBlocked = (status, error) => {
+    const relayCandidate = createTailFrameRelayCandidate({ ok: false, status, error }, resolvedPrev, resolvedNext, candidateOpts);
+    return { ok: false, status, error, relayCandidate };
+  };
+
   if (!detectSystemBinary('ffmpeg')) {
-    return { ok: false, status: 503, error: 'FFMPEG_UNAVAILABLE' };
+    return attachBlocked(503, 'FFMPEG_UNAVAILABLE');
   }
   if (!fs.existsSync(inCheck.path)) {
-    return { ok: false, status: 404, error: 'VIDEO_NOT_FOUND' };
+    return attachBlocked(404, 'VIDEO_NOT_FOUND');
   }
   const stat = fs.statSync(inCheck.path);
   if (stat.size === 0) {
-    return { ok: false, status: 400, error: 'VIDEO_EMPTY' };
+    return attachBlocked(400, 'VIDEO_EMPTY');
   }
 
   fs.mkdirSync(path.dirname(outCheck.path), { recursive: true });
@@ -116,7 +158,7 @@ export async function extractLastSharpFrame(dataDir, {
     }
 
     if (candidates.length === 0) {
-      return { ok: false, status: 500, error: 'FRAME_EXTRACTION_FAILED' };
+      return attachBlocked(500, 'FRAME_EXTRACTION_FAILED');
     }
 
     // Pick largest lossless PNG as sharpness/entropy proxy when multiple frames sampled
@@ -127,7 +169,7 @@ export async function extractLastSharpFrame(dataDir, {
     }
 
     const relMedia = safeOutRel.replace(/^\/+/, '');
-    return {
+    const extraction = {
       ok: true,
       status: 200,
       projectId,
@@ -141,6 +183,11 @@ export async function extractLastSharpFrame(dataDir, {
       timestampSec: best.timestampSec,
       offsetSec: best.offsetSec,
       candidatesChecked: candidates.length,
+    };
+    const relayCandidate = createTailFrameRelayCandidate(extraction, resolvedPrev, resolvedNext, candidateOpts);
+    return {
+      ...extraction,
+      relayCandidate,
     };
   } finally {
     for (const f of tempFiles) {

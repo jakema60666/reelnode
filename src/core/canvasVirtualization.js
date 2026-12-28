@@ -134,6 +134,8 @@ function normalizeNode(raw, index) {
     centerY: y + height / 2,
     selected: raw.selected === true,
     focused: raw.focused === true,
+    editing: raw.editing === true,
+    edgeEndpoint: raw.edgeEndpoint === true,
     pinned: raw.pinned === true,
     thumbnailUrl: cleanString(raw.thumbnailUrl) || null,
   };
@@ -192,17 +194,21 @@ export function planCanvasVirtualization(input = {}) {
     const zone = zoneOf(node, viewportRect, nearRect);
     const dx = node.centerX - viewportRect.centerX;
     const dy = node.centerY - viewportRect.centerY;
+    const keepCritical = node.focused || node.editing || node.selected;
+    const priorityBoost = keepCritical || node.edgeEndpoint || node.pinned;
     return {
       ...node,
       zone,
       distanceToViewportCenter: Math.sqrt(dx * dx + dy * dy),
-      priorityBoost: node.focused || node.selected || node.pinned,
+      keepCritical,
+      priorityBoost,
     };
   });
 
-  // 优先级：focused/selected/pinned 最前，然后 visible > near > offscreen，
+  // 优先级：focused/editing/selected 最前，其次 edgeEndpoint/pinned，然后 visible > near > offscreen，
   // 同区按距视口中心距离，最后按 id 保证确定性。
   const prioritized = [...nodes].sort((a, b) => {
+    if (a.keepCritical !== b.keepCritical) return a.keepCritical ? -1 : 1;
     if (a.priorityBoost !== b.priorityBoost) return a.priorityBoost ? -1 : 1;
     if (ZONE_RANK[a.zone] !== ZONE_RANK[b.zone]) return ZONE_RANK[a.zone] - ZONE_RANK[b.zone];
     if (a.distanceToViewportCenter !== b.distanceToViewportCenter) {
@@ -212,9 +218,18 @@ export function planCanvasVirtualization(input = {}) {
   });
 
   // 首屏只从 visible/near 里取（外加 priorityBoost 的 offscreen 节点，
-  // 保证选中节点不被虚拟化掉），且总数不超过 maxInitialMount。
+  // 保证选中/编辑中/连线端点节点不被虚拟化掉），且默认总数不超过 maxInitialMount。
+  // 当 preserveProtected=true 时，即使受保护节点总数超过 maxInitialMount 也不裁掉它们。
+  const preserveProtected = input.preserveProtected === true;
   const initialCandidates = prioritized.filter((node) => node.zone !== 'offscreen' || node.priorityBoost);
-  const initial = initialCandidates.slice(0, maxInitialMount);
+  const initial = preserveProtected
+    ? prioritized.filter((node) => node.priorityBoost).concat(
+      initialCandidates.filter((node) => !node.priorityBoost).slice(
+        0,
+        Math.max(0, maxInitialMount - prioritized.filter((node) => node.priorityBoost).length),
+      ),
+    )
+    : initialCandidates.slice(0, maxInitialMount);
   const initialIds = new Set(initial.map((node) => node.id));
   const deferred = prioritized.filter((node) => !initialIds.has(node.id));
 

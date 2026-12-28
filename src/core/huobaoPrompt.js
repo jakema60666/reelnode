@@ -18,10 +18,21 @@ import {
   resolveSceneLock,
   extractPropsFromText,
   mergePropRecords,
+  PROMPT_CONTRACTS,
+  formatFirstToLastMotionRule,
+  getPromptContractLines,
+  validatePromptContracts,
 } from './imagePromptLock.js';
 import { evaluateSensitiveGate } from './sensitiveRewrite.js';
 
-export { validateImagePromptLocks, checkCrossShotLockConsistency };
+export {
+  validateImagePromptLocks,
+  checkCrossShotLockConsistency,
+  PROMPT_CONTRACTS,
+  formatFirstToLastMotionRule,
+  getPromptContractLines,
+  validatePromptContracts,
+};
 
 import {
   SEGMENT_SEC,
@@ -400,6 +411,15 @@ export function validatePromptCompliance(text = '', opts = {}) {
     }
   }
 
+  if (opts.checkContracts === true) {
+    const contractRes = validatePromptContracts(source, {
+      kind: opts.contractKind || 'both',
+    });
+    if (contractRes.warnings.length > 0) {
+      warnings.push(...contractRes.warnings);
+    }
+  }
+
   return {
     ok: errors.length === 0 && warnings.length === 0,
     hasErrors: errors.length > 0,
@@ -685,6 +705,7 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       `构图景别：${sh.composition || `${sh.shotSize ? `${sh.shotSize} ` : ''}${sh.camera}，静态定格首帧构图`}`,
       `光影影调：${lighting}`,
       `画面约束：静止首帧，人物姿态与道具位置清晰稳定，无动态残影与过程动作描述`,
+      ...getPromptContractLines('image'),
     ].join('\n');
 
   const shouldLock = opts.enforceLocks !== false && (
@@ -759,6 +780,14 @@ export function buildVideoPrompt(block = {}, built = null) {
   if (sfx) lines.push(`音效：${sfx}`);
   if (emotionBeat) lines.push(`情绪落点：${emotionBeat}`);
 
+  const firstCam = data.shots[0]?.camera || '';
+  const lastCam = data.shots[data.shots.length - 1]?.camera || firstCam;
+  lines.push(...getPromptContractLines('video', {
+    startCamera: firstCam,
+    endCamera: cleanStr(block.endFrameCamera || block.tailFrameCamera || lastCam),
+    evolution: cleanStr(block.cameraEvolution || ''),
+  }));
+
   return lines.join('\n');
 }
 
@@ -794,6 +823,18 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
       message: `image_prompt 含动作过程词：${staticMotionTerms.join('、')}（建议仅保留首帧静态画面描述）`,
       hits: staticMotionTerms,
     });
+    compliance.hasWarnings = true;
+    compliance.ok = false;
+  }
+
+  const imageContractValidation = validatePromptContracts(image_prompt, { kind: 'image' });
+  const videoContractValidation = validatePromptContracts(video_prompt, { kind: 'video' });
+  const contractWarnings = [
+    ...imageContractValidation.warnings.map((w) => ({ ...w, target: 'image_prompt' })),
+    ...videoContractValidation.warnings.map((w) => ({ ...w, target: 'video_prompt' })),
+  ];
+  if (contractWarnings.length > 0) {
+    compliance.warnings.push(...contractWarnings);
     compliance.hasWarnings = true;
     compliance.ok = false;
   }
@@ -842,6 +883,12 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     image_prompt,
     imagePromptLocks: lockResult,
     video_prompt,
+    contractValidation: {
+      ok: contractWarnings.length === 0,
+      image: imageContractValidation,
+      video: videoContractValidation,
+      warnings: contractWarnings,
+    },
     meta: {
       bgmPrompt: cleanStr(block.bgmPrompt || built.shots.map((s) => s.bgmPrompt).find(Boolean) || ''),
       sfx: cleanStr(block.sfx || built.shots.map((s) => s.sfx).find(Boolean) || ''),
