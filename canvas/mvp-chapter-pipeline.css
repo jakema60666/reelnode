@@ -1,0 +1,453 @@
+/* P4: Chapter Pipeline State Machine Progress Panel */
+.cp-modal {
+  width: 920px;
+  max-width: 96vw;
+  max-height: 90vh;
+}
+
+.cp-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 76vh;
+  overflow-y: auto;
+  padding: 14px 16px;
+  color: var(--text-primary, #e2e8f0);
+  font-size: 12.5px;
+}
+
+.cp-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.72));
+}
+
+.cp-summary-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cp-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.cp-summary-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.cp-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.85);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.cp-pill-gemini {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(14, 165, 233, 0.16);
+  color: #7dd3fc;
+}
+
+.cp-pill-flow {
+  border-color: rgba(167, 139, 250, 0.5);
+  background: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+}
+
+.cp-pill-online {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+}
+
+.cp-pill-offline {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+
+.cp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.cp-status-in_progress {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.cp-status-completed {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.cp-status-blocked {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.5);
+}
+
+.cp-status-rejected {
+  background: rgba(249, 115, 22, 0.2);
+  color: #fdba74;
+  border: 1px solid rgba(251, 146, 60, 0.5);
+}
+
+.cp-status-paused {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+}
+
+.cp-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cp-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.cp-progress-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(51, 65, 85, 0.75);
+  overflow: hidden;
+}
+
+.cp-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #818cf8, #34d399);
+  transition: width 0.24s ease;
+}
+
+.cp-stepper {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 780px) {
+  .cp-stepper {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.cp-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.65);
+  text-align: center;
+  transition: border-color 0.2s, background 0.2s, transform 0.2s;
+}
+
+.cp-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(51, 65, 85, 0.8);
+  color: #94a3b8;
+}
+
+.cp-step-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.cp-step-sub {
+  font-size: 10px;
+  color: #64748b;
+}
+
+.cp-step.is-completed {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.cp-step.is-completed .cp-step-num {
+  background: #10b981;
+  color: #052e16;
+}
+
+.cp-step.is-completed .cp-step-label {
+  color: #a7f3d0;
+}
+
+.cp-step.is-in_progress {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(14, 165, 233, 0.18);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+}
+
+.cp-step.is-in_progress .cp-step-num {
+  background: #38bdf8;
+  color: #082f49;
+}
+
+.cp-step.is-in_progress .cp-step-label {
+  color: #e0f2fe;
+}
+
+.cp-step.is-blocked {
+  border-color: rgba(248, 113, 113, 0.75);
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.cp-step.is-blocked .cp-step-num {
+  background: #ef4444;
+  color: #fff;
+}
+
+.cp-step.is-blocked .cp-step-label {
+  color: #fecaca;
+}
+
+.cp-step.is-rejected {
+  border-color: rgba(251, 146, 60, 0.75);
+  background: rgba(249, 115, 22, 0.16);
+}
+
+.cp-step.is-rejected .cp-step-num {
+  background: #f97316;
+  color: #fff;
+}
+
+.cp-step.is-rejected .cp-step-label {
+  color: #fed7aa;
+}
+
+.cp-step.is-paused {
+  border-color: rgba(251, 191, 36, 0.7);
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.cp-step.is-paused .cp-step-num {
+  background: #f59e0b;
+  color: #451a03;
+}
+
+.cp-blocker-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(127, 29, 29, 0.25);
+  color: #fecaca;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.cp-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 780px) {
+  .cp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cp-card {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.72);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-card-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f1f5f9;
+}
+
+.cp-gate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cp-gate-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 11.5px;
+}
+
+.cp-gate-item.is-ok {
+  border-color: rgba(52, 211, 153, 0.3);
+}
+
+.cp-gate-item.is-fail {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(127, 29, 29, 0.2);
+}
+
+.cp-gate-tag {
+  font-weight: 700;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.cp-gate-tag.ok {
+  color: #6ee7b7;
+}
+
+.cp-gate-tag.fail {
+  color: #fca5a5;
+}
+
+.cp-sim-toggles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.2);
+}
+
+.cp-sim-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.cp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-btn-danger {
+  border-color: rgba(248, 113, 113, 0.5) !important;
+  color: #fecaca !important;
+}
+
+.cp-btn-warn {
+  border-color: rgba(251, 146, 60, 0.5) !important;
+  color: #fed7aa !important;
+}
+
+.cp-btn-ok {
+  border-color: rgba(52, 211, 153, 0.5) !important;
+  color: #a7f3d0 !important;
+}
+
+.cp-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.cp-audit-item {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border-left: 3px solid rgba(56, 189, 248, 0.65);
+  background: rgba(30, 41, 59, 0.5);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cp-audit-item.is-block,
+.cp-audit-item.is-guard_blocked {
+  border-left-color: #ef4444;
+}
+
+.cp-audit-item.is-rollback {
+  border-left-color: #f97316;
+}
+
+.cp-audit-item.is-unblock,
+.cp-audit-item.is-complete {
+  border-left-color: #10b981;
+}
+
+.cp-audit-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.cp-audit-meta {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.cp-audit-reason {
+  color: #cbd5e1;
+}
