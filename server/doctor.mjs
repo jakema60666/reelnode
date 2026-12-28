@@ -80,7 +80,7 @@ function checkToolchain() {
     status,
     required: false,
     detail: `ffmpeg=${ffOk ? 'ok' : 'missing'}, ffprobe=${fpOk ? 'ok' : 'missing'}`,
-    hint: status === 'pass' ? '' : (Array.isArray(tc?.hints) && tc.hints[0]) || 'Install ffmpeg and ffprobe for MP4 stitching and frame extraction.',
+    hint: status === 'pass' ? '' : (Array.isArray(tc?.hints) && tc.hints.join(' ')) || 'Install ffmpeg and ffprobe for MP4 stitching and frame extraction.',
   };
 }
 
