@@ -306,8 +306,8 @@ test('6. buildImagePrompt works seamlessly with huobaoPrompt and passes locks to
 });
 
 test('7. UI wiring: mvp-huobao-prompt.js & .css expose lock badges, rebuild, and multi-shot compare', () => {
-  const js = fs.readFileSync(path.join(REPO_ROOT, 'mvp-huobao-prompt.js'), 'utf8');
-  const css = fs.readFileSync(path.join(REPO_ROOT, 'mvp-huobao-prompt.css'), 'utf8');
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.css'), 'utf8');
   assert.match(js, /composeImagePromptLocks/);
   assert.match(js, /badge-char-lock/);
   assert.match(js, /badge-scene-lock/);

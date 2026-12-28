@@ -433,11 +433,11 @@ test('P5: HTTP API end-to-end (/sync, /sync/push, /sync/resolve, /snapshot, /sna
 
 test('P5: frontend static contract checks for reelnode-mvp.html, mvp-asset-sync.js, and mvp-asset-sync.css', () => {
   const html = fs.readFileSync('reelnode-mvp.html', 'utf-8');
-  const js = fs.readFileSync('mvp-asset-sync.js', 'utf-8');
-  const css = fs.readFileSync('mvp-asset-sync.css', 'utf-8');
+  const js = fs.readFileSync('canvas/mvp-asset-sync.js', 'utf-8');
+  const css = fs.readFileSync('canvas/mvp-asset-sync.css', 'utf-8');
 
-  assert.ok(html.includes('./mvp-asset-sync.css'));
-  assert.ok(html.includes('./mvp-asset-sync.js'));
+  assert.ok(html.includes('./canvas/mvp-asset-sync.css'));
+  assert.ok(html.includes('./canvas/mvp-asset-sync.js'));
   assert.ok(js.includes('reelnode.asset_library.snapshot/v1'));
   assert.ok(js.includes('/api/asset-library/sync'));
   assert.ok(js.includes('/api/asset-library/sync/push'));

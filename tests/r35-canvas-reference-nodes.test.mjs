@@ -170,14 +170,14 @@ test('r35: server/referenceNodes.mjs persistence & STALE propagation', () => {
 
 test('r35: MVP HTML/JS/CSS parity checks for new nodes & mobile adaptation', () => {
   const html = fs.readFileSync(path.join(REPO_ROOT, 'reelnode-mvp.html'), 'utf-8');
-  const mvpRef = fs.readFileSync(path.join(REPO_ROOT, 'mvp-reference.js'), 'utf-8');
-  const mvpCss = fs.readFileSync(path.join(REPO_ROOT, 'mvp-styles.css'), 'utf-8');
-  const mvpEvents = fs.readFileSync(path.join(REPO_ROOT, 'mvp-events.js'), 'utf-8');
+  const mvpRef = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-reference.js'), 'utf-8');
+  const mvpCss = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-styles.css'), 'utf-8');
+  const mvpEvents = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-events.js'), 'utf-8');
 
   for (const t of REFERENCE_NODE_TYPES) {
     assert.ok(html.includes(`data-add="${t}"`), `palette missing ${t}`);
   }
-  assert.ok(html.includes('mvp-reference.js'));
+  assert.ok(html.includes('canvas/mvp-reference.js'));
   assert.ok(html.includes('id="mobileBottomBar"'));
   assert.ok(html.includes('id="inspBackdrop"'));
 

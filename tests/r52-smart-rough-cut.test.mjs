@@ -339,8 +339,8 @@ test('r52.8 scope guard: no fancy-caption / SFX / B-Roll placeholders in smart r
   const files = [
     'src/core/smartRoughCut.js',
     'server/smartRoughCutService.mjs',
-    'mvp-smart-rough-cut.js',
-    'mvp-smart-rough-cut.css',
+    'canvas/mvp-smart-rough-cut.js',
+    'canvas/mvp-smart-rough-cut.css',
   ];
   for (const rel of files) {
     const text = fs.readFileSync(path.resolve(rel), 'utf-8');

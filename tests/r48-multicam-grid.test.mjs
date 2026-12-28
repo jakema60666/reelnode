@@ -393,13 +393,13 @@ test('Q2 server HTTP API: all 6 mounted /api/multicam-grid/* endpoints work end-
 
 test('Q2 frontend static contract: reelnode-mvp.html, mvp-multicam-grid.js, and mvp-multicam-grid.css', () => {
   const html = fs.readFileSync('reelnode-mvp.html', 'utf8');
-  const js = fs.readFileSync('mvp-multicam-grid.js', 'utf8');
-  const css = fs.readFileSync('mvp-multicam-grid.css', 'utf8');
+  const js = fs.readFileSync('canvas/mvp-multicam-grid.js', 'utf8');
+  const css = fs.readFileSync('canvas/mvp-multicam-grid.css', 'utf8');
 
   assert.ok(html.includes('id="btnMulticamGrid"'));
   assert.ok(html.includes('id="multicamGridModal"'));
-  assert.ok(html.includes('./mvp-multicam-grid.css'));
-  assert.ok(html.includes('./mvp-multicam-grid.js'));
+  assert.ok(html.includes('./canvas/mvp-multicam-grid.css'));
+  assert.ok(html.includes('./canvas/mvp-multicam-grid.js'));
 
   assert.ok(js.includes('nano-banana-3-web'));
   assert.ok(js.includes('mcGridCanvas'));

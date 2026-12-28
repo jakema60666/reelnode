@@ -160,7 +160,7 @@ test('Round 31: stdio MCP exposes 39 tools with R30 stems, preserves warnings on
 });
 
 test('Round 31: studio-r18.js exposes optional R30 stem controls and omits empty paths', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'studio-r18.js'), 'utf8');
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'canvas/studio-r18.js'), 'utf8');
   for (const id of [
     'r18DialogueStemPath',
     'r18DialogueVolume',

@@ -91,10 +91,10 @@ function loadMvpSandbox(initialState = {}, initialMediaCache = {}) {
   };
 
   vm.createContext(sandbox);
-  const refSrc = fs.readFileSync(path.join(REPO_ROOT, 'mvp-reference.js'), 'utf-8');
-  const nodesSrc = fs.readFileSync(path.join(REPO_ROOT, 'mvp-nodes.js'), 'utf-8');
-  vm.runInContext(refSrc, sandbox, { filename: 'mvp-reference.js' });
-  vm.runInContext(nodesSrc, sandbox, { filename: 'mvp-nodes.js' });
+  const refSrc = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-reference.js'), 'utf-8');
+  const nodesSrc = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-nodes.js'), 'utf-8');
+  vm.runInContext(refSrc, sandbox, { filename: 'canvas/mvp-reference.js' });
+  vm.runInContext(nodesSrc, sandbox, { filename: 'canvas/mvp-nodes.js' });
 
   return {
     ctx: sandbox,
@@ -400,7 +400,7 @@ test('r84: empty state detection and video node thumbnail rendering + remove but
 });
 
 test('r84: CSS provides responsive 2-col thumbnail grid, dashed empty state, and mobile overflow guards', () => {
-  const css = fs.readFileSync(path.join(REPO_ROOT, 'mvp-styles.css'), 'utf-8');
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-styles.css'), 'utf-8');
   assert.ok(css.includes('.ref-thumb-grid'));
   assert.ok(css.includes('repeat(2, minmax(0, 1fr))'));
   assert.ok(css.includes('.ref-thumb-empty'));

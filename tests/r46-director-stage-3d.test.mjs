@@ -242,10 +242,10 @@ test('r46.8 frontend static contract & zero CDN dependency', () => {
   const html = fs.readFileSync('reelnode-mvp.html', 'utf8');
   assert.ok(html.includes('id="btnDirectorStage"'));
   assert.ok(html.includes('id="directorStageModal"'));
-  assert.ok(html.includes('mvp-director-stage.css'));
-  assert.ok(html.includes('mvp-director-stage.js'));
+  assert.ok(html.includes('canvas/mvp-director-stage.css'));
+  assert.ok(html.includes('canvas/mvp-director-stage.js'));
 
-  const js = fs.readFileSync('mvp-director-stage.js', 'utf8');
+  const js = fs.readFileSync('canvas/mvp-director-stage.js', 'utf8');
   assert.ok(!/three(\.min)?\.js|unpkg\.com|cdn\.jsdelivr/i.test(js), 'must not pull external Three.js/CDN');
   assert.ok(js.includes('localStorage'), 'must support offline localStorage demo mode');
 });

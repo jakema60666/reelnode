@@ -109,8 +109,8 @@ test('r37: scene_card explicit anchors & timeOfDay propagate to description and 
   assert.equal(sceneSpec.timeOfDay, '黄昏');
   assert.deepEqual(sceneSpec.anchors, ['水晶吊灯', '弧形楼梯', '落地彩窗']);
 
-  const mvpRef = fs.readFileSync(path.join(REPO_ROOT, 'mvp-reference.js'), 'utf-8');
-  const mvpCore = fs.readFileSync(path.join(REPO_ROOT, 'mvp-core.js'), 'utf-8');
+  const mvpRef = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-reference.js'), 'utf-8');
+  const mvpCore = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-core.js'), 'utf-8');
   assert.ok(mvpRef.includes('data-insp-lc="timeOfDay"'));
   assert.ok(mvpRef.includes('data-insp-lc="anchors"'));
   assert.ok(mvpCore.includes("timeOfDay: '雨夜'"));

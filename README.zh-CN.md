@@ -2,78 +2,181 @@
 
 # ReelNode
 
-**ReelNode** 是面向 **Agent 驱动的实时可视化视频控制台（订阅优先 / Subscription-First）**，基于 **Electron 33 + React 18 + Vite 5 + TypeScript + `@xyflow/react` + `electron-builder` + FFmpeg** 构建。
+**ReelNode** 是面向 **Agent 驱动的 AI 漫剧无限画布与订阅优先（Subscription-First）控制面**：由外部 Agent（**Meta Muse**、`agy`、`Codex`、`Claude`）使用自身订阅额度（零 API Key）执行创作任务，你在画布上实时盯进度并独占审片批准/打回权限。
 
-让 **Meta Muse**、`agy`、`Codex` 或 **Claude** 直接使用**自身内置订阅能力**（零额外 API 调用费）驱动整条 AI 视频管线，而你在无限画布上实时观看每个节点的执行进度、审片把关并批准关键节点。同时保留 **Google Gemini（Veo / Google Flow Omni / Imagen / Gemini TTS / Lyria 占位）** BYOK 作为可选兜底。
+- **生成路线**：生图走 **Gemini 网页（Nano Banana）**，视频**必须走 Google Flow**，全程基于订阅额度（零 API Key）。
+- **执行与审片**：外部 Agent 通过 39 个 MCP 工具或 REST API 执行任务；**审片批准/打回只能由用户本人操作（防自审）**。
+- **当前快照**（`main` 至 PR #45）：`npm run doctor` **7/7**、**39 个 MCP 工具**、测试 **800 项 799 过**（唯一既有失败见[路线与诚实状态](#路线与诚实状态)）。
 
-## 核心亮点
-- **Agent 自主执行协议**：带文件锁与安全校验的任务生命周期接口（`/api/agent/tasks`、`claim` 互斥 `409`、`progress`、`submit` `realpathSync` 与 0 字节拦截、`review`、`reviews/:nodeId/decision`、`events` 200 条环形缓冲区），配套 MCP 工具与实时 SSE 事件流。详见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)。
-- **模块化实时画布观察台（`reelnode-mvp.html`）**：已拆分为清晰独立的静态模块——`mvp-styles.css`、`mvp-core.js`、`mvp-render.js`、`mvp-nodes.js`、`mvp-inspector.js`、`mvp-r3-tools.js`、`mvp-events.js`，以及 Round 18 Studio 检查器（`studio-r18.css`、`studio-r18.js`）——保留无限画布拖拽缩放、SSE `/api/events` 同步、`escapeHtml()` XSS 防护、内联审片门禁与离线演示回退。说明：`index.html` 是 Vite/React 桌面应用入口（`/src/main.tsx`），`reelnode-mvp.html` 是由本地后端直接提供的独立无限画布控制台。
-- **多账号 Web Subscription Bridge**：账号槽位仅保存轻量元数据（零密码、Token 或原始 Cookie），Gemini 自动路由 `/u/<N>`、Flow 附加 `?authuser=<N>`，支持 `least-dispatched` 批量分发、跨平台隔离 Chrome 启动脚本（`scripts/launch-accounts.sh` / `.ps1`）及最小权限 [`reelnode-companion`](chrome-companion/README.zh-CN.md) MV3 扩展。说明：`flow-veo-web` 属于**半自动派单 + 监听目录交接**（需在浏览器中生成、下载并重命名/放入 `bridge/inbox/` 后再执行 scan），且 Flow 上的 `?authuser=<N>` 账号切换目前**尚未验证**。
-- **安全与桌面加固**：`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`、严格 CSP、`safeStorage` 加密存储、`reelnode-media://` 防穿越协议与 HTTP `Range`、`HOST=0.0.0.0` fail-closed 强鉴权。
-- **跨平台打包**：支持 macOS（`arm64`/`x64`, `dmg`/`zip`）、Windows（`nsis`, `x64`）与 Linux（`AppImage`/`deb`, `x64`/`arm64`），内置 `ffmpeg-static` / `ffprobe-static`。
+## 核心能力
 
-## 生产级管线模块（Round 13–34）
-- **Round 13 — 角色与场景一致性引擎**（`server/consistencyEngine.mjs`）：锁定角色/场景护照、确定性身份锚点块、SCAM 提示词编译、`@ImageN` 参考槽位排序、三视图/九宫格锚点预设与连贯性 QA 门禁。
-- **Round 14 — 生产防呆守卫**（`server/productionGuards.mjs`）：提交前预检、Drafts → Keep 草稿隔离与画幅锁定、护照变更触发下游 `STALE` 级联、在途任务对账与媒体文件头完整性校验。
-- **Round 15 — 共享资产池与分场剪辑包**（`server/assetPool.mjs`）：带乐观锁版本号的共享资产库（`409 ASSET_IN_USE` 删除保护）、SRT/VTT 字幕生成，以及按场次排序的剪辑包导出（`POST /api/exports/editing-package`）。
-- **Round 16 — 导演编排器**（`server/directorOrchestrator.mjs`）：Brief First Gate 配额门禁、分桶 p50/p90 耗时预估、确定性候选挑选与机位 DAG 环/引用校验。
-- **Round 17 — 时间轴规划器**（`server/timelinePlanner.mjs`）：按模型上限切片并分散分配局部动作节拍、三段式提示词编译、BPM 卡点对齐、确定性 `timeline.json` 校验和与安全 `ffmpeg`/`ffprobe` 探测。
-- **Round 19 — 一键 FFmpeg MP4 成片拼接器**（`server/episodeRenderer.mjs`）：纯 `execFile` 参数数组（零 Shell 拼接），支持 `9:16` / `16:9` / `1:1` / `3:4` 缩放补边、fps/`yuv420p` 统一、可选 BGM 混音（`-shortest` 或显式 `-t`）、`soft`（`mov_text`）或 `burn` 字幕模式、严格目录穿越/符号链接/0 字节拦截、原子重命名与 `ftyp` 文件头 + `sha256` 校验（`POST /api/exports/render-plan`、`POST /api/exports/render-mp4`）。
-- **Round 22 — 规范 `episode-spec.json` 与字段级语义 `STALE` Diff**（`server/episodeSpec.mjs`）：纯 JS 中英文/Fountain 解析器、v1.0 校验、原子持久化与字段级语义哈希差异对比，忽略纯标点/空白修改，精准定位对白/画面/角色 stage/音色变更影响范围（`GET/POST /api/episode-spec`、`POST /api/episode-spec/parse-script`）。
-- **Round 23 — MiniMax H3 本地与云端算力适配器**（`server/minimaxH3Adapter.mjs`）：显存/平台档位推荐（`8gb`、`12-16gb`、`24gb`、`48gb+`、`datacenter`、`apple_silicon`）、`FL2VA`/`Ref2VA` 任务编译器（`4–15 s`、`24 fps`、`[background_audio]`）、安全探活（`POST /api/h3/profile`、`POST /api/h3/compile`、`POST /api/h3/health`）以及非阻断地域许可提醒（MiniMax H3 社区许可排除 EU、UK、韩国与美国地区）。
-- **Round 28–31 — 锁释放、语速预警与云端音色一致性**：支持显式释放 `in_flight` 镜头锁（`POST /api/production/release`、`releaseInFlightShot`）；非阻断预警 `DIALOGUE_TOO_FAST_SWALLOW_RISK`（`> 4` 汉字/秒）、`<Audio 1>` 音色锁定引导与 `LOCAL_768P_UPSCALE_RECOMMENDED`（已在 `episode_spec_upsert` 透传 `warnings`）；支持 `voiceMode`（`native | vc_convert | tts_lipsync`）、`refAudioPath` 角色级 `STALE` diff，以及可选三轨 FFmpeg `amix`（`dialogueStemPath`、`ambienceStemPath`、`bgmPath` 及音量控制），已接入 MCP 与 Studio 导出面板。
-- **Round 32 — 释放、并发与拼接回归加固**：幂等 `releaseInFlightShot`、`expectedRevision` 并发写锁压力测试，以及 20 镜混合媒体 FFmpeg 拼接回归测试。
-- **Round 34 — 四项成片与审片强化（QC / 时长裁剪对齐 / 独立审片门禁 / 音色演绎控制）**：
-  1. **成片自动质检（`server/episodeQc.mjs`）**：使用纯 `execFile` 调用 `ffprobe`/`ffmpeg` 校验 MP4 `ftyp` 文件头、视频/音频流存在性、时长与漂移、画幅比例、黑帧（`blackdetect`）与静音（`silencedetect`），严格防路径穿越/编码穿越/空字节/符号链接逃逸/空文件，并剥离外部调用方的 `ffprobeBin`/`ffmpegBin` 覆写字段。`renderEpisodeMp4` 成功后自动挂载 `qc` 字段，QC 失败不推翻渲染成功但会在 `warnings` 中可见；支持独立接口 `POST /api/exports/qc` 与 MCP 工具 `episode_qc_check`。
-  2. **按规格裁剪与时长对齐（`server/episodeRenderer.mjs`）**：新增 `resolveClipTrimWindow` 与 `trimMode`（`head | center | tail | none`）、`alignToSpec`（默认 `true`）、`maxDriftSec`（默认 `0.5`）参数，自动对照 `episode-spec.json` 镜头时长裁剪并生成 `durationReport`（含 `expectedSec`、`plannedSec`、`actualSec`、`driftSec`、`withinTolerance` 与每镜裁剪明细），防止渲染成片超长或漂移。
-  3. **独立审片与防自审门禁（`server/agentRuntime.mjs`）**：`POST /api/agent/reviews/:nodeId/decision` 与 `decideAgentReview` 支持并透传 `reviewerId`、`reviewerType`（`human | qa_agent | agent`）及 `requireReviewerId`。拦截提交者自审自批及 `agent` 批准操作（`403 SELF_APPROVAL_BLOCKED`）；开启 `requireReview` 的任务/节点拒绝非 `human` 批准（`403 HUMAN_REVIEW_REQUIRED`），并记录 `agent.review_blocked` 审计事件；省略这些字段时保持向后兼容。
-  4. **音色演绎指令与局部音频 `STALE` diff（`server/episodeSpec.mjs`）**：扩展 `voicePerformance`（`emotion`、`delivery`、`pacing`、`volume`、`intensity`、`tone`、`pause`、`pauseMs`、`notes`）、结构化对白、`defaultStyle` 与剧本括号演绎提示提取（`parseVoiceCueText`、`formatVoicePerformancePrompt`），不污染 `visualPrompt` 或纯对白文本；`diffEpisodeSpecs` 针对演绎参数、镜头级 `voiceId` 或 `defaultStyle` 变更仅标记音频为 `STALE` 并继续忽略纯标点/空白修改。
+### 剧本、分镜与质量门禁
+- **小说转剧本 / 剧本转分镜生成与门禁**：覆盖对白保真指纹、冲突钩子、覆盖率、9 字段分镜校验、节奏时钟、**C1–C41** 检查与 **12 项漫剧细节连续性**校验。
+- **规范 `episode-spec.json` 与语义 `STALE` 差异对比**：支持中英文/Fountain 剧本解析与校验，忽略纯标点/空白修改，将对白/画面/音色/stage 变更精准收敛到受影响目标。
 
-## 安装、测试与打包
-```bash
-npm install
-npm test            # 运行全部测试（当前实测 154/154 通过）
-npm run typecheck   # 分别检查 Web 与 Electron 主进程 TypeScript
-npm run build       # 构建 dist/ 与 dist-electron/
-npm run electron:dev
-npm run dist:mac    # macOS .dmg / .zip
-npm run dist:win    # Windows NSIS .exe
-npm run dist:linux  # Linux AppImage / deb
+### 角色与场景参考卡、一致性与提示词
+- **有序 `[图N]` 参考体系**：支持角色卡单图四视图、场景卡、道具卡有序 `[图N]` 引用，以及视频节点缩略图槽位。
+- **尾帧接力**：跨镜头延续清晰尾帧，**换场自动断开并须用户确认**后才可继续。
+- **提示词与时长安全网**：空尾防护三拍提示词、敏感表述改写提示、**Google Flow 8 秒时长规划**、对话密度与连贯校验，以及锁定角色/场景护照。
+
+### 后期剪辑、质检与视觉风格包
+- **成片 QC**：无 Shell 调用 `ffprobe`/`ffmpeg` 校验 MP4 `ftyp` 文件头、音视频流、时长漂移、画幅比例、黑帧与静音片段。
+- **智能粗剪与时间线编辑**：支持字幕/BGM 智能粗剪、时间线编辑、按规格裁剪对齐、分场剪辑包（含 SRT/VTT 导出）与 FFmpeg MP4 成片拼接（可选三轨混音）。
+- **视觉创作套件**：九宫格多机位、灯光预设、角色造型室、三视图回填、双视图风格包与 3D 导演台。
+
+### 实时无限画布与移动端体验
+- **独立画布控制台（`reelnode-mvp.html`）**：从 `canvas/` 加载 **47 个前端模块**（`canvas/mvp-*.js`、`canvas/mvp-*.css`、`canvas/studio-r18.*`），支持 SSE `/api/events` 实时同步、内联审片门禁与离线演示回退。目录整理后画布 URL 保持不变。
+- **节点输入焦点与 IME 保护**：保护节点内输入焦点与中文输入法组合态，避免误触画布快捷键或失焦。
+- **手机四 Tab 与预览抽屉**：提供**进度 / 画布 / 资产 / 我的**四个标签页，以及分镜视频预览抽屉。
+- **桌面端外壳**：另设 Vite/React 桌面入口（`index.html` + `src/`），基于 **Electron 33**、`@xyflow/react` 与 `electron-builder` 打包（macOS / Windows / Linux）。
+
+### 控制面、可靠性与安全加固
+- **任务队列与自愈**：支持原子认领（`409` 互斥）、租约心跳、生成回执去重、启动自愈恢复与导出任务持久化。
+- **资产与账本模块**：提供全局资产库、带版本号的护照体系与用量账模块。
+- **执行器协议与失败分类**：统一 Agent 与网页桥接的任务状态流转及错误分类。
+- **安全与防自审**：独立审片防自审门禁、Electron `sandbox: true` / `contextIsolation: true` / `nodeIntegration: false`、严格 CSP、`safeStorage` 加密、`assertSafeSegment` + `realpathSync` 根目录校验、原子临时文件重命名、纯 `execFile` 参数数组（零 Shell 拼接）、`escapeHtml()` XSS 转义，以及 `HOST=0.0.0.0` 强制要求 `REELNODE_ACCESS_TOKEN` 的 fail-closed 鉴权。
+- **可选算力适配器**：内置 MiniMax H3 本地/云端算力适配器（注意：MiniMax H3 社区许可排除 EU、UK、韩国与美国地区）。
+
+## 生产流水线
+
+```text
+小说 / 剧本
+   │
+   ▼
+[ 剧本与分镜门禁 ]
+  对白保真指纹 · 冲突钩子 · 覆盖率 · 9 字段校验
+  节奏时钟 · C1–C41 检查 · 12 项漫剧细节连续性
+   │
+   ▼
+[ 规范规格与参考卡 ]
+  episode-spec.json（语义 STALE 差异）· 角色/场景护照
+  角色卡单图四视图 · 场景卡 · 道具卡 · 有序 [图N] 槽位
+   │
+   ▼
+[ 提示词、防护与时长规划 ]
+  空尾防护三拍提示词 · 敏感表述改写提示
+  Flow 8 秒时长规划 · 对话密度与连贯校验 · 尾帧接力（换场断开+用户确认）
+   │
+   ▼
+[ 任务队列与网页订阅交接 ]
+  外部 Agent 认领（租约心跳 + 回执去重）
+  生图 → Gemini 网页（Nano Banana）｜视频 → Google Flow
+  半自动派发 → 浏览器下载放入 bridge/inbox/ → 扫描收片
+   │
+   ▼
+[ 人类审片门禁 ]  ◄── 仅限用户本人操作（防自审）
+  批准 → done ｜ 打回 → 带反馈重新入队 pending
+   │
+   ▼
+[ 后期剪辑与风格包 ]
+  智能粗剪（字幕/BGM）· 时间线编辑 · 九宫格 / 灯光 / 造型室
+  双视图风格包 · FFmpeg MP4 拼接（可选三轨混音）
+   │
+   ▼
+[ 成片 QC 与导出 ]
+  ftyp / 音视频流 / 漂移 / 黑帧 / 静音检测 · SRT/VTT 剪辑包
 ```
 
-## Linux 云电脑 / Muse 无头部署与调用指南
+## 项目结构
 
-无需桌面 GUI 或 Electron，可在 Ubuntu 云主机或 Docker 中直接运行并由 **Meta Muse** / `agy` / Claude / Codex 调用：
+```text
+reelnode-canvas/
+├── reelnode-mvp.html    # 独立无限画布入口（通过 ./canvas/... 引用 47 个模块，URL 不变）
+├── canvas/              # 画布前端模块目录（45 个 canvas/mvp-*.js/css + 2 个 canvas/studio-r18.*）
+├── index.html           # Vite/React 桌面端 HTML 入口
+├── src/                 # React 18 桌面端 UI（components/、lib/、workers/）
+│   └── core/            # 60 个纯函数核心引擎模块（门禁、提示词、接力、账本等）
+├── server/              # 本地 HTTP/SSE/MCP 后端、队列桥接、FFmpeg/QC 服务与 adapters/
+├── electron/            # Electron 33 桌面壳（main、preload、security、mcp/）
+├── chrome-companion/    # 最小权限 MV3 浏览器桥接扩展（reelnode-companion）
+├── tests/               # 83 个单元、集成、安全、FFmpeg 与回归测试文件
+├── scripts/             # 多账号 Chrome 启动脚本、冒烟测试与验证脚本
+├── bin/                 # 零依赖 CLI（reelnode-cli.mjs）
+├── build/               # 桌面打包资源（macOS entitlements）
+├── AGENTS.md            # 通用 Agent 协作契约与生产循环
+├── CLAUDE.md            # Claude Code 仓库说明
+├── GEMINI.md            # Gemini / agy 仓库说明
+├── MUSE_SKILL.md        # Meta Muse / 无头 CLI 快速上手指南
+├── AGENT_RUNBOOK.md     # Agent 协议、HTTP 接口与 39 个 MCP 工具手册（英文）
+├── AGENT_RUNBOOK.zh-CN.md # Agent 协议、HTTP 接口与 39 个 MCP 工具手册（中文）
+└── AGENT_MCP_SETUP.md   # 可直接复制的 stdio / HTTP /mcp 客户端配置
+```
 
-> 说明：下文示例中的 `<host>` 请替换为你的本机回环地址（`localhost` 或本机 IP）。
+## 快速开始
+
+> 下文示例中的 `<host>` 请替换为本机回环地址（`localhost` 或本机 IP）。
+
+```bash
+# 1. 安装依赖
+npm install
+
+# 2. 环境自检（预期：7 pass, 0 warn, 0 fail）
+npm run doctor
+
+# 3. 运行测试套件（预期：800 项 799 过；唯一既有失败见路线与诚实状态）
+npm test
+
+# 4. 启动本地 HTTP/SSE 后端（默认 http://<host>:8787）
+npm run server
+
+# 5. 在另一终端启动 stdio MCP 服务（39 个工具）
+npm run mcp
+
+# 6. 或以开发模式启动 Electron 桌面端
+npm run electron:dev
+```
+
+`package.json` 中其他常用命令：
+
+```bash
+npm run typecheck      # 检查 Web 与 Electron TypeScript 类型
+npm run build          # 执行 typecheck、Vite 构建与 Electron 构建
+npm run cli -- status  # 通过 bin/reelnode-cli.mjs 查询服务状态
+npm run dist:mac       # 打包 macOS .dmg / .zip
+npm run dist:win       # 打包 Windows NSIS .exe
+npm run dist:linux     # 打包 Linux AppImage / deb
+```
+
+无头 Docker 部署（内置 `ffmpeg` 与非 root 用户；`HOST=0.0.0.0` 时必须设置 `REELNODE_ACCESS_TOKEN`）：
 
 ```bash
 cp .env.example .env
-# 在 .env 中可选填入 GEMINI_API_KEY；若使用 HOST=0.0.0.0 必须设置 REELNODE_ACCESS_TOKEN
-npm run server          # 启动 HTTP 服务（默认 http://<host>:8787）
-npm run mcp             # 启动 stdio MCP 服务（39 个工具：画布、Agent 及 R13–R34）
-node bin/reelnode-cli.mjs status
-```
-
-**39 个 MCP 工具**：
-- 画布与核心（7）：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
-- Agent 协议（5）：`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`
-- 一致性引擎 R13（4）：`consistency_upsert_passport`、`consistency_compile_shot`、`consistency_evaluate_qa`、`consistency_presets`
-- 生产守卫 R14（4）：`production_preflight`、`production_record_draft`、`production_keep_draft`、`production_recover_tasks`
-- 资产池与导出 R15（4）：`asset_register`、`asset_list`、`asset_mark_used`、`export_editing_package`
-- 导演编排 R16（4）：`orchestrator_set_brief`、`orchestrator_estimate_eta`、`orchestrator_select_candidate`、`orchestrator_validate_dag`
-- 时间轴规划 R17（4）：`timeline_slice_windows`、`timeline_three_pass_prompt`、`timeline_build_json`、`timeline_check_toolchain`
-- 成片渲染 R19（2）：`render_episode_mp4`、`render_plan_preview`
-- 规范剧集 IR R22（2）：`episode_spec_upsert`、`episode_spec_diff`
-- MiniMax H3 适配器 R23（2）：`h3_recommend_profile`、`h3_compile_job`
-- 成片质检 R34（1）：`episode_qc_check`
-
-Docker 部署（内置 `ffmpeg` 与非 root 用户）：
-
-```bash
 docker compose up -d --build
 curl http://<host>:8787/api/health
 ```
 
-Agent 接管流程见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)，工作流说明见 `MUSE_SKILL.md`，MV3 浏览器桥接扩展见 [`chrome-companion/README.zh-CN.md`](chrome-companion/README.zh-CN.md)。
+## Agent 协作与审片门
+
+外部 Agent（**Meta Muse**、`agy`、`Codex`、`Claude`）可通过 **stdio MCP**（`npm run mcp`）、**HTTP `/mcp`**、**REST API**（`/api/agent/tasks`）或 `node bin/reelnode-cli.mjs` 接入。
+
+- **锁定任务生命周期**：`list_pending_tasks` → `claim_task`（互斥 `409`）→ `report_progress`（租约心跳 + `0..100`）→ `submit_asset`（限定 `projects/<projectId>/` 相对路径，校验 0 字节与符号链接）→ `request_review`。
+- **人类专属审片门**：仅用户本人可通过审片接口执行批准或打回（`POST /api/agent/reviews/:nodeId/decision`）。系统拦截 Agent 自审自批（`403 SELF_APPROVAL_BLOCKED` / `403 HUMAN_REVIEW_REQUIRED`）；打回后携带 `lastFeedback` 重新入队等待返工。
+- **39 个 MCP 工具**：覆盖画布与核心（7）、Agent 运行时（5）、一致性引擎（4）、生产守卫（4）、资产池与导出（4）、导演编排（4）、时间轴规划（4）、成片渲染（2）、规范剧集 IR（2）、MiniMax H3 适配器（2）与成片质检（1）。完整列表见 [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)。
+- **多账号浏览器桥接**：仅存轻量账号元数据（零密码、Token 或原始 Cookie），配合隔离 Chrome 启动脚本（`scripts/launch-accounts.sh` / `.ps1`）与 [`reelnode-companion`](chrome-companion/README.zh-CN.md) MV3 扩展使用。
+
+## 路线与诚实状态
+
+- **真生成走网页订阅交接（非 API 直连）**：目前采用**半自动派发 + 收片**模式——在浏览器（Gemini 网页 / Google Flow）内生成后下载并放入 `bridge/inbox/`，再扫描入库。
+- **声音链路仍在打磨**：已落地音色绑定、语速/演绎提示与 QC 门禁，但成片声音质量仍在持续优化中。
+- **不宣称一键全自动出片**：人类审片门禁与浏览器交接是当前流程的刻意设计，不支持无人值守一键成片。
+- **Google Flow 多账号切换**：Flow 上的 `?authuser=<N>` 账号切换目前**尚未验证**。
+- **测试与 CI 状态**：当前 `main` 至 PR #45，测试共 **800 项，799 项通过**；唯一既有失败为 `tests/round7.test.mjs` 缺少 `.github/workflows/ci-and-release.yml`（CI 暂不动）。`npm run doctor` **7/7 通过**。
+- **演进注记**：项目持续迭代至 PR #45，近期完成目录整理，将原根目录的 47 个前端文件迁入 `canvas/`（含 45 个 `canvas/mvp-*.js/css` 与 2 个 `canvas/studio-r18.*`），`reelnode-mvp.html` 仍保留在根目录并维持原访问路径。
+
+### 近期方向
+- 持续提升成片人声/音频绑定一致性与混音质量。
+- 优化网页订阅半自动交接体验，并完成 Google Flow 多账号切换验证。
+- 待仓库自动化策略确定后补齐 CI 工作流。
+
+## 文档索引
+
+| 文档 | 说明 |
+| --- | --- |
+| [`AGENTS.md`](AGENTS.md) | 通用 Agent 协作契约、标准生产循环与安全门禁 |
+| [`CLAUDE.md`](CLAUDE.md) | Claude Code 仓库规范 |
+| [`GEMINI.md`](GEMINI.md) | Gemini / `agy` 仓库规范 |
+| [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) / [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md) | 实时任务协议、HTTP 接口与全部 39 个 MCP 工具 |
+| [`AGENT_MCP_SETUP.md`](AGENT_MCP_SETUP.md) | 可直接复制的 stdio / HTTP `/mcp` 配置片段 |
+| [`MUSE_SKILL.md`](MUSE_SKILL.md) | Linux 无头环境 / Meta Muse CLI 与 MCP 快速指南 |
+| [`chrome-companion/README.md`](chrome-companion/README.md) / [`chrome-companion/README.zh-CN.md`](chrome-companion/README.zh-CN.md) | 最小权限 MV3 浏览器桥接扩展说明 |
+| [`LICENSE`](LICENSE) | MIT 许可证 |

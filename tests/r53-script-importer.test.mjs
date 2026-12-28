@@ -253,8 +253,8 @@ test('r53: frontend static wiring contract (#btnScriptImport & #scriptImportModa
   const html = fs.readFileSync(path.join(REPO_ROOT, 'reelnode-mvp.html'), 'utf-8');
   assert.ok(html.includes('id="btnScriptImport"'), '缺少 #btnScriptImport');
   assert.ok(html.includes('id="scriptImportModal"'), '缺少 #scriptImportModal');
-  assert.ok(html.includes('./mvp-script-importer.css'), '缺少 mvp-script-importer.css 引用');
-  assert.ok(html.includes('./mvp-script-importer.js'), '缺少 mvp-script-importer.js 引用');
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'mvp-script-importer.js')));
-  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'mvp-script-importer.css')));
+  assert.ok(html.includes('./canvas/mvp-script-importer.css'), '缺少 mvp-script-importer.css 引用');
+  assert.ok(html.includes('./canvas/mvp-script-importer.js'), '缺少 mvp-script-importer.js 引用');
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'canvas/mvp-script-importer.js')));
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'canvas/mvp-script-importer.css')));
 });

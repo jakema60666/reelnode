@@ -131,10 +131,10 @@ test('r36: ordered @name reference list [图1]/[图2] attaches description + ima
 });
 
 test('r36: default demo project seeds character_card + scene_card (no default turnaround_4) and locate toolbar controls', () => {
-  const mvpCore = fs.readFileSync(path.join(REPO_ROOT, 'mvp-core.js'), 'utf-8');
+  const mvpCore = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-core.js'), 'utf-8');
   const html = fs.readFileSync(path.join(REPO_ROOT, 'reelnode-mvp.html'), 'utf-8');
-  const events = fs.readFileSync(path.join(REPO_ROOT, 'mvp-events.js'), 'utf-8');
-  const render = fs.readFileSync(path.join(REPO_ROOT, 'mvp-render.js'), 'utf-8');
+  const events = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-events.js'), 'utf-8');
+  const render = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-render.js'), 'utf-8');
 
   assert.ok(mvpCore.includes("id: 'n_char_1', type: 'character_card'"));
   assert.ok(mvpCore.includes("id: 'n_scene_1', type: 'scene_card'"));

@@ -16,7 +16,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function loadBrowserHuobaoRuntime() {
-  const code = fs.readFileSync(path.join(REPO_ROOT, 'mvp-huobao-prompt.js'), 'utf8');
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
   const doc = {
     readyState: 'loading',
     addEventListener: () => {},
@@ -38,7 +38,7 @@ function loadBrowserHuobaoRuntime() {
     JSON,
     RegExp,
   });
-  vm.runInContext(code, ctx, { filename: 'mvp-huobao-prompt.js' });
+  vm.runInContext(code, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
   return win.ReelNodeHuobaoPrompt;
 }
 
@@ -211,7 +211,7 @@ test('5. Server episodeSpec and minimaxH3Adapter share nominal speech rate and d
 });
 
 test('6. UI HTML template derives duration input min/max and rule badges from constants', () => {
-  const js = fs.readFileSync(path.join(REPO_ROOT, 'mvp-huobao-prompt.js'), 'utf8');
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
   assert.match(js, /min="\$\{SHOT_MIN_SEC\}" max="\$\{SHOT_MAX_SEC\}"/);
   assert.doesNotMatch(js, /min="1" max="20"/);
   assert.match(js, /\$\{BLOCK_MIN_SEC\}-\$\{BLOCK_MAX_SEC\}s/);

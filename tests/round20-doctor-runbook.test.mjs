@@ -54,10 +54,10 @@ test('runDoctorChecks returns structured pass/warn/fail checks including MCP cou
   assert.match(stdout, /Summary:/);
 });
 
-test('studio-r18.js parses cleanly and wires Round 19 MP4 render endpoints with escapeHtml', () => {
-  const jsPath = path.join(REPO_ROOT, 'studio-r18.js');
+test('canvas/studio-r18.js parses cleanly and wires Round 19 MP4 render endpoints with escapeHtml', () => {
+  const jsPath = path.join(REPO_ROOT, 'canvas/studio-r18.js');
   const src = fs.readFileSync(jsPath, 'utf-8');
-  assert.doesNotThrow(() => new vm.Script(src, { filename: 'studio-r18.js' }));
+  assert.doesNotThrow(() => new vm.Script(src, { filename: 'canvas/studio-r18.js' }));
 
   assert.ok(src.includes('/api/exports/render-plan'));
   assert.ok(src.includes('/api/exports/render-mp4'));
@@ -67,7 +67,7 @@ test('studio-r18.js parses cleanly and wires Round 19 MP4 render endpoints with 
   assert.ok(src.includes('r18RenderSubMode'));
   assert.ok(src.includes('escapeHtml'));
   assert.ok(src.includes('offline_demo'));
-  assert.equal(BANNED_RE.test(src), false, 'studio-r18.js contains banned literal');
+  assert.equal(BANNED_RE.test(src), false, 'canvas/studio-r18.js contains banned literal');
 });
 
 test('AGENT_RUNBOOK.md and AGENT_RUNBOOK.zh-CN.md sync 39 MCP tools, render_episode_mp4, and doctor with zero banned literals', () => {
