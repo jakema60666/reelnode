@@ -58,11 +58,109 @@ function timelineEditorFileFor(dataDir, projectId) {
   };
 }
 
+function exportJobsFileFor(dataDir) {
+  return path.resolve(dataDir, 'timeline', 'export-jobs.json');
+}
+
 function atomicWriteJson(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
   fs.renameSync(tmpPath, filePath);
+}
+
+function readExportJobsFile(dataDir) {
+  if (!dataDir) return {};
+  const filePath = exportJobsFileFor(dataDir);
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    const map = {};
+    const source = parsed && typeof parsed === 'object' && parsed.jobs && typeof parsed.jobs === 'object'
+      ? parsed.jobs
+      : parsed;
+    if (Array.isArray(source)) {
+      for (const item of source) {
+        if (item && typeof item === 'object' && item.jobId) {
+          map[String(item.jobId)] = item;
+        }
+      }
+    } else if (source && typeof source === 'object') {
+      for (const [key, item] of Object.entries(source)) {
+        if (item && typeof item === 'object' && (item.jobId || item.status)) {
+          const id = String(item.jobId || key);
+          map[id] = { ...item, jobId: id };
+        }
+      }
+    }
+    return map;
+  } catch (err) {
+    console.error(`[timelineExport] Failed to read export-jobs.json: ${err.message}`);
+    return {};
+  }
+}
+
+function writeExportJobsFile(dataDir, jobsMap) {
+  if (!dataDir) return;
+  atomicWriteJson(exportJobsFileFor(dataDir), {
+    version: '1.0',
+    updatedAt: new Date().toISOString(),
+    jobs: jobsMap,
+  });
+}
+
+function persistExportJob(dataDir, job) {
+  if (!job || !job.jobId) return;
+  exportJobs.set(job.jobId, job);
+  if (!dataDir) return;
+  const diskMap = readExportJobsFile(dataDir);
+  diskMap[job.jobId] = job;
+  writeExportJobsFile(dataDir, diskMap);
+}
+
+export function recoverTimelineExportJobs(dataDir, options = {}) {
+  if (!dataDir) {
+    return { ok: true, totalJobs: 0, interruptedCount: 0, interruptedIds: [] };
+  }
+  const ts = new Date().toISOString();
+  const reason = String(
+    options.reason || '服务重启或异常中断，导出任务未能完成（已标记 interrupted，未标记成功）'
+  );
+  const retryHint = String(
+    options.retryHint || '请检查输入片段后重新发起时间线导出任务。'
+  );
+  const diskMap = readExportJobsFile(dataDir);
+  const interruptedIds = [];
+  let totalJobs = 0;
+
+  for (const [id, rawJob] of Object.entries(diskMap)) {
+    if (!rawJob || typeof rawJob !== 'object') continue;
+    totalJobs += 1;
+    const job = { ...rawJob, jobId: String(rawJob.jobId || id) };
+    if (job.status === 'running') {
+      job.status = 'interrupted';
+      job.interruptedAt = ts;
+      job.interruptedReason = reason;
+      job.error = job.error || `EXPORT_INTERRUPTED_ON_STARTUP: ${reason}`;
+      job.retryHint = job.retryHint || retryHint;
+      job.updatedAt = ts;
+      interruptedIds.push(job.jobId);
+    }
+    diskMap[job.jobId] = job;
+    exportJobs.set(job.jobId, job);
+  }
+
+  if (interruptedIds.length > 0) {
+    writeExportJobsFile(dataDir, diskMap);
+  }
+
+  return {
+    ok: true,
+    path: exportJobsFileFor(dataDir),
+    totalJobs,
+    interruptedCount: interruptedIds.length,
+    interruptedIds,
+  };
 }
 
 function escapeFilterPath(filePath) {
@@ -587,7 +685,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
         ? `MISSING_VIDEO_INPUT: ${missingInputs.map((m) => m.label).join(', ')}`
         : 'NO_VIDEO_CLIPS_TO_EXPORT';
       job.retryHint = '请先将已生成的本地视频文件绑定到视频轨片段，或使用命令预览模式导出 FFmpeg 脚本与 .srt 字幕文件。';
-      exportJobs.set(jobId, job);
+      persistExportJob(dataDir, job);
       return { ok: true, status: 202, job };
     }
 
@@ -609,7 +707,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
         job.progress = 0;
         job.error = `MISSING_BGM_INPUT: ${explicitBgmPath}`;
         job.retryHint = 'BGM 文件不存在或路径无效，请修复后重试导出（禁止静默忽略错误）。';
-        exportJobs.set(jobId, job);
+        persistExportJob(dataDir, job);
         return { ok: true, status: 202, job };
       }
     } else if (bgmSourceRef && bgmSourceRef.startsWith('bgm:')) {
@@ -621,7 +719,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
         job.progress = 0;
         job.error = `MISSING_BGM_INPUT: ${bgmSourceRef}`;
         job.retryHint = '检测到未绑定有效文件或未知预设的 BGM 轨，请改选内置 BGM 预设或提供有效音频文件路径（禁止静默丢弃 BGM）。';
-        exportJobs.set(jobId, job);
+        persistExportJob(dataDir, job);
         return { ok: true, status: 202, job };
       }
     } else if (bgmCheckPath && !fs.existsSync(bgmCheckPath)) {
@@ -629,13 +727,13 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
       job.progress = 0;
       job.error = `MISSING_BGM_INPUT: ${bgmCheckPath}`;
       job.retryHint = 'BGM 文件不存在或路径无效，请修复后重试导出（禁止静默忽略错误）。';
-      exportJobs.set(jobId, job);
+      persistExportJob(dataDir, job);
       return { ok: true, status: 202, job };
     }
 
     job.status = 'running';
     job.progress = 15;
-    exportJobs.set(jobId, job);
+    persistExportJob(dataDir, job);
 
     const launchMux = () => {
       fs.mkdirSync(path.dirname(built.outputPath), { recursive: true });
@@ -651,6 +749,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
         job.error = `FFMPEG_SPAWN_ERROR: ${err.message}`;
         job.retryHint = '请确认本机已安装 ffmpeg 并位于 PATH 中，或运行 node server/doctor.mjs 检查环境。';
         job.updatedAt = new Date().toISOString();
+        persistExportJob(dataDir, job);
       });
       proc.on('close', (code) => {
         if (code === 0) {
@@ -662,6 +761,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
           job.retryHint = '请检查输入片段编码与时长是否一致，修复后可重新点击导出。';
         }
         job.updatedAt = new Date().toISOString();
+        persistExportJob(dataDir, job);
       });
     };
 
@@ -678,6 +778,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
           job.error = syn.error;
           job.retryHint = syn.retryHint || '内置 BGM 预设合成失败。';
           job.updatedAt = new Date().toISOString();
+          persistExportJob(dataDir, job);
           return;
         }
         launchMux();
@@ -688,20 +789,39 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
     return { ok: true, status: 202, job };
   }
 
-  exportJobs.set(jobId, job);
+  persistExportJob(dataDir, job);
   return { ok: true, status: 200, job };
 }
 
-export function getTimelineExportJob(jobId) {
-  const job = exportJobs.get(String(jobId || ''));
+export function getTimelineExportJob(jobId, dataDir = null) {
+  const id = String(jobId || '');
+  if (!id) {
+    return { ok: false, status: 404, error: 'EXPORT_JOB_NOT_FOUND' };
+  }
+  if (dataDir) {
+    const diskMap = readExportJobsFile(dataDir);
+    const diskJob = diskMap[id];
+    if (!diskJob) {
+      return { ok: false, status: 404, error: 'EXPORT_JOB_NOT_FOUND' };
+    }
+    const memJob = exportJobs.get(id);
+    if (memJob && memJob.status === 'running' && diskJob.status === 'running') {
+      return { ok: true, status: 200, job: memJob };
+    }
+    exportJobs.set(id, diskJob);
+    return { ok: true, status: 200, job: diskJob };
+  }
+  const job = exportJobs.get(id);
   if (!job) {
     return { ok: false, status: 404, error: 'EXPORT_JOB_NOT_FOUND' };
   }
   return { ok: true, status: 200, job };
 }
 
-export function listTimelineExportJobs(projectId = null) {
-  const all = [...exportJobs.values()];
+export function listTimelineExportJobs(projectId = null, dataDir = null) {
+  const all = dataDir
+    ? Object.values(readExportJobsFile(dataDir))
+    : [...exportJobs.values()];
   const filtered = projectId ? all.filter((j) => j.projectId === sanitizeId(projectId)) : all;
   return { ok: true, status: 200, jobs: filtered };
 }
