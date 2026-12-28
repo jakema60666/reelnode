@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { pathToFileURL } from 'node:url';
 import { parseEnvConfig, createJsonProjectStore, createMcpHandlers, detectSystemBinary } from '../server/core.mjs';
 import { runHeadlessPipeline } from '../server/pipeline.mjs';
 
@@ -41,6 +42,6 @@ async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

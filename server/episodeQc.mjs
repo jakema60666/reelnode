@@ -323,7 +323,9 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
 
   let probeRaw;
   try {
-    const res = await execFileAsync(ffprobeBin, probeArgs, {
+    const probeCmd = /\.(mjs|cjs|js)$/i.test(ffprobeBin) ? process.execPath : ffprobeBin;
+    const probeCmdArgs = probeCmd === process.execPath ? [ffprobeBin, ...probeArgs] : probeArgs;
+    const res = await execFileAsync(probeCmd, probeCmdArgs, {
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
