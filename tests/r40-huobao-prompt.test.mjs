@@ -224,6 +224,6 @@ test('UI wiring: reelnode-mvp.html loads huobao prompt script, stylesheet, butto
   assert.match(html, /mvp-huobao-prompt\.js/);
   assert.match(html, /id="btnHuobaoPrompt"/);
   assert.match(html, /id="huobaoPromptModal"/);
-  const insp = fs.readFileSync(path.join(REPO_ROOT, 'mvp-inspector.js'), 'utf8');
+  const insp = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-inspector.js'), 'utf8');
   assert.match(insp, /renderHuobaoInspectorSection/);
 });

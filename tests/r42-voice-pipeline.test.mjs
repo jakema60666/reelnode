@@ -299,8 +299,8 @@ test('server/voicePipeline.mjs persists state and episodeSpec passes through opt
 
 test('HTTP API routes and frontend static contract are wired cleanly', () => {
   const html = fs.readFileSync(path.join(REPO_ROOT, 'reelnode-mvp.html'), 'utf8');
-  assert.ok(html.includes('mvp-voice-pipeline.css'));
-  assert.ok(html.includes('mvp-voice-pipeline.js'));
+  assert.ok(html.includes('canvas/mvp-voice-pipeline.css'));
+  assert.ok(html.includes('canvas/mvp-voice-pipeline.js'));
   assert.ok(html.includes('id="btnVoicePipeline"'));
   assert.ok(html.includes('id="voicePipelineModal"'));
   assert.ok(html.includes('id="voicePipelineBody"'));
@@ -311,7 +311,7 @@ test('HTTP API routes and frontend static contract are wired cleanly', () => {
   assert.ok(serverSrc.includes('/api/voice-pipeline/sync'));
   assert.ok(serverSrc.includes('/api/voice-pipeline/qc'));
 
-  const js = fs.readFileSync(path.join(REPO_ROOT, 'mvp-voice-pipeline.js'), 'utf8');
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-voice-pipeline.js'), 'utf8');
   assert.ok(js.includes('ReelNodeVoicePipeline'));
   assert.ok(js.includes('localStorage'));
   assert.ok(js.includes('VOICE_SAMPLE_INCONSISTENT'));

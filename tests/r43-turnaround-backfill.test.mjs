@@ -295,15 +295,15 @@ test('r43: server/index.mjs HTTP routes and frontend static contract', () => {
   }
 
   const html = fs.readFileSync('reelnode-mvp.html', 'utf8');
-  assert.ok(html.includes('mvp-turnaround-backfill.css'));
-  assert.ok(html.includes('mvp-turnaround-backfill.js'));
+  assert.ok(html.includes('canvas/mvp-turnaround-backfill.css'));
+  assert.ok(html.includes('canvas/mvp-turnaround-backfill.js'));
   assert.ok(html.includes('id="btnTurnaroundBackfill"'));
   assert.ok(html.includes('id="turnaroundBackfillModal"'));
   assert.ok(html.includes('id="turnaroundBackfillBody"'));
 
-  const js = fs.readFileSync('mvp-turnaround-backfill.js', 'utf8');
+  const js = fs.readFileSync('canvas/mvp-turnaround-backfill.js', 'utf8');
   assert.ok(js.includes('nano-banana-3-web'));
   assert.ok(js.includes('localStorage'));
   assert.ok(js.includes('STALE'));
-  assert.ok(fs.existsSync('mvp-turnaround-backfill.css'));
+  assert.ok(fs.existsSync('canvas/mvp-turnaround-backfill.css'));
 });

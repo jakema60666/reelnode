@@ -400,7 +400,7 @@ describe('P1 Executor Protocol — HTTP API & UI Static Contract', () => {
     assert.equal(done.ok, true);
     assert.equal(done.task.status, 'succeeded');
 
-    const uiJs = fs.readFileSync(path.resolve('mvp-yingce-parity.js'), 'utf-8');
+    const uiJs = fs.readFileSync(path.resolve('canvas/mvp-yingce-parity.js'), 'utf-8');
     assert.match(uiJs, /生图 → Gemini/);
     assert.match(uiJs, /视频 → Flow/);
     assert.doesNotMatch(uiJs, /data-exec-route-mod/);
