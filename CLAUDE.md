@@ -7,7 +7,7 @@ Read these first before making changes:
 
 ## Repo Conventions
 - **Naming**: Always use `ReelNode` and `reelnode-companion`.
-- **Module Format**: Strict ESM (`.mjs`) on the server and tests; modular classic scripts on the MVP console (`reelnode-mvp.html`, `mvp-styles.css`, `mvp-*.js`, `studio-r18.css`, `studio-r18.js`).
+- **Module Format**: Strict ESM (`.mjs`) on the server and tests; modular classic scripts on the MVP console (`reelnode-mvp.html`, `canvas/mvp-styles.css`, `canvas/mvp-*.js`, `canvas/studio-r18.css`, `canvas/studio-r18.js`).
 - **Security**:
   - Use `assertSafeSegment` and `realpathSync` root checks for every project/media path.
   - Use atomic temp-file + `renameSync` writes for persisted JSON state and rendered MP4 outputs.
