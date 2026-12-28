@@ -350,14 +350,14 @@ test('Q1 static contract: HTML wiring, MIT attribution & offline fallback', () =
   const html = fs.readFileSync('reelnode-mvp.html', 'utf8');
   assert.ok(html.includes('id="btnTimelineEditor"'));
   assert.ok(html.includes('id="timelineEditorModal"'));
-  assert.ok(html.includes('./mvp-timeline-editor.css'));
-  assert.ok(html.includes('./mvp-timeline-editor.js'));
+  assert.ok(html.includes('./canvas/mvp-timeline-editor.css'));
+  assert.ok(html.includes('./canvas/mvp-timeline-editor.js'));
 
   const core = fs.readFileSync('src/core/timelineEditor.js', 'utf8');
   assert.ok(core.includes('OpenReel Video'));
   assert.ok(core.includes('MIT License'));
 
-  const ui = fs.readFileSync('mvp-timeline-editor.js', 'utf8');
+  const ui = fs.readFileSync('canvas/mvp-timeline-editor.js', 'utf8');
   assert.ok(ui.includes('localStorage'));
   assert.ok(ui.includes('tlBtnImportSubs'));
   assert.ok(ui.includes('tlBtnExport'));

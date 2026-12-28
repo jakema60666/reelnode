@@ -308,10 +308,10 @@ test('r45: frontend static contract exposes button, modal, CSS, JS, and offline 
   assert.ok(html.includes('id="btnChapterPipeline"'));
   assert.ok(html.includes('id="chapterPipelineModal"'));
   assert.ok(html.includes('id="chapterPipelineBody"'));
-  assert.ok(html.includes('./mvp-chapter-pipeline.css'));
-  assert.ok(html.includes('./mvp-chapter-pipeline.js'));
+  assert.ok(html.includes('./canvas/mvp-chapter-pipeline.css'));
+  assert.ok(html.includes('./canvas/mvp-chapter-pipeline.js'));
 
-  const js = fs.readFileSync(path.join(REPO_ROOT, 'mvp-chapter-pipeline.js'), 'utf8');
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-chapter-pipeline.js'), 'utf8');
   assert.ok(js.includes('localStorage'));
   assert.ok(js.includes('/api/chapter-pipeline/status'));
   assert.ok(js.includes('/api/chapter-pipeline/transition'));
@@ -322,7 +322,7 @@ test('r45: frontend static contract exposes button, modal, CSS, JS, and offline 
   assert.ok(js.includes('打回上一阶段'));
   assert.ok(js.includes('解除阻断'));
 
-  const css = fs.readFileSync(path.join(REPO_ROOT, 'mvp-chapter-pipeline.css'), 'utf8');
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-chapter-pipeline.css'), 'utf8');
   assert.ok(css.includes('.cp-stepper'));
   assert.ok(css.includes('.cp-timeline'));
 });
