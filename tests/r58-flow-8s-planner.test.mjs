@@ -24,8 +24,8 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function loadBrowserRunners() {
-  const huobaoCode = fs.readFileSync(path.join(REPO_ROOT, 'mvp-huobao-prompt.js'), 'utf8');
-  const flowCode = fs.readFileSync(path.join(REPO_ROOT, 'mvp-flow-planner.js'), 'utf8');
+  const huobaoCode = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+  const flowCode = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-flow-planner.js'), 'utf8');
   const doc = {
     readyState: 'loading',
     addEventListener: () => {},
@@ -47,8 +47,8 @@ function loadBrowserRunners() {
     JSON,
     RegExp,
   });
-  vm.runInContext(huobaoCode, ctx, { filename: 'mvp-huobao-prompt.js' });
-  vm.runInContext(flowCode, ctx, { filename: 'mvp-flow-planner.js' });
+  vm.runInContext(huobaoCode, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
+  vm.runInContext(flowCode, ctx, { filename: 'canvas/mvp-flow-planner.js' });
   return { huobaoUi: win.ReelNodeHuobaoPrompt, flowUi: win.ReelNodeFlowPlanner };
 }
 

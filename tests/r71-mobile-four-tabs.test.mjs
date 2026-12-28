@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..');
 const HTML_PATH = path.join(REPO_ROOT, 'reelnode-mvp.html');
-const CSS_PATH = path.join(REPO_ROOT, 'mvp-mobile-tabs.css');
-const JS_PATH = path.join(REPO_ROOT, 'mvp-mobile-tabs.js');
+const CSS_PATH = path.join(REPO_ROOT, 'canvas/mvp-mobile-tabs.css');
+const JS_PATH = path.join(REPO_ROOT, 'canvas/mvp-mobile-tabs.js');
 
 const EXPECTED_TABS = [
   { id: 'mobTabProgress', tab: 'progress', label: '进度', controls: 'mobPanelProgress' },
@@ -47,13 +47,13 @@ test('r71: reelnode-mvp.html loads mvp-mobile-tabs.css last and mvp-mobile-tabs.
   const cssLinks = [...html.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/g)].map((m) => m[1]);
   const jsScripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
 
-  assert.equal(cssLinks[cssLinks.length - 1], './mvp-mobile-tabs.css', 'mvp-mobile-tabs.css must be the last stylesheet');
-  assert.equal(jsScripts[jsScripts.length - 1], './mvp-mobile-tabs.js', 'mvp-mobile-tabs.js must be the last script');
+  assert.equal(cssLinks[cssLinks.length - 1], './canvas/mvp-mobile-tabs.css', 'canvas/mvp-mobile-tabs.css must be the last stylesheet');
+  assert.equal(jsScripts[jsScripts.length - 1], './canvas/mvp-mobile-tabs.js', 'canvas/mvp-mobile-tabs.js must be the last script');
 });
 
 test('r71: mvp-mobile-tabs.js parses cleanly with zero syntax errors and no dangerous APIs', () => {
   const js = fs.readFileSync(JS_PATH, 'utf-8');
-  assert.doesNotThrow(() => new vm.Script(js, { filename: 'mvp-mobile-tabs.js' }));
+  assert.doesNotThrow(() => new vm.Script(js, { filename: 'canvas/mvp-mobile-tabs.js' }));
   assert.doesNotMatch(js, /\beval\s*\(|new Function\s*\(/, 'must not use eval or new Function');
   assert.ok(js.includes('safeHtml('), 'must escape dynamic HTML');
   assert.ok(js.includes('safeMediaUrl('), 'must validate media URLs');
@@ -266,7 +266,7 @@ test('r71: explicit FEATURE_MAP covers >=45 unique entries, all HTML targets, an
 
   const { sandbox, els } = createMockEnv();
   vm.createContext(sandbox);
-  vm.runInContext(js, sandbox, { filename: 'mvp-mobile-tabs.js' });
+  vm.runInContext(js, sandbox, { filename: 'canvas/mvp-mobile-tabs.js' });
   const api = sandbox.window.ReelNodeMobileTabs;
   const featureMap = api.FEATURE_MAP;
 
@@ -398,7 +398,7 @@ test('r71: runtime VM smoke test verifies honest stats, XSS escaping, honest thu
   const js = fs.readFileSync(JS_PATH, 'utf-8');
   const { sandbox, els } = createMockEnv();
   vm.createContext(sandbox);
-  vm.runInContext(js, sandbox, { filename: 'mvp-mobile-tabs.js' });
+  vm.runInContext(js, sandbox, { filename: 'canvas/mvp-mobile-tabs.js' });
 
   const api = sandbox.window.ReelNodeMobileTabs;
   assert.ok(api, 'ReelNodeMobileTabs API must be exposed');
@@ -445,7 +445,7 @@ test('r71: independent per-tab nav stacks preserve scroll/filter/viewport/select
   const js = fs.readFileSync(JS_PATH, 'utf-8');
   const { sandbox, els, bodyEl, localStorageMock } = createMockEnv({ withLocalStorage: true });
   vm.createContext(sandbox);
-  vm.runInContext(js, sandbox, { filename: 'mvp-mobile-tabs.js' });
+  vm.runInContext(js, sandbox, { filename: 'canvas/mvp-mobile-tabs.js' });
   const api = sandbox.window.ReelNodeMobileTabs;
 
   // Canvas: adjust viewport, select node, open FAB sheet
@@ -536,7 +536,7 @@ test('r71: independent per-tab nav stacks preserve scroll/filter/viewport/select
     initialStorage: { [api.MOBILE_PREFS_KEY]: JSON.stringify({ activeTab: 'assets', assetFilter: 'video' }) },
   });
   vm.createContext(env2.sandbox);
-  vm.runInContext(js, env2.sandbox, { filename: 'mvp-mobile-tabs.js' });
+  vm.runInContext(js, env2.sandbox, { filename: 'canvas/mvp-mobile-tabs.js' });
   const api2 = env2.sandbox.window.ReelNodeMobileTabs;
   assert.equal(api2.getActiveTab(), 'assets');
   assert.equal(api2.getTabState('assets').filter, 'video');

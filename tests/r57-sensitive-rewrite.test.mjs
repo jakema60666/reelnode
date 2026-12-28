@@ -128,14 +128,14 @@ test('r57: skips lock metadata blocks without false positives and preserves exac
 
 test('r57: static contract for HTML, UI script/css, and script importer hook', () => {
   const html = fs.readFileSync(path.join(ROOT, 'reelnode-mvp.html'), 'utf8');
-  const uiJs = fs.readFileSync(path.join(ROOT, 'mvp-sensitive-rewrite.js'), 'utf8');
-  const uiCss = fs.readFileSync(path.join(ROOT, 'mvp-sensitive-rewrite.css'), 'utf8');
-  const siJs = fs.readFileSync(path.join(ROOT, 'mvp-script-importer.js'), 'utf8');
+  const uiJs = fs.readFileSync(path.join(ROOT, 'canvas/mvp-sensitive-rewrite.js'), 'utf8');
+  const uiCss = fs.readFileSync(path.join(ROOT, 'canvas/mvp-sensitive-rewrite.css'), 'utf8');
+  const siJs = fs.readFileSync(path.join(ROOT, 'canvas/mvp-script-importer.js'), 'utf8');
 
   assert.ok(html.includes('id="btnSensitiveCheck"'));
   assert.ok(html.includes('id="sensitiveRewriteModal"'));
-  assert.ok(html.includes('./mvp-sensitive-rewrite.js'));
-  assert.ok(html.includes('./mvp-sensitive-rewrite.css'));
+  assert.ok(html.includes('./canvas/mvp-sensitive-rewrite.js'));
+  assert.ok(html.includes('./canvas/mvp-sensitive-rewrite.css'));
 
   assert.ok(uiJs.includes('srBtnUndo'));
   assert.ok(uiJs.includes('srBtnReset'));
