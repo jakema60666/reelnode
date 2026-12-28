@@ -1,0 +1,1118 @@
+/* ReelNode MVP - mvp-reference.js
+ * Reference / Asset / Turnaround / Anchor Grid nodes, @引用槽位, STALE propagation, and mobile touch helpers.
+ */
+'use strict';
+
+const REFERENCE_NODE_TYPES = ['character_card', 'scene_card', 'turnaround_4', 'anchor_grid'];
+
+const DEFAULT_SLOT_TAGS = {
+  character_card: '角色',
+  scene_card: '场景',
+  turnaround_4: '四视图',
+  anchor_grid: '锚点',
+};
+
+// Mirrors src/lib/round2Features.js ORBIT_PRESETS exactly
+const ORBIT_PRESETS = {
+  turnaround4: [
+    { id: 'front', label: '正面 0°' }, { id: 'right', label: '右侧 90°' },
+    { id: 'back', label: '背面 180°' }, { id: 'left', label: '左侧 270°' },
+  ],
+  orbit8: [
+    { id: 'a0', label: '0°' }, { id: 'a45', label: '45°' }, { id: 'a90', label: '90°' }, { id: 'a135', label: '135°' },
+    { id: 'a180', label: '180°' }, { id: 'a225', label: '225°' }, { id: 'a270', label: '270°' }, { id: 'a315', label: '315°' },
+  ],
+  cinematic12: Array.from({ length: 12 }, (_, i) => ({ id: `c_${i}`, label: `角度 ${i + 1}` })),
+};
+
+// Mirrors server/consistencyEngine.mjs buildCharacterTurnaroundPreset / buildSceneAnchorGridPreset
+const ANCHOR_GRID_PRESETS = {
+  character_turnaround: {
+    id: 'character_turnaround',
+    label: '角色三视图/4格锚点',
+    cols: 2,
+    panels: [
+      { id: 'front_hero', label: '1. 正面主像 (0°)' },
+      { id: 'three_quarter', label: '2. 四分之三侧面 (45°)' },
+      { id: 'side_profile', label: '3. 正侧面轮廓 (90°)' },
+      { id: 'full_body', label: '4. 全身服装设定' },
+    ],
+  },
+  scene_9_grid: {
+    id: 'scene_9_grid',
+    label: '场景9宫格锚点',
+    cols: 3,
+    panels: [
+      { id: 'establishing', label: '1. 建立远景' },
+      { id: 'reverse_wide', label: '2. 反打远景' },
+      { id: 'ots_a', label: '3. 过肩轴 A' },
+      { id: 'ots_b', label: '4. 过肩轴 B' },
+      { id: 'mid_focal', label: '5. 中景核心区' },
+      { id: 'lighting_cu', label: '6. 光影特写' },
+      { id: 'prop_cu', label: '7. 关键道具' },
+      { id: 'high_overview', label: '8. 高机位调度' },
+      { id: 'low_atmo', label: '9. 低机位氛围' },
+    ],
+  },
+};
+
+function isReferenceNodeType(type) {
+  return REFERENCE_NODE_TYPES.includes(String(type || ''));
+}
+function isOrderedRefSourceType(type) {
+  const t = String(type || '');
+  return isReferenceNodeType(t) || t === 'image';
+}
+function getShortRefLabel(refNode) {
+  if (!refNode) return '参考';
+  const rawSlot = String((refNode.data && refNode.data.slotTag) || '').trim().replace(/^@+/, '');
+  if (rawSlot) return rawSlot;
+  const title = String(refNode.title || '').trim();
+  if (title) {
+    const shortTitle = title.split(/[·|\-（(]/)[0].trim();
+    if (shortTitle) return shortTitle;
+  }
+  if (refNode.type === 'image') return '图像';
+  return DEFAULT_SLOT_TAGS[refNode.type] || '参考';
+}
+function getRefSourceDisplayLabel(source) {
+  if (source === 'mention+edge') return '@提及+连线';
+  if (source === 'mention') return '@提及';
+  return '连线';
+}
+function escapeSvgXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildCharacterSheetSvgDataUri(title = '角色卡', opts = {}) {
+  const includeFaceRow = opts.includeFaceRow !== false;
+  const accent = opts.accent || '#f472b6';
+  const safeTitle = escapeSvgXml(title);
+  const views = ['正面', '四分之三', '侧面', '背面'];
+  const panelW = 148;
+  const gap = 10;
+  const startX = 16;
+  const mainY = 42;
+  const mainH = includeFaceRow ? 186 : 244;
+  const baselineY = mainY + mainH - 18;
+  const panels = views.map((label, idx) => {
+    const x = startX + idx * (panelW + gap);
+    const cx = x + panelW / 2;
+    const headRx = idx === 2 ? 12 : 14;
+    const bodyW = idx === 2 ? 22 : (idx === 1 ? 30 : 34);
+    return '<rect x="' + x + '" y="' + mainY + '" width="' + panelW + '" height="' + mainH + '" rx="4" fill="#7a808a" stroke="#5f6670" stroke-width="1"/>'
+      + '<ellipse cx="' + cx + '" cy="' + (mainY + 42) + '" rx="' + headRx + '" ry="17" fill="#3a3f47"/>'
+      + '<rect x="' + (cx - bodyW / 2) + '" y="' + (mainY + 61) + '" width="' + bodyW + '" height="58" rx="8" fill="#2d323b"/>'
+      + '<line x1="' + (cx - bodyW * 0.28) + '" y1="' + (mainY + 119) + '" x2="' + (cx - bodyW * 0.24) + '" y2="' + baselineY + '" stroke="#2d323b" stroke-width="8" stroke-linecap="round"/>'
+      + '<line x1="' + (cx + bodyW * 0.28) + '" y1="' + (mainY + 119) + '" x2="' + (cx + bodyW * 0.24) + '" y2="' + baselineY + '" stroke="#2d323b" stroke-width="8" stroke-linecap="round"/>'
+      + '<text x="' + cx + '" y="' + (mainY + mainH - 5) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#f3f4f6" font-family="sans-serif">' + label + '</text>';
+  }).join('');
+  const faceRow = includeFaceRow
+    ? '<rect x="16" y="238" width="622" height="58" rx="4" fill="#707680" stroke="#5a616b" stroke-width="1"/>'
+      + '<text x="28" y="255" font-size="10" fill="#e5e7eb" font-family="sans-serif">面部特写行（可选）：中性 / 专注 / 警惕</text>'
+      + '<circle cx="140" cy="274" r="14" fill="#3a3f47"/>'
+      + '<circle cx="327" cy="274" r="14" fill="#3a3f47"/>'
+      + '<circle cx="514" cy="274" r="14" fill="#3a3f47"/>'
+    : '';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="654" height="312" viewBox="0 0 654 312">'
+    + '<rect width="654" height="312" fill="#80858f"/>'
+    + '<rect x="0" y="0" width="654" height="30" fill="#2b303a"/>'
+    + '<circle cx="18" cy="15" r="5" fill="' + accent + '"/>'
+    + '<text x="30" y="20" font-size="12" font-weight="700" fill="#f8fafc" font-family="sans-serif">' + safeTitle + ' · 单图4视图设定表（等高 · 同基线 · 灰底）</text>'
+    + panels
+    + '<line x1="16" y1="' + baselineY + '" x2="638" y2="' + baselineY + '" stroke="#fde047" stroke-width="1.2" stroke-dasharray="6 4" opacity="0.8"/>'
+    + '<text x="634" y="' + (baselineY - 4) + '" text-anchor="end" font-size="9" fill="#fef08a" font-family="monospace">baseline</text>'
+    + faceRow
+    + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function buildSceneSheetSvgDataUri(title = '场景卡', opts = {}) {
+  const subtitle = opts.subtitle || '空间布局 · 光影方向 · 色调氛围';
+  const accent = opts.accent || '#38bdf8';
+  const safeTitle = escapeSvgXml(title);
+  const safeSub = escapeSvgXml(subtitle);
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">'
+    + '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0%" stop-color="#0f172a"/><stop offset="55%" stop-color="#164e63"/><stop offset="100%" stop-color="#082f49"/>'
+    + '</linearGradient></defs>'
+    + '<rect width="640" height="360" fill="url(#sky)"/>'
+    + '<rect x="0" y="0" width="640" height="34" fill="rgba(15,23,42,0.88)"/>'
+    + '<circle cx="18" cy="17" r="5" fill="' + accent + '"/>'
+    + '<text x="30" y="22" font-size="12" font-weight="700" fill="#f8fafc" font-family="sans-serif">' + safeTitle + ' · 单图场景设定表</text>'
+    + '<polygon points="0,360 190,115 270,115 120,360" fill="#1e293b" opacity="0.85"/>'
+    + '<polygon points="640,360 450,115 370,115 520,360" fill="#0f172a" opacity="0.9"/>'
+    + '<line x1="320" y1="120" x2="120" y2="360" stroke="#38bdf8" stroke-width="1" opacity="0.35"/>'
+    + '<line x1="320" y1="120" x2="520" y2="360" stroke="#f472b6" stroke-width="1" opacity="0.35"/>'
+    + '<rect x="445" y="135" width="46" height="90" rx="3" fill="rgba(244,114,182,0.32)" stroke="#f472b6" stroke-width="1.5"/>'
+    + '<rect x="135" y="145" width="54" height="72" rx="3" fill="rgba(56,189,248,0.28)" stroke="#38bdf8" stroke-width="1.5"/>'
+    + '<rect x="20" y="294" width="600" height="46" rx="6" fill="rgba(15,23,42,0.72)" stroke="rgba(56,189,248,0.35)"/>'
+    + '<text x="320" y="322" text-anchor="middle" font-size="13" font-weight="600" fill="#e0f2fe" font-family="sans-serif">' + safeSub + '</text>'
+    + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function buildCharacterSheetPrompt(node, opts = {}) {
+  const title = (node && node.title) || '角色';
+  const d = (node && node.data) || {};
+  const lc = d.lockChecklist || {};
+  const includeFaceRow = opts.includeFaceRow !== false;
+  const details = [
+    lc.appearance ? '外观五官：' + lc.appearance : '',
+    lc.outfit ? '服装配色：' + lc.outfit : '',
+    lc.hair ? '发型：' + lc.hair : '',
+    d.lockNotes ? '补充说明：' + d.lockNotes : '',
+  ].filter(Boolean).join('；');
+  return [
+    '【单图四视图角色设定表】' + title,
+    details ? '角色锁定特征：' + details : '',
+    '版式要求：single image containing 4 horizontal turnaround views (front, 3/4, side, back / 正面、四分之三、侧面、背面) arranged side-by-side horizontally in one image.',
+    '一致性要求：equal height and shared baseline (等高、同一基线), same character and same outfit (同一角色、同一服装造型).',
+    '背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, 无字无水印（no text labels, no watermarks）' + (includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : '') + '.',
+  ].filter(Boolean).join('\n');
+}
+
+function normalizeSceneAnchorsList(rawAnchors) {
+  if (Array.isArray(rawAnchors)) {
+    return rawAnchors.map((x) => String(x || '').trim()).filter(Boolean);
+  }
+  if (typeof rawAnchors === 'string') {
+    return rawAnchors.split(/[,，、;；]/).map((x) => x.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function buildSceneSheetPrompt(node) {
+  const title = (node && node.title) || '场景';
+  const d = (node && node.data) || {};
+  const lc = d.lockChecklist || {};
+  const anchorsList = normalizeSceneAnchorsList(lc.anchors != null ? lc.anchors : d.anchors);
+  const timeOfDay = String(lc.timeOfDay || d.timeOfDay || '').trim() || '待填';
+  const lighting = String(lc.lighting || '').trim() || '待填';
+  const layout = String(lc.layout || '').trim() || '待填';
+  const colorTone = String(lc.colorTone || '').trim() || '待填';
+  const lockNotes = String(d.lockNotes || '').trim() || '待填';
+  const details = [
+    '空间布局：' + layout,
+    '时段（timeOfDay）：' + timeOfDay,
+    '光源方向与时段阴影：' + lighting,
+    '材质色板：' + colorTone,
+    '补充说明：' + lockNotes,
+  ].join('；');
+  const anchorsLine = anchorsList.length > 0
+    ? '一致性锚点物（' + anchorsList.length + ' 个）：' + anchorsList.join('、') + '（全镜头固定位置与造型）。'
+    : '一致性锚点物：待填（请填写 3-5 个固定锚点物，全镜头固定位置与造型）。';
+  return [
+    '【单图场景设定表 / Location Bible】' + title,
+    '场景类型：空镜无人（empty shot, strictly no people, no characters, no hands），wide master 全景建立镜头（single-image scene setting sheet, geometry & spatial depth locked）。',
+    '场景锁定要素：' + details,
+    anchorsLine,
+    '机位高度焦段：眼平/微仰机位（eye-level / slight low angle），24mm-35mm wide lens，保留完整地平线与空间比例。',
+    '反打方向说明：reverse-angle / counter-shot 切换至对立轴线时，锚点物左右镜像关系与主光源方向、时段（' + timeOfDay + '）阴影逻辑必须保持物理一致。',
+    '输出规范：支持 ' + timeOfDay + ' 及昼夜时段光影变体推导；无字无水印（no text, no labels, no watermark）。',
+  ].filter(Boolean).join('\n');
+}
+
+function getReferenceDescription(node) {
+  if (!node) return '';
+  if (!isReferenceNodeType(node.type)) {
+    if (node.type === 'image') {
+      const d = node.data || {};
+      return String(d.prompt || node.title || '').trim();
+    }
+    return '';
+  }
+  const d = node.data || {};
+  const lc = d.lockChecklist || {};
+  if (node.type === 'character_card') {
+    return [
+      lc.appearance,
+      lc.outfit,
+      lc.hair,
+      d.dubbingInstruction ? ('配音指令：' + d.dubbingInstruction) : '',
+      d.voiceSampleUrl ? ('声音样本：' + (d.voiceSampleLabel || '已上传音频')) : '',
+      d.lockNotes,
+    ].filter(Boolean).join('；');
+  }
+  if (node.type === 'scene_card') {
+    const aText = lc.anchors ? (Array.isArray(lc.anchors) ? lc.anchors.join('、') : lc.anchors) : '';
+    return [
+      lc.timeOfDay ? '时段：' + lc.timeOfDay : '',
+      lc.layout,
+      lc.lighting,
+      lc.colorTone,
+      aText ? '锚点物：' + aText : '',
+      d.lockNotes,
+    ].filter(Boolean).join('；');
+  }
+  return d.lockNotes || node.title || '';
+}
+
+function getNodePromptText(node) {
+  if (!node || !node.data) return '';
+  const parts = [];
+  if (node.data.prompt) parts.push(String(node.data.prompt));
+  if (node.data.storyPrompt) parts.push(String(node.data.storyPrompt));
+  if (node.data.caption) parts.push(String(node.data.caption));
+  if (Array.isArray(node.data.shots)) {
+    node.data.shots.forEach((sh) => {
+      if (sh && sh.imgPrompt) parts.push(String(sh.imgPrompt));
+      if (sh && sh.vidPrompt) parts.push(String(sh.vidPrompt));
+    });
+  }
+  return parts.join('\n');
+}
+
+function getReferenceMatchNames(node) {
+  const names = [];
+  const rawSlot = String((node && node.data && node.data.slotTag) || '').trim().replace(/^@+/, '');
+  if (rawSlot) names.push(rawSlot);
+  const title = String((node && node.title) || '').trim();
+  if (title) {
+    names.push(title);
+    const shortTitle = title.split(/[·|\-（(]/)[0].trim();
+    if (shortTitle && shortTitle !== title) names.push(shortTitle);
+  }
+  if (node && node.id) names.push(String(node.id));
+  return Array.from(new Set(names.filter(Boolean)));
+}
+
+function getReferenceImageUrl(refNode, mediaMap) {
+  if (!refNode) return '';
+  const cacheObj = mediaMap && typeof mediaMap === 'object'
+    ? mediaMap
+    : (typeof mediaCache !== 'undefined' && mediaCache ? mediaCache : null);
+  if (cacheObj && cacheObj[refNode.id] && cacheObj[refNode.id].imgUrl) {
+    return cacheObj[refNode.id].imgUrl;
+  }
+  if (refNode.data && refNode.data.imageUrl) return refNode.data.imageUrl;
+  if (refNode.type === 'character_card') return buildCharacterSheetSvgDataUri(refNode.title || '角色卡');
+  if (refNode.type === 'scene_card') return buildSceneSheetSvgDataUri(refNode.title || '场景卡');
+  if (refNode.type === 'image') {
+    if (refNode.data && refNode.data.generated && typeof generateDemoFrame === 'function') {
+      return generateDemoFrame(refNode.data.seed || refNode.id, refNode.title || '图像节点', refNode.data.ratio || '16:9');
+    }
+    return '';
+  }
+  if (refNode.type === 'turnaround_4' && typeof generateDemoFrame === 'function') {
+    return generateDemoFrame((refNode.data && refNode.data.seed) || refNode.id, refNode.title || '四视图', '16:9', '四视图');
+  }
+  if (refNode.type === 'anchor_grid' && typeof generateDemoFrame === 'function') {
+    return generateDemoFrame((refNode.data && refNode.data.seed) || refNode.id, refNode.title || '锚点格', '16:9', '锚点格');
+  }
+  return '';
+}
+
+function resolveOrderedReferencesFromGraph(nodes, edges, targetNodeId, opts = {}) {
+  const listNodes = Array.isArray(nodes) ? nodes : [];
+  const listEdges = Array.isArray(edges) ? edges : [];
+  const target = listNodes.find((n) => n && n.id === targetNodeId);
+  if (!target) return [];
+  const refNodes = listNodes.filter((n) => n && n.id !== targetNodeId && isOrderedRefSourceType(n.type));
+  const promptText = getNodePromptText(target);
+  const mediaMap = (opts && opts.mediaCache) || (typeof mediaCache !== 'undefined' && mediaCache ? mediaCache : null);
+  const ordered = [];
+  const byId = new Map();
+
+  const appendRef = (refNode, source, edgeId = '') => {
+    if (!refNode) return;
+    if (byId.has(refNode.id)) {
+      const ex = byId.get(refNode.id);
+      if (ex.source !== source && ex.source !== 'mention+edge') {
+        ex.source = 'mention+edge';
+        ex.sourceLabel = getRefSourceDisplayLabel(ex.source);
+      }
+      if (edgeId) {
+        if (!ex.edgeId) ex.edgeId = edgeId;
+        if (!ex.edgeIds.includes(edgeId)) ex.edgeIds.push(edgeId);
+      }
+      return;
+    }
+    const idx = ordered.length + 1;
+    const isCard = isReferenceNodeType(refNode.type);
+    const shortLabel = getShortRefLabel(refNode);
+    const kindLabel = refNode.type === 'image' ? '图像' : (DEFAULT_SLOT_TAGS[refNode.type] || '参考');
+    const entry = {
+      index: idx,
+      tag: '[图' + idx + ']',
+      nodeId: refNode.id,
+      type: refNode.type,
+      kindLabel,
+      shortLabel,
+      title: refNode.title || refNode.id,
+      slot: isCard ? getReferenceSlotBadge(refNode) : ('@' + shortLabel),
+      description: getReferenceDescription(refNode),
+      imageUrl: getReferenceImageUrl(refNode, mediaMap),
+      locked: isCard ? !(refNode.data && refNode.data.locked === false) : false,
+      stale: Boolean(refNode.data && refNode.data.stale),
+      voiceSampleUrl: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleUrl) || '') : '',
+      voiceSampleLabel: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleLabel) || '') : '',
+      dubbingInstruction: refNode.type === 'character_card' ? String((refNode.data && refNode.data.dubbingInstruction) || '') : '',
+      edgeId: edgeId || '',
+      edgeIds: edgeId ? [edgeId] : [],
+      source,
+      sourceLabel: getRefSourceDisplayLabel(source),
+    };
+    ordered.push(entry);
+    byId.set(refNode.id, entry);
+  };
+
+  if (promptText) {
+    const re = /@([^\s@，。、；：！？,.;:!?\(\)（）\[\]]+)/g;
+    let m;
+    while ((m = re.exec(promptText)) !== null) {
+      const token = m[1].trim();
+      if (!token) continue;
+      const found = refNodes.find((rn) => getReferenceMatchNames(rn).includes(token));
+      if (found) appendRef(found, 'mention', '');
+    }
+  }
+
+  listEdges.forEach((e) => {
+    if (!e || e.to !== targetNodeId) return;
+    const src = listNodes.find((n) => n && n.id === e.from);
+    if (!src || !isOrderedRefSourceType(src.type)) return;
+    appendRef(src, 'edge', e.id || '');
+  });
+
+  return ordered;
+}
+
+function resolveOrderedReferencesForNode(targetNodeId) {
+  return resolveOrderedReferencesFromGraph(state.nodes, state.edges, targetNodeId);
+}
+
+function assembleOrderedReferencePayloadForNode(targetNodeId) {
+  const target = state.nodes.find((n) => n.id === targetNodeId);
+  const references = resolveOrderedReferencesForNode(targetNodeId);
+  const referenceImages = references.map((r) => r.imageUrl).filter(Boolean);
+  const referenceListText = references
+    .map((r) => r.tag + ' ' + r.kindLabel + ' ' + r.slot + (r.description ? '：' + r.description : ''))
+    .join('\n');
+  const basePrompt = getNodePromptText(target).trim();
+  const promptWithRefs = referenceListText
+    ? referenceListText + (basePrompt ? '\n\n' + basePrompt : '')
+    : basePrompt;
+  return { targetNodeId, references, referenceImages, referenceListText, promptWithRefs };
+}
+
+
+function createReferenceNodeData(type, overrides = {}) {
+  const base = (() => {
+    if (type === 'character_card') {
+      return {
+        slotTag: DEFAULT_SLOT_TAGS.character_card,
+        locked: true,
+        sheetLayout: 'horizontal_4view',
+        views: ['正面', '四分之三', '侧面', '背面'],
+        includeFaceCloseUpRow: true,
+        background: 'neutral_gray',
+        imageUrl: '',
+        voiceSampleUrl: '',
+        voiceSampleLabel: '',
+        dubbingInstruction: '',
+        passportId: '',
+        seed: `char_${Date.now().toString(36)}`,
+        lockChecklist: {
+          appearance: '鹅蛋脸，冷峻眼神，左眉尾细小疤痕',
+          outfit: '黑色透明雨衣，深灰机能高领内搭',
+          hair: '齐耳利落短发，微湿碎发贴额',
+        },
+        lockNotes: '',
+        stale: false,
+      };
+    }
+    if (type === 'scene_card') {
+      return {
+        slotTag: DEFAULT_SLOT_TAGS.scene_card,
+        locked: true,
+        sheetLayout: 'single_scene_sheet',
+        imageUrl: '',
+        passportId: '',
+        seed: `scene_${Date.now().toString(36)}`,
+        lockChecklist: {
+          layout: '',
+          lighting: '',
+          colorTone: '',
+          timeOfDay: '',
+          anchors: '',
+        },
+        lockNotes: '',
+        stale: false,
+      };
+    }
+    if (type === 'turnaround_4') {
+      return {
+        slotTag: DEFAULT_SLOT_TAGS.turnaround_4,
+        locked: true,
+        preset: 'turnaround4',
+        seed: `turn_${Date.now().toString(36)}`,
+        imageUrl: '',
+        angles: ORBIT_PRESETS.turnaround4.map((a) => ({ ...a })),
+        stale: false,
+      };
+    }
+    if (type === 'anchor_grid') {
+      const def = ANCHOR_GRID_PRESETS.character_turnaround;
+      return {
+        slotTag: DEFAULT_SLOT_TAGS.anchor_grid,
+        locked: true,
+        preset: def.id,
+        seed: `anchor_${Date.now().toString(36)}`,
+        imageUrl: '',
+        panels: def.panels.map((p) => ({ ...p })),
+        stale: false,
+      };
+    }
+    return {};
+  })();
+  return Object.assign({}, base, overrides);
+}
+
+function getReferenceSlotBadge(node) {
+  if (!node || !isReferenceNodeType(node.type)) return '';
+  const raw = String((node.data && node.data.slotTag) || '').trim().replace(/^@+/, '');
+  return `@${raw || DEFAULT_SLOT_TAGS[node.type] || '参考'}`;
+}
+
+function collectReferenceSlotsForNode(targetNodeId) {
+  const seen = new Set();
+  const out = [];
+  state.edges.forEach((e) => {
+    if (e.to !== targetNodeId) return;
+    const src = state.nodes.find((n) => n.id === e.from);
+    if (!src || !isReferenceNodeType(src.type) || seen.has(src.id)) return;
+    seen.add(src.id);
+    out.push({
+      edgeId: e.id,
+      nodeId: src.id,
+      type: src.type,
+      title: src.title,
+      slot: getReferenceSlotBadge(src),
+      locked: !(src.data && src.data.locked === false),
+    });
+  });
+  return out;
+}
+
+function propagateStaleFromReference(sourceNodeId, reason = 'reference_updated') {
+  const srcNode = state.nodes.find((n) => n.id === sourceNodeId);
+  if (!srcNode) return { staleNodeIds: [], updatedCount: 0 };
+
+  const adj = new Map();
+  state.edges.forEach((e) => {
+    if (!adj.has(e.from)) adj.set(e.from, []);
+    adj.get(e.from).push(e.to);
+  });
+
+  const visited = new Set([sourceNodeId]);
+  const queue = [...(adj.get(sourceNodeId) || [])];
+  const staleNodeIds = [];
+  const nowIso = new Date().toISOString();
+
+  while (queue.length > 0) {
+    const currId = queue.shift();
+    if (visited.has(currId)) continue;
+    visited.add(currId);
+    const curr = state.nodes.find((n) => n.id === currId);
+    if (!curr) continue;
+    if (!curr.data || typeof curr.data !== 'object') curr.data = {};
+    if (curr.type === 'script' || curr.type === 'image' || curr.type === 'video') {
+      curr.data.stale = true;
+      curr.data.staleReason = reason;
+      curr.data.staleAt = nowIso;
+      const by = Array.isArray(curr.data.staleBy) ? curr.data.staleBy.slice() : [];
+      if (!by.includes(sourceNodeId)) by.push(sourceNodeId);
+      curr.data.staleBy = by;
+      staleNodeIds.push(curr.id);
+    }
+    (adj.get(currId) || []).forEach((nxt) => { if (!visited.has(nxt)) queue.push(nxt); });
+  }
+
+  saveLocal();
+  if (staleNodeIds.length > 0) {
+    logActivity(`参考节点「${srcNode.title}」已更新，已将 ${staleNodeIds.length} 个下游分镜/画面节点标记为 STALE`, 'warn');
+  }
+  return { staleNodeIds, updatedCount: staleNodeIds.length };
+}
+
+function clearNodeStaleFlag(nodeId) {
+  const n = state.nodes.find((x) => x.id === nodeId);
+  if (!n || !n.data) return;
+  n.data.stale = false;
+  delete n.data.staleReason;
+  delete n.data.staleAt;
+  n.data.staleBy = [];
+  saveLocal();
+  renderAll();
+  toast(`已清除「${n.title}」STALE 标记`);
+}
+
+function buildReferenceMetaForSave() {
+  const referenceNodes = state.nodes
+    .filter((n) => isReferenceNodeType(n.type))
+    .map((n) => ({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      slot: getReferenceSlotBadge(n),
+      locked: !(n.data && n.data.locked === false),
+      preset: (n.data && n.data.preset) || '',
+      lockChecklist: (n.data && n.data.lockChecklist) || null,
+      lockNotes: (n.data && n.data.lockNotes) || '',
+      passportId: (n.data && n.data.passportId) || '',
+      stale: Boolean(n.data && n.data.stale),
+    }));
+  const referenceLinks = [];
+  const staleNodes = [];
+  state.nodes.forEach((n) => {
+    const slots = collectReferenceSlotsForNode(n.id);
+    const orderedPayload = assembleOrderedReferencePayloadForNode(n.id);
+    if (slots.length > 0 || orderedPayload.references.length > 0) {
+      referenceLinks.push({ targetNodeId: n.id, slots, orderedReferences: orderedPayload.references, referenceImages: orderedPayload.referenceImages, referenceListText: orderedPayload.referenceListText });
+    }
+    if (n.data && n.data.stale) {
+      staleNodes.push({
+        nodeId: n.id,
+        reason: n.data.staleReason || 'reference_updated',
+        staleBy: Array.isArray(n.data.staleBy) ? n.data.staleBy : [],
+      });
+    }
+  });
+  return { referenceNodes, referenceLinks, staleNodes };
+}
+
+function markReferenceUpdated(node, reason = 'reference_updated', rerender = false) {
+  const res = propagateStaleFromReference(node.id, reason);
+  if (rerender || res.updatedCount > 0) {
+    renderNodes();
+    renderInspector();
+  }
+}
+
+function connectRefToTarget(refNode) {
+  const target = state.nodes.find((n) => n.id !== refNode.id && (n.type === 'script' || n.type === 'image' || n.type === 'video'));
+  if (!target) { toast('画布上暂无分镜/图像/视频节点'); return; }
+  if (state.edges.some((e) => e.from === refNode.id && e.to === target.id)) {
+    toast(`已连接到「${target.title}」`);
+    return;
+  }
+  connectNodes(refNode.id, target.id);
+  renderNodes();
+  renderInspector();
+}
+
+function attachRefImageHandlers(box, node) {
+  const fileInp = box.querySelector('input[type=file]');
+  if (!fileInp) return;
+  box.addEventListener('click', () => fileInp.click());
+  box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('dragover'); });
+  box.addEventListener('dragleave', () => box.classList.remove('dragover'));
+  box.addEventListener('drop', (e) => {
+    e.preventDefault();
+    box.classList.remove('dragover');
+    const f = e.dataTransfer.files[0];
+    if (f && f.type.startsWith('image/')) {
+      loadLocalImage(node, f);
+      markReferenceUpdated(node, `${node.type}_image_updated`, true);
+    }
+  });
+  fileInp.addEventListener('change', () => {
+    if (fileInp.files[0]) {
+      loadLocalImage(node, fileInp.files[0]);
+      markReferenceUpdated(node, `${node.type}_image_updated`, true);
+    }
+  });
+}
+
+function buildCharacterCardBody(body, node) {
+  if (!node.data.lockChecklist) node.data.lockChecklist = { appearance: '', outfit: '', hair: '' };
+  const lc = node.data.lockChecklist;
+  const locked = node.data.locked !== false;
+  const slot = getReferenceSlotBadge(node);
+  const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
+    || node.data.imageUrl
+    || buildCharacterSheetSvgDataUri(node.title);
+
+  body.innerHTML = `
+    <div class="media-box r-16-9 ref-card-preview ref-sheet-4view" title="单图4视图角色设定表（正面/四分之三/侧面/背面，点击或拖拽替换）">
+      <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
+      <span class="media-overlay-tag">${escapeHtml(slot)} · 单图4视图</span>
+      <input type="file" accept="image/*" style="display:none">
+    </div>
+    <div class="ref-sheet-caption">单图4视图：正面 / 四分之三 / 侧面 / 背面（等高·同基线·灰底）</div>
+    <div class="ref-lock-row">
+      <label class="ref-lock-toggle">
+        <input type="checkbox" data-k="locked" ${locked ? 'checked' : ''}>
+        <span>${locked ? '🔒 角色特征已锁定' : '🔓 未锁定'}</span>
+      </label>
+      <span class="ref-slot-tag">${escapeHtml(slot)}</span>
+    </div>
+    <div class="ref-field">
+      <div class="field-label">外观 / 五官</div>
+      <input class="input" data-lc="appearance" value="${escapeAttr(lc.appearance || '')}" placeholder="脸型、瞳色、特征疤痕...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">服装 / 配色</div>
+      <input class="input" data-lc="outfit" value="${escapeAttr(lc.outfit || '')}" placeholder="外套、内搭、主色调...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">发型</div>
+      <input class="input" data-lc="hair" value="${escapeAttr(lc.hair || '')}" placeholder="发色、长度、刘海...">
+    </div>
+    <div class="ref-voice-box">
+      <div class="field-label" style="margin:0;">
+        <span>声音样本</span>
+        <span class="voice-state-badge ${node.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${node.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
+      </div>
+      ${node.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(node.data.voiceSampleUrl)}"></audio></div>` : ''}
+      <input class="input" data-voice="dubbingInstruction" value="${escapeAttr(node.data.dubbingInstruction || '')}" placeholder="配音指令 / 声线说明（留空表示待填）">
+    </div>
+    <div class="row">
+      <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
+      <button class="btn btn-sm" data-act="save-lib">存入角色库</button>
+    </div>
+  `;
+  attachRefImageHandlers(body.querySelector('.media-box'), node);
+  body.querySelector('[data-k=locked]').addEventListener('change', (e) => {
+    node.data.locked = e.target.checked;
+    markReferenceUpdated(node, 'character_lock_toggled', true);
+  });
+  body.querySelectorAll('[data-lc]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      node.data.lockChecklist[inp.dataset.lc] = inp.value;
+      markReferenceUpdated(node, `character_${inp.dataset.lc}_changed`, false);
+    });
+  });
+  const dubInp = body.querySelector('[data-voice="dubbingInstruction"]');
+  if (dubInp) {
+    dubInp.addEventListener('change', () => {
+      node.data.dubbingInstruction = dubInp.value.trim();
+      markReferenceUpdated(node, 'character_dubbing_changed', true);
+    });
+  }
+  body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
+  const saveLibBtn = body.querySelector('[data-act=save-lib]');
+  if (saveLibBtn) saveLibBtn.addEventListener('click', () => {
+    if (typeof saveCanvasNodeToAssetLibrary === 'function') saveCanvasNodeToAssetLibrary(node.id);
+  });
+}
+
+function buildSceneCardBody(body, node) {
+  if (!node.data.lockChecklist) node.data.lockChecklist = { layout: '', lighting: '', colorTone: '', timeOfDay: '', anchors: '' };
+  const lc = node.data.lockChecklist;
+  const locked = node.data.locked !== false;
+  const slot = getReferenceSlotBadge(node);
+  const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
+    || node.data.imageUrl
+    || buildSceneSheetSvgDataUri(node.title);
+
+  body.innerHTML = `
+    <div class="media-box r-16-9 ref-card-preview ref-sheet-scene" title="单图场景设定表（点击或拖拽替换）">
+      <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
+      <span class="media-overlay-tag">${escapeHtml(slot)} · 单图场景表</span>
+      <input type="file" accept="image/*" style="display:none">
+    </div>
+    <div class="ref-lock-row">
+      <label class="ref-lock-toggle">
+        <input type="checkbox" data-k="locked" ${locked ? 'checked' : ''}>
+        <span>${locked ? '🔒 场景要素已锁定' : '🔓 未锁定'}</span>
+      </label>
+      <span class="ref-slot-tag scene">${escapeHtml(slot)}</span>
+    </div>
+    <div class="ref-field">
+      <div class="field-label">空间布局</div>
+      <input class="input" data-lc="layout" value="${escapeAttr(lc.layout || '')}" placeholder="景深、建筑结构、门窗位置...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">光影方向</div>
+      <input class="input" data-lc="lighting" value="${escapeAttr(lc.lighting || '')}" placeholder="主光方向、时段、反射...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">材质色板 / 色调</div>
+      <input class="input" data-lc="colorTone" value="${escapeAttr(lc.colorTone || '')}" placeholder="材质与主辅色板...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">时段 (timeOfDay)</div>
+      <input class="input" data-lc="timeOfDay" value="${escapeAttr(lc.timeOfDay || '')}" placeholder="雨夜 / 黄昏 / 清晨 / 正午...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">锚点物 (3-5个)</div>
+      <input class="input" data-lc="anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="铁楼梯、灯牌墙、井盖、卷帘门...">
+    </div>
+    <div class="row">
+      <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
+    </div>
+  `;
+  attachRefImageHandlers(body.querySelector('.media-box'), node);
+  body.querySelector('[data-k=locked]').addEventListener('change', (e) => {
+    node.data.locked = e.target.checked;
+    markReferenceUpdated(node, 'scene_lock_toggled', true);
+  });
+  body.querySelectorAll('[data-lc]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      node.data.lockChecklist[inp.dataset.lc] = inp.value;
+      markReferenceUpdated(node, `scene_${inp.dataset.lc}_changed`, false);
+    });
+  });
+  body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
+}
+
+function buildTurnaround4Body(body, node) {
+  const presetKey = ORBIT_PRESETS[node.data.preset] ? node.data.preset : 'turnaround4';
+  const angles = ORBIT_PRESETS[presetKey];
+  const locked = node.data.locked !== false;
+  const slot = getReferenceSlotBadge(node);
+  const cols = presetKey === 'turnaround4' ? 2 : (presetKey === 'orbit8' ? 4 : 4);
+
+  body.innerHTML = `
+    <div class="ref-lock-row">
+      <label class="ref-lock-toggle">
+        <input type="checkbox" data-k="locked" ${locked ? 'checked' : ''}>
+        <span>${locked ? '🔒 视角矩阵锁定' : '🔓 未锁定'}</span>
+      </label>
+      <span class="ref-slot-tag turnaround">${escapeHtml(slot)}</span>
+    </div>
+    <select class="select" data-k="preset">
+      <option value="turnaround4" ${presetKey === 'turnaround4' ? 'selected' : ''}>四视图 turnaround4 (0°/90°/180°/270°)</option>
+      <option value="orbit8" ${presetKey === 'orbit8' ? 'selected' : ''}>8向环绕 orbit8 (45°步进)</option>
+      <option value="cinematic12" ${presetKey === 'cinematic12' ? 'selected' : ''}>12机位 cinematic12</option>
+    </select>
+    <div class="turnaround-grid" style="grid-template-columns:repeat(${cols}, 1fr);">
+      ${angles.map((a) => {
+        const frame = generateDemoFrame(`${node.data.seed || node.id}_${a.id}`, a.label, '1:1');
+        return `<div class="turnaround-cell" title="${escapeAttr(a.label)}"><img src="${frame}" alt="${escapeAttr(a.label)}"><span>${escapeHtml(a.label)}</span></div>`;
+      }).join('')}
+    </div>
+    <div class="row">
+      <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
+    </div>
+  `;
+  body.querySelector('[data-k=locked]').addEventListener('change', (e) => {
+    node.data.locked = e.target.checked;
+    markReferenceUpdated(node, 'turnaround_lock_toggled', true);
+  });
+  body.querySelector('[data-k=preset]').addEventListener('change', (e) => {
+    node.data.preset = e.target.value;
+    node.data.angles = (ORBIT_PRESETS[e.target.value] || ORBIT_PRESETS.turnaround4).map((a) => ({ ...a }));
+    markReferenceUpdated(node, `turnaround_preset_${e.target.value}`, true);
+    toast(`已切换至 ${e.target.value} 预设`);
+  });
+  body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
+}
+
+function buildAnchorGridBody(body, node) {
+  const presetKey = ANCHOR_GRID_PRESETS[node.data.preset] ? node.data.preset : 'character_turnaround';
+  const preset = ANCHOR_GRID_PRESETS[presetKey];
+  const locked = node.data.locked !== false;
+  const slot = getReferenceSlotBadge(node);
+
+  body.innerHTML = `
+    <div class="ref-lock-row">
+      <label class="ref-lock-toggle">
+        <input type="checkbox" data-k="locked" ${locked ? 'checked' : ''}>
+        <span>${locked ? '🔒 锚点表已锁定' : '🔓 未锁定'}</span>
+      </label>
+      <span class="ref-slot-tag anchor">${escapeHtml(slot)}</span>
+    </div>
+    <select class="select" data-k="preset">
+      <option value="character_turnaround" ${presetKey === 'character_turnaround' ? 'selected' : ''}>角色三视图/4格 (character_turnaround)</option>
+      <option value="scene_9_grid" ${presetKey === 'scene_9_grid' ? 'selected' : ''}>场景9宫格 (scene_9_grid)</option>
+    </select>
+    <div class="anchor-grid-9" style="grid-template-columns:repeat(${preset.cols}, 1fr);">
+      ${preset.panels.map((p) => {
+        const frame = generateDemoFrame(`${node.data.seed || node.id}_${p.id}`, p.label, '16:9');
+        return `<div class="anchor-cell" title="${escapeAttr(p.label)}"><img src="${frame}" alt="${escapeAttr(p.label)}"><span>${escapeHtml(p.label)}</span></div>`;
+      }).join('')}
+    </div>
+    <div class="row">
+      <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
+    </div>
+  `;
+  body.querySelector('[data-k=locked]').addEventListener('change', (e) => {
+    node.data.locked = e.target.checked;
+    markReferenceUpdated(node, 'anchor_lock_toggled', true);
+  });
+  body.querySelector('[data-k=preset]').addEventListener('change', (e) => {
+    const p = ANCHOR_GRID_PRESETS[e.target.value] || ANCHOR_GRID_PRESETS.character_turnaround;
+    node.data.preset = p.id;
+    node.data.panels = p.panels.map((x) => ({ ...x }));
+    markReferenceUpdated(node, `anchor_preset_${p.id}`, true);
+    toast(`已切换至 ${p.label}`);
+  });
+  body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
+}
+
+function renderReferenceInspectorSection(body, sel) {
+  if (!sel) return;
+  const card = document.createElement('div');
+  card.className = 'insp-card';
+  card.style.borderColor = 'rgba(56,189,248,0.45)';
+
+  if (isReferenceNodeType(sel.type)) {
+    const locked = sel.data.locked !== false;
+    const slotTag = String(sel.data.slotTag || DEFAULT_SLOT_TAGS[sel.type] || '参考').replace(/^@+/, '');
+    const downstream = state.edges
+      .filter((e) => e.from === sel.id)
+      .map((e) => state.nodes.find((n) => n.id === e.to))
+      .filter(Boolean);
+
+    let extraFields = '';
+    if (sel.type === 'character_card') {
+      const lc = sel.data.lockChecklist || {};
+      extraFields = `
+        <div class="field-label">外观锁定</div>
+        <input class="input" data-insp-lc="appearance" value="${escapeAttr(lc.appearance || '')}">
+        <div class="field-label">服装锁定</div>
+        <input class="input" data-insp-lc="outfit" value="${escapeAttr(lc.outfit || '')}">
+        <div class="field-label">发型锁定</div>
+        <input class="input" data-insp-lc="hair" value="${escapeAttr(lc.hair || '')}">
+        <div class="field-label" style="margin-top:6px;">
+          <span>声音样本</span>
+          <span class="voice-state-badge ${sel.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${sel.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
+        </div>
+        <input class="input" id="inspVoiceSampleUrl" value="${escapeAttr(sel.data.voiceSampleUrl || '')}" placeholder="音频 URL（https://... 或本地 data:audio/...）">
+        <div class="field-label">声音样本标签</div>
+        <input class="input" id="inspVoiceSampleLabel" value="${escapeAttr(sel.data.voiceSampleLabel || '')}" placeholder="例如：林默-冷峻低音-5s">
+        ${sel.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(sel.data.voiceSampleUrl)}"></audio></div>` : ''}
+        <div class="field-label">配音指令 / 声线说明</div>
+        <textarea class="textarea" id="inspDubbingInstruction" rows="2" placeholder="语速、情绪、停顿、口音说明...">${escapeHtml(sel.data.dubbingInstruction || '')}</textarea>
+      `;
+    } else if (sel.type === 'scene_card') {
+      const lc = sel.data.lockChecklist || {};
+      extraFields = `
+        <div class="field-label">空间布局</div>
+        <input class="input" data-insp-lc="layout" value="${escapeAttr(lc.layout || '')}">
+        <div class="field-label">光影方向</div>
+        <input class="input" data-insp-lc="lighting" value="${escapeAttr(lc.lighting || '')}">
+        <div class="field-label">材质色板 / 色调</div>
+        <input class="input" data-insp-lc="colorTone" value="${escapeAttr(lc.colorTone || '')}">
+        <div class="field-label">时段 (timeOfDay)</div>
+        <input class="input" data-insp-lc="timeOfDay" value="${escapeAttr(lc.timeOfDay || '')}" placeholder="雨夜 / 黄昏 / 清晨 / 正午">
+        <div class="field-label">锚点物 (3-5个)</div>
+        <input class="input" data-insp-lc="anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="用顿号或逗号分隔 3-5 个锚点物">
+      `;
+    } else if (sel.type === 'turnaround_4') {
+      const pk = sel.data.preset || 'turnaround4';
+      extraFields = `
+        <div class="field-label">环绕视角预设</div>
+        <select class="select" data-insp-preset="1">
+          <option value="turnaround4" ${pk === 'turnaround4' ? 'selected' : ''}>turnaround4 (4视角)</option>
+          <option value="orbit8" ${pk === 'orbit8' ? 'selected' : ''}>orbit8 (8视角)</option>
+          <option value="cinematic12" ${pk === 'cinematic12' ? 'selected' : ''}>cinematic12 (12视角)</option>
+        </select>
+      `;
+    } else if (sel.type === 'anchor_grid') {
+      const pk = sel.data.preset || 'character_turnaround';
+      extraFields = `
+        <div class="field-label">锚点网格预设</div>
+        <select class="select" data-insp-anchor="1">
+          <option value="character_turnaround" ${pk === 'character_turnaround' ? 'selected' : ''}>character_turnaround (4格)</option>
+          <option value="scene_9_grid" ${pk === 'scene_9_grid' ? 'selected' : ''}>scene_9_grid (9宫格)</option>
+        </select>
+      `;
+    }
+
+    card.innerHTML = `
+      <div class="insp-title"><span>一致性引用锁定</span><span class="ref-slot-tag">@${escapeHtml(slotTag)}</span></div>
+      <div class="ref-lock-row">
+        <label class="ref-lock-toggle">
+          <input type="checkbox" id="inspRefLock" ${locked ? 'checked' : ''}>
+          <span>${locked ? '已锁定（修改将传播 STALE）' : '未锁定'}</span>
+        </label>
+      </div>
+      <div class="field-label">@引用槽位标签</div>
+      <input class="input" id="inspSlotTag" value="${escapeAttr(slotTag)}" placeholder="例如：角色 / 主角A / 场景">
+      ${extraFields}
+      <div class="field-label">已引用下游节点 (${downstream.length})</div>
+      <div style="font-size:10.5px;color:var(--text-secondary);">
+        ${downstream.length ? downstream.map((d) => `${escapeHtml(d.title)}${d.data && d.data.stale ? ' <span class="stale-badge">STALE</span>' : ''}`).join('<br>') : '尚未连接到分镜/图像/视频节点'}
+      </div>
+      <div class="row" style="margin-top:4px;">
+        <button class="btn btn-sm btn-primary" id="inspMarkStale">传播 STALE</button>
+        <button class="btn btn-sm" id="inspCopySheetPrompt">复制设定表提示词</button>
+        <button class="btn btn-sm" id="inspSyncBackend">同步后端</button>
+      </div>
+    `;
+    body.prepend(card);
+
+    card.querySelector('#inspRefLock').addEventListener('change', (e) => {
+      sel.data.locked = e.target.checked;
+      markReferenceUpdated(sel, 'lock_toggled_inspector', true);
+    });
+    card.querySelector('#inspSlotTag').addEventListener('change', (e) => {
+      sel.data.slotTag = e.target.value.trim().replace(/^@+/, '') || DEFAULT_SLOT_TAGS[sel.type];
+      saveLocal(); renderNodes(); renderInspector();
+    });
+    card.querySelectorAll('[data-insp-lc]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        if (!sel.data.lockChecklist) sel.data.lockChecklist = {};
+        sel.data.lockChecklist[inp.dataset.inspLc] = inp.value;
+        markReferenceUpdated(sel, `${sel.type}_${inp.dataset.inspLc}_edited`, true);
+      });
+    });
+    const vUrl = card.querySelector('#inspVoiceSampleUrl');
+    if (vUrl) vUrl.addEventListener('change', () => {
+      sel.data.voiceSampleUrl = vUrl.value.trim();
+      markReferenceUpdated(sel, 'character_voice_sample_edited', true);
+    });
+    const vLbl = card.querySelector('#inspVoiceSampleLabel');
+    if (vLbl) vLbl.addEventListener('change', () => {
+      sel.data.voiceSampleLabel = vLbl.value.trim();
+      markReferenceUpdated(sel, 'character_voice_label_edited', true);
+    });
+    const dIns = card.querySelector('#inspDubbingInstruction');
+    if (dIns) dIns.addEventListener('change', () => {
+      sel.data.dubbingInstruction = dIns.value.trim();
+      markReferenceUpdated(sel, 'character_dubbing_edited', true);
+    });
+    const presetSel = card.querySelector('[data-insp-preset]');
+    if (presetSel) presetSel.addEventListener('change', (e) => {
+      sel.data.preset = e.target.value;
+      sel.data.angles = (ORBIT_PRESETS[e.target.value] || ORBIT_PRESETS.turnaround4).map((a) => ({ ...a }));
+      markReferenceUpdated(sel, `turnaround_preset_${e.target.value}`, true);
+    });
+    const anchorSel = card.querySelector('[data-insp-anchor]');
+    if (anchorSel) anchorSel.addEventListener('change', (e) => {
+      const p = ANCHOR_GRID_PRESETS[e.target.value] || ANCHOR_GRID_PRESETS.character_turnaround;
+      sel.data.preset = p.id;
+      sel.data.panels = p.panels.map((x) => ({ ...x }));
+      markReferenceUpdated(sel, `anchor_preset_${p.id}`, true);
+    });
+    card.querySelector('#inspMarkStale').addEventListener('click', () => {
+      const r = propagateStaleFromReference(sel.id, 'manual_reference_update');
+      renderNodes(); renderInspector();
+      toast(`已标记 ${r.updatedCount} 个下游节点为 STALE`);
+    });
+    const copyPromptBtn = card.querySelector('#inspCopySheetPrompt');
+    if (copyPromptBtn) copyPromptBtn.addEventListener('click', () => {
+      const txt = sel.type === 'character_card' ? buildCharacterSheetPrompt(sel) : (sel.type === 'scene_card' ? buildSceneSheetPrompt(sel) : sel.title);
+      copyPromptBtn.dataset.lastPrompt = txt;
+      window.__lastCopiedSheetPrompt = txt;
+      if (typeof copyText === 'function') copyText(txt);
+      toast('已复制单图设定表生成提示词');
+    });
+    card.querySelector('#inspSyncBackend').addEventListener('click', () => syncReferenceNodesToBackend(sel.id));
+    return;
+  }
+
+  // For storyboard / image / video nodes: show ordered [图1]/[图2] @name references & STALE status
+  const orderedRefs = resolveOrderedReferencesForNode(sel.id);
+  const isStale = Boolean(sel.data && sel.data.stale);
+  if (orderedRefs.length === 0 && !isStale) return;
+
+  const refItemsHtml = orderedRefs.map((r) => {
+    const tagCls = r.type === 'scene_card' ? 'scene' : (r.type === 'turnaround_4' ? 'turnaround' : (r.type === 'anchor_grid' ? 'anchor' : (r.type === 'image' ? 'image' : '')));
+    const srcLabel = r.sourceLabel || getRefSourceDisplayLabel(r.source);
+    return `
+    <div class="ordered-ref-item" data-ref-node="${escapeAttr(r.nodeId)}">
+      ${r.imageUrl ? `<img class="ordered-ref-thumb" src="${escapeAttr(r.imageUrl)}" alt="${escapeAttr(r.title)}">` : ''}
+      <div class="ordered-ref-meta">
+        <div class="ordered-ref-head">
+          <span class="ordered-ref-idx">${escapeHtml(r.tag)}</span>
+          <span class="ref-slot-tag ${tagCls}">${escapeHtml(r.kindLabel)} ${escapeHtml(r.slot)}</span>
+          <span class="ref-thumb-src src-${escapeAttr(r.source === 'mention+edge' ? 'both' : (r.source === 'mention' ? 'mention' : 'edge'))}">${escapeHtml(srcLabel)}</span>
+        </div>
+        <div class="ordered-ref-desc">${escapeHtml(r.description || r.title)}</div>
+        ${r.type === 'character_card' ? `<div class="ordered-ref-voice"><span class="voice-state-badge ${r.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${r.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>${r.dubbingInstruction ? `<span class="voice-dub-chip">配音：${escapeHtml(r.dubbingInstruction)}</span>` : ''}</div>` : ''}
+      </div>
+    </div>
+  `;
+  }).join('');
+
+  card.innerHTML = `
+    <div class="insp-title"><span>有序 @引用列表（与模型载荷一致）</span>${isStale ? '<span class="stale-badge">STALE</span>' : '<span class="node-badge">' + orderedRefs.length + ' 图已装配</span>'}</div>
+    ${isStale ? `<div class="stale-banner">⚠ 上游参考已变更（${escapeHtml(sel.data.staleReason || 'reference_updated')}），建议重新生成</div>` : ''}
+    <div class="ordered-ref-list">${refItemsHtml || '<span style="font-size:10.5px;color:var(--text-muted);">无直接引用槽位</span>'}</div>
+    ${isStale ? '<button class="btn btn-sm" id="inspClearStale">清除 STALE 标记</button>' : ''}
+  `;
+  body.prepend(card);
+  const clearBtn = card.querySelector('#inspClearStale');
+  if (clearBtn) clearBtn.addEventListener('click', () => clearNodeStaleFlag(sel.id));
+}
+
+async function syncReferenceNodesToBackend(editedRefId = '') {
+  const urlInput = document.getElementById('sseBackendUrl');
+  const base = ((urlInput && urlInput.value.trim()) || 'http://localhost:8787').replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/canvas/reference-nodes/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: 'default',
+        nodes: state.nodes,
+        edges: state.edges,
+        editedReferenceNodeId: editedRefId || undefined,
+        syncEpisodeSpec: true,
+      }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    toast('已同步参考节点与 STALE 状态至后端');
+    logActivity('已同步参考节点与 EpisodeSpec 至后端');
+  } catch (err) {
+    toast('本地已保存（后端离线时仅存 localStorage）');
+    logActivity(`后端同步未连接：${err.message}`, 'warn');
+  }
+}
+
+// Pure mobile touch helpers (matching src/core/referenceNodes.js)
+function getTouchDistance(t1, t2) {
+  if (!t1 || !t2) return 0;
+  return Math.hypot(Number(t2.clientX) - Number(t1.clientX), Number(t2.clientY) - Number(t1.clientY));
+}
+
+function getTouchMidpoint(t1, t2) {
+  if (!t1 || !t2) return { x: 0, y: 0 };
+  return { x: (Number(t1.clientX) + Number(t2.clientX)) / 2, y: (Number(t1.clientY) + Number(t2.clientY)) / 2 };
+}
+
+function computePinchZoom(startDist, currentDist, startZoom, minZoom = 0.35, maxZoom = 2) {
+  const d0 = Number(startDist);
+  const d1 = Number(currentDist);
+  const z0 = Number(startZoom) || 1;
+  if (!Number.isFinite(d0) || d0 <= 0 || !Number.isFinite(d1) || d1 <= 0) {
+    return Math.min(maxZoom, Math.max(minZoom, z0));
+  }
+  const scaled = z0 * (d1 / d0);
+  return Number(Math.min(maxZoom, Math.max(minZoom, scaled)).toFixed(4));
+}
+
+function computePinchPan(startMid, currentMid, startViewport, startZoom, nextZoom) {
+  const sx = Number(startMid && startMid.x) || 0;
+  const sy = Number(startMid && startMid.y) || 0;
+  const cx = Number(currentMid && currentMid.x) || 0;
+  const cy = Number(currentMid && currentMid.y) || 0;
+  const vx = Number(startViewport && startViewport.x) || 0;
+  const vy = Number(startViewport && startViewport.y) || 0;
+  const z0 = Number(startZoom) || 1;
+  const z1 = Number(nextZoom) || z0;
+  const ratio = z1 / z0;
+  return { x: cx - (sx - vx) * ratio, y: cy - (sy - vy) * ratio, zoom: z1 };
+}
+
+function isMobileViewport() {
+  return window.innerWidth <= 768;
+}
+
+function openMobileInspectorDrawer() {
+  const panel = document.getElementById('inspectorPanel');
+  const backdrop = document.getElementById('inspBackdrop');
+  if (!panel) return;
+  panel.classList.remove('collapsed');
+  if (isMobileViewport()) {
+    panel.classList.add('mobile-open');
+    if (backdrop) backdrop.classList.add('open');
+  }
+}
+
+function closeMobileInspectorDrawer() {
+  const panel = document.getElementById('inspectorPanel');
+  const backdrop = document.getElementById('inspBackdrop');
+  if (panel) panel.classList.remove('mobile-open');
+  if (backdrop) backdrop.classList.remove('open');
+}
