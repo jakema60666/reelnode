@@ -97,7 +97,7 @@ function bindEvents() {
       const nextVp = typeof computePinchPan === 'function'
         ? computePinchPan(
             { x: touchPinch.startMid.x - rect.left, y: touchPinch.startMid.y - rect.top },
-            { x: curMid.x - rect.left, y: curMid.x - rect.top },
+            { x: curMid.x - rect.left, y: curMid.y - rect.top },
             touchPinch.startViewport,
             touchPinch.startZoom,
             nextZoom
