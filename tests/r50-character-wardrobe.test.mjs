@@ -302,8 +302,8 @@ test('R50.5 atomic server persistence and live HTTP /api/wardrobe/* endpoints', 
 
 test('R50.6 frontend static contract for reelnode-mvp.html and wardrobe assets', () => {
   const html = fs.readFileSync('reelnode-mvp.html', 'utf8');
-  const css = fs.readFileSync('mvp-character-wardrobe.css', 'utf8');
-  const js = fs.readFileSync('mvp-character-wardrobe.js', 'utf8');
+  const css = fs.readFileSync('canvas/mvp-character-wardrobe.css', 'utf8');
+  const js = fs.readFileSync('canvas/mvp-character-wardrobe.js', 'utf8');
 
   assert.match(html, /id="btnCharacterWardrobe"/);
   assert.match(html, /id="characterWardrobeModal"/);

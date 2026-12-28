@@ -286,7 +286,7 @@ test('Q3 frontend static contract: HTML, CSS, JS wiring intact', () => {
   assert.match(html, /id="btnLightingPresets"/);
   assert.match(html, /id="lightingPresetsModal"/);
 
-  const js = fs.readFileSync('mvp-lighting-presets.js', 'utf8');
+  const js = fs.readFileSync('canvas/mvp-lighting-presets.js', 'utf8');
   assert.match(js, /reelnode_lighting_presets_v1/);
   assert.match(js, /lpAzimuthDial/);
   assert.match(js, /btnApplyLighting/);
@@ -294,7 +294,7 @@ test('Q3 frontend static contract: HTML, CSS, JS wiring intact', () => {
   assert.match(js, /\/api\/lighting-presets\/apply/);
   assert.match(js, /\/api\/lighting-presets\/clear/);
 
-  const css = fs.readFileSync('mvp-lighting-presets.css', 'utf8');
+  const css = fs.readFileSync('canvas/mvp-lighting-presets.css', 'utf8');
   assert.match(css, /#lightingPresetsModal \.rn-lp-dialog/);
   assert.match(css, /\.rn-lp-node-badge/);
 });
