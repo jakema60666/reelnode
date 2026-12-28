@@ -1,5 +1,127 @@
 /* ReelNode MVP - mvp-nodes.js */
 'use strict';
+
+const _lastRefOverflowCount = new Map();
+
+function sanitizeRefImgSrc(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (s.startsWith('data:image/') || s.startsWith('blob:') || s.startsWith('https://') || s.startsWith('http://') || s.startsWith('./') || s.startsWith('/')) {
+    return s;
+  }
+  return '';
+}
+
+function getRefSourceTagLabel(source) {
+  if (source === 'mention+edge') return '@提及+连线';
+  if (source === 'mention') return '@提及';
+  return '连线';
+}
+
+function getRefKindClass(type) {
+  if (type === 'scene_card') return 'scene';
+  if (type === 'turnaround_4') return 'turnaround';
+  if (type === 'anchor_grid') return 'anchor';
+  if (type === 'image') return 'image';
+  return '';
+}
+
+function isVideoRefSourceType(type) {
+  if (typeof isOrderedRefSourceType === 'function') return isOrderedRefSourceType(type);
+  const t = String(type || '');
+  return t === 'image' || t === 'character_card' || t === 'scene_card' || t === 'turnaround_4' || t === 'anchor_grid';
+}
+
+function computeVideoReferenceSlots(orderedRefs, maxSlots) {
+  const fallbackMax = (typeof MAX_OMNI_REFS === 'number' && MAX_OMNI_REFS > 0) ? MAX_OMNI_REFS : 5;
+  const limit = Number.isFinite(Number(maxSlots)) && Number(maxSlots) > 0 ? Math.floor(Number(maxSlots)) : fallbackMax;
+  const list = Array.isArray(orderedRefs) ? orderedRefs : [];
+  const slots = list.slice(0, limit);
+  const overflowCount = Math.max(0, list.length - limit);
+  return {
+    slots,
+    totalCount: list.length,
+    usedCount: slots.length,
+    maxSlots: limit,
+    isEmpty: list.length === 0,
+    isOverLimit: overflowCount > 0,
+    overflowCount,
+  };
+}
+
+function checkVideoRefConnectionLimit(nodes, edges, fromId, toId, maxSlots) {
+  const fallbackMax = (typeof MAX_OMNI_REFS === 'number' && MAX_OMNI_REFS > 0) ? MAX_OMNI_REFS : 5;
+  const limit = Number.isFinite(Number(maxSlots)) && Number(maxSlots) > 0 ? Math.floor(Number(maxSlots)) : fallbackMax;
+  const listNodes = Array.isArray(nodes) ? nodes : [];
+  const listEdges = Array.isArray(edges) ? edges : [];
+  const fromN = listNodes.find(n => n && n.id === fromId);
+  const toN = listNodes.find(n => n && n.id === toId);
+  if (!fromN || !toN || toN.type !== 'video' || !isVideoRefSourceType(fromN.type)) {
+    return { allowed: true, count: 0, maxSlots: limit, alreadyBound: false };
+  }
+  const currentRefs = typeof resolveOrderedReferencesFromGraph === 'function'
+    ? resolveOrderedReferencesFromGraph(listNodes, listEdges, toId)
+    : listEdges
+        .filter(e => e && e.to === toId)
+        .map(e => listNodes.find(n => n && n.id === e.from && isVideoRefSourceType(n.type)))
+        .filter(Boolean)
+        .map(n => ({ nodeId: n.id }));
+  const uniqueIds = new Set(currentRefs.map(r => r.nodeId));
+  if (uniqueIds.has(fromId)) {
+    return { allowed: true, count: uniqueIds.size, maxSlots: limit, alreadyBound: true };
+  }
+  if (uniqueIds.size >= limit) {
+    return {
+      allowed: false,
+      count: uniqueIds.size,
+      maxSlots: limit,
+      alreadyBound: false,
+      reason: 'REF_SLOT_LIMIT_EXCEEDED',
+      message: `参考图槽位已满（最多 ${limit} 张），请先断开旧连线或移除多余 @提及`,
+    };
+  }
+  return { allowed: true, count: uniqueIds.size, maxSlots: limit, alreadyBound: false };
+}
+
+function removeVideoRefBinding(targetNodeId, refEntry) {
+  if (!targetNodeId || !refEntry) return { action: 'noop' };
+  const label = refEntry.shortLabel || refEntry.title || refEntry.nodeId;
+  const edgeIds = Array.isArray(refEntry.edgeIds) ? refEntry.edgeIds.filter(Boolean) : [];
+  if (refEntry.edgeId && !edgeIds.includes(refEntry.edgeId)) edgeIds.push(refEntry.edgeId);
+  const hasEdge = edgeIds.length > 0 || state.edges.some(e => e && e.to === targetNodeId && e.from === refEntry.nodeId);
+
+  if (hasEdge) {
+    pushHistory();
+    state.edges = state.edges.filter(e => {
+      if (!e || e.to !== targetNodeId) return true;
+      if (edgeIds.length > 0 && edgeIds.includes(e.id)) return false;
+      return e.from !== refEntry.nodeId;
+    });
+    renderEdges();
+    syncTimelineFromGraph(true);
+    renderNodes();
+    const statsEl = document.getElementById('statsLabel');
+    if (statsEl) statsEl.textContent = `${state.nodes.length} 节点 · ${state.edges.length} 连线`;
+    const es = document.getElementById('emptyState');
+    if (es) es.classList.toggle('visible', state.nodes.length === 0);
+    computeProjectCost();
+    renderInspector();
+    if (refEntry.source === 'mention+edge') {
+      toast(`已断开「${label}」连线（提示词仍含 @提及，如需彻底移除请在提示词中删除对应 @ 标记）`);
+      return { action: 'disconnected_keep_mention' };
+    }
+    toast(`已断开参考图「${label}」连线`);
+    return { action: 'disconnected' };
+  }
+
+  // Pure @mention source: locate source node without mutating multi-field prompt text unexpectedly
+  if (typeof window !== 'undefined' && typeof window.flyToNode === 'function') {
+    window.flyToNode(refEntry.nodeId);
+  }
+  toast(`「${label}」来自提示词 @提及，已定位源节点，请去提示词中删除对应 @ 标记`);
+  return { action: 'locate_mention_source' };
+}
+
 function buildVideoBody(body, node) {
   const move = node.data.move || 'push';
   const modelId = node.data.model || settings.geminiVidModel || 'veo-3.1-generate-preview';
@@ -11,20 +133,62 @@ function buildVideoBody(body, node) {
   const cachedVid = mediaCache[node.id] && mediaCache[node.id].videoUrl;
   const demoFrame = generateDemoFrame(node.data.seed || node.id, node.title, '16:9', `运镜：${moveObj.label}`);
 
-  // Collect connected image nodes (capped at 5 for Omni)
-  const connectedImgs = state.edges
-    .filter(e => e.to === node.id)
-    .map(e => state.nodes.find(n => n.id === e.from && n.type === 'image'))
-    .filter(Boolean)
-    .slice(0, MAX_OMNI_REFS);
+  // Single source of truth: resolve ordered references (upstream image nodes + 4 reference card types)
   const poll = activePolls[node.id];
   const boundOrderedRefs = typeof resolveOrderedReferencesForNode === 'function' ? resolveOrderedReferencesForNode(node.id) : [];
+  const slotState = computeVideoReferenceSlots(boundOrderedRefs, MAX_OMNI_REFS);
+  const prevOverflow = _lastRefOverflowCount.get(node.id) || 0;
+  if (slotState.overflowCount > prevOverflow) {
+    toast(`⚠「${node.title}」参考图超出上限 ${slotState.maxSlots} 张，超出 ${slotState.overflowCount} 张未计入槽位`);
+  }
+  _lastRefOverflowCount.set(node.id, slotState.overflowCount);
+
   const boundCharVoices = boundOrderedRefs.filter(r => r.type === 'character_card');
   const voiceBadgeHtml = boundCharVoices.length ? `<div class="shot-voice-badges">${boundCharVoices.map(r => {
     const hasAud = Boolean(r.voiceSampleUrl);
     const titleTxt = [r.title, hasAud ? ('有音频: ' + (r.voiceSampleLabel || r.voiceSampleUrl)) : '无音频', r.dubbingInstruction ? ('配音指令: ' + r.dubbingInstruction) : ''].filter(Boolean).join(' | ');
     return `<span class="voice-state-badge ${hasAud ? 'has-audio' : 'no-audio'}" title="${escapeAttr(titleTxt)}">${hasAud ? '♪' : '○'} ${escapeHtml(r.slot || r.title)}${r.dubbingInstruction ? ' · 有配音指令' : ''}</span>`;
   }).join('')}</div>` : '';
+
+  const refsGridHtml = slotState.isEmpty
+    ? `<div class="ref-thumb-empty" data-ref-empty="1">从图像/角色卡/场景卡拖线至此，或在提示词输入 @ 引用</div>`
+    : `<div class="ref-thumb-grid" data-ref-count="${slotState.usedCount}">
+        ${slotState.slots.map(ref => {
+          const safeSrc = sanitizeRefImgSrc(ref.imageUrl);
+          const kindCls = getRefKindClass(ref.type);
+          const srcLabel = ref.sourceLabel || getRefSourceTagLabel(ref.source);
+          const srcCls = ref.source === 'mention+edge' ? 'both' : (ref.source === 'mention' ? 'mention' : 'edge');
+          const shortLbl = ref.shortLabel || ref.title || ref.nodeId;
+          const cardTitle = [
+            `${ref.tag} ${ref.title}`,
+            ref.kindLabel ? `类型：${ref.kindLabel}` : '',
+            `来源：${srcLabel}`,
+            ref.description ? ref.description : '',
+          ].filter(Boolean).join('\n');
+          const removeTitle = ref.source === 'mention'
+            ? `定位「${ref.title}」（@提及来源请在提示词中删除）`
+            : (ref.source === 'mention+edge'
+              ? `断开「${ref.title}」连线（提示词仍含 @提及）`
+              : `断开「${ref.title}」连线`);
+          return `<div class="ref-thumb-card${ref.stale ? ' is-stale' : ''}" data-ref-node="${escapeAttr(ref.nodeId)}" data-ref-tag="${escapeAttr(ref.tag)}" data-ref-source="${escapeAttr(ref.source)}" title="${escapeAttr(cardTitle)}">
+            <div class="ref-thumb-media">
+              ${safeSrc
+                ? `<img src="${escapeAttr(safeSrc)}" alt="${escapeAttr(ref.title)}">`
+                : `<div class="ref-thumb-placeholder">${escapeHtml(ref.kindLabel || '参考')}</div>`}
+              <span class="ref-thumb-idx">${escapeHtml(ref.tag)}</span>
+              <button type="button" class="ref-thumb-remove" data-act="remove-ref" data-ref-node="${escapeAttr(ref.nodeId)}" title="${escapeAttr(removeTitle)}" aria-label="${escapeAttr(removeTitle)}">×</button>
+            </div>
+            <div class="ref-thumb-meta">
+              <span class="ref-thumb-label ${kindCls}">${escapeHtml(shortLbl)}</span>
+              <span class="ref-thumb-src src-${srcCls}">${escapeHtml(srcLabel)}</span>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>`;
+
+  const overflowHtml = slotState.isOverLimit
+    ? `<div class="ref-slot-overflow" data-ref-overflow="${slotState.overflowCount}">⚠ 已超上限 ${slotState.totalCount}/${slotState.maxSlots}，超出 ${slotState.overflowCount} 张未计入（请断开连线或删除多余 @提及）</div>`
+    : '';
 
   body.innerHTML = `
     <div class="media-box r-16-9" title="点击或拖拽导入本地 MP4 / WebM 视频">
@@ -33,7 +197,7 @@ function buildVideoBody(body, node) {
       <input type="file" accept="video/mp4,video/webm" style="display:none">
     </div>
     <div class="row">
-      <select class="select" data-k="model" title="选择 Veo 或 Google Flow Omni 视频模型">
+      <select class="select" data-k="model" title="选择 Veo 或 Google Flow 视频模型">
         ${GEMINI_VIDEO_PRESETS.map(p => `<option value="${p.id}" ${modelId === p.id ? 'selected' : ''}>${p.label}${p.family === 'omni' ? ' (Flow)' : ''}</option>`).join('')}
       </select>
     </div>
@@ -47,25 +211,20 @@ function buildVideoBody(body, node) {
     </div>
     <div class="omni-box">
       <div class="field-label" style="margin:0;">
-        <span>${isOmni ? 'Omni 多模态控制' : '参考帧与音频同步'}</span>
+        <span>${isOmni ? 'Google Flow 参考槽位' : '参考帧与音频同步'} · <span style="font-family:var(--font-mono);color:${slotState.isOverLimit ? '#fda4af' : 'var(--accent-cyan)'};">${slotState.isOverLimit ? `${slotState.totalCount}/${slotState.maxSlots}` : `${slotState.usedCount}/${slotState.maxSlots}`}</span></span>
         <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--text-secondary);">
           <input type="checkbox" data-k="nativeAudio" ${nativeAudio ? 'checked' : ''} style="accent-color:var(--accent-cyan);">原生音频
         </label>
       </div>
-      <div class="omni-refs">
-        ${Array.from({ length: MAX_OMNI_REFS }, (_, i) => {
-          const ref = connectedImgs[i];
-          return `<div class="ref-slot ${ref ? 'filled' : ''}" title="${ref ? escapeAttr(ref.title) : '连接图像节点作为参考角色'}">${ref ? 'R' + (i + 1) : '+'}</div>`;
-        }).join('')}
-        <span style="font-size:10px;color:var(--text-muted);margin-left:2px;">参考图 ${connectedImgs.length}/${MAX_OMNI_REFS}</span>
-      </div>
+      ${refsGridHtml}
+      ${overflowHtml}
       <input class="input" data-k="refinePrompt" value="${escapeAttr(node.data.refinePrompt || '')}" placeholder="多轮编辑微调提示词（可选）..." style="padding:4px 6px;font-size:10.5px;">
     </div>
     ${voiceBadgeHtml}
     ${poll ? `<div class="poll-banner"><span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${poll.status} · ${String(poll.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button></div>` : ''}
     <div class="row">
       <button class="btn btn-sm" data-act="import">导入视频</button>
-      <button class="btn btn-sm btn-primary" data-act="gen" ${poll ? 'disabled' : ''}>${settings.geminiKey ? (isOmni ? 'Omni 生成' : 'Veo 生成') : '演示生成视频'}</button>
+      <button class="btn btn-sm btn-primary" data-act="gen" ${poll ? 'disabled' : ''}>${settings.geminiKey ? (isOmni ? 'Flow 生成' : 'Veo 生成') : '演示生成视频'}</button>
     </div>
   `;
   const box = body.querySelector('.media-box');
@@ -79,6 +238,24 @@ function buildVideoBody(body, node) {
   });
   fileInp.addEventListener('change', () => {
     if (fileInp.files[0]) loadLocalVideo(node, fileInp.files[0]);
+  });
+  body.querySelectorAll('[data-act="remove-ref"]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const refNodeId = btn.dataset.refNode;
+      const entry = boundOrderedRefs.find(r => r.nodeId === refNodeId);
+      if (entry) removeVideoRefBinding(node.id, entry);
+    });
+  });
+  body.querySelectorAll('.ref-thumb-card').forEach(card => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('[data-act="remove-ref"]')) return;
+      e.stopPropagation();
+      const refNodeId = card.dataset.refNode;
+      if (refNodeId && typeof window !== 'undefined' && typeof window.flyToNode === 'function') {
+        window.flyToNode(refNodeId);
+      }
+    });
   });
   body.querySelector('[data-act=import]').addEventListener('click', () => fileInp.click());
   body.querySelector('[data-k=model]').addEventListener('change', (e) => {
@@ -265,11 +442,11 @@ function connectNodes(fromId, toId) {
   }
   const fromN = state.nodes.find(n => n.id === fromId);
   const toN = state.nodes.find(n => n.id === toId);
-  if (fromN && toN && fromN.type === 'image' && toN.type === 'video') {
-    const curRefs = state.edges.filter(e => e.to === toId && state.nodes.some(n => n.id === e.from && n.type === 'image')).length;
-    if (curRefs >= MAX_OMNI_REFS) {
-      logActivity(`「${toN.title}」Omni 参考图槽已满（${MAX_OMNI_REFS}/5），已拒绝接入`, 'err');
-      toast('⚠ Omni 参考图槽已满（最多 5 张），请先断开旧连线');
+  if (fromN && toN && toN.type === 'video' && isVideoRefSourceType(fromN.type)) {
+    const check = checkVideoRefConnectionLimit(state.nodes, state.edges, fromId, toId, MAX_OMNI_REFS);
+    if (!check.allowed) {
+      logActivity(`「${toN.title}」参考图槽已满（${check.count}/${check.maxSlots}），已拒绝接入「${fromN.title}」`, 'err');
+      toast(`⚠ ${check.message}`);
       return;
     }
   }
@@ -278,7 +455,7 @@ function connectNodes(fromId, toId) {
   renderEdges();
   syncTimelineFromGraph(true);
   const toNode = state.nodes.find(n => n.id === toId);
-  if ((toNode && toNode.type === 'compose') || (fromN && typeof isReferenceNodeType === 'function' && isReferenceNodeType(fromN.type))) renderNodes();
+  if ((toNode && (toNode.type === 'compose' || toNode.type === 'video')) || (fromN && isVideoRefSourceType(fromN.type))) renderNodes();
   document.getElementById('statsLabel').textContent = `${state.nodes.length} 节点 · ${state.edges.length} 连线`;
   const es = document.getElementById('emptyState');
   if (es) es.classList.toggle('visible', state.nodes.length === 0);
