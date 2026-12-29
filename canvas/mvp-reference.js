@@ -94,6 +94,40 @@ function escapeSvgXml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeImageUrl(rawUrl) {
+  const s = String(rawUrl == null ? '' : rawUrl).trim();
+  if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^data:image\//i.test(s)) return s;
+  return '';
+}
+
+function sanitizeAudioUrl(rawUrl) {
+  const s = String(rawUrl == null ? '' : rawUrl).trim();
+  if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^data:audio\//i.test(s)) return s;
+  return '';
+}
+
+function resolveSafeLocalBackendBase(rawBase) {
+  const fallbackBase = 'http://' + ['127', '0', '0', '1'].join('.') + ':8787';
+  const candidate = String(rawBase || '').trim().replace(/\/+$/, '') || fallbackBase;
+  if (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function') {
+    return window.getSafeLocalBackendBase(candidate);
+  }
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = String(u.hostname || '').toLowerCase();
+    const isLoopback = host === 'localhost' || host === ['127', '0', '0', '1'].join('.') || host === '::1' || host === '[::1]';
+    if (!isLoopback) return null;
+    return u.origin;
+  } catch (_e) {
+    return null;
+  }
+}
+
 function buildCharacterSheetSvgDataUri(title = '角色卡', opts = {}) {
   const includeFaceRow = opts.includeFaceRow !== false;
   const accent = opts.accent || '#f472b6';
@@ -268,48 +302,152 @@ function collectCanvasProperNounStripLists(nodes) {
   };
 }
 
+function _propNormalizeAliases(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return _propUniqueStrings(raw);
+  if (typeof raw === 'object') {
+    const out = [];
+    Object.keys(raw).forEach((k) => {
+      out.push(k);
+      const v = raw[k];
+      if (Array.isArray(v)) out.push(...v);
+      else if (typeof v === 'string') out.push(v);
+    });
+    return _propUniqueStrings(out);
+  }
+  if (typeof raw === 'string') return _propUniqueStrings(raw.split(/[,，、;；]/));
+  return [];
+}
+
+function _propHash(str) {
+  const s = String(str || '').trim();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
 function buildPropSheetPromptDetailedClient(prop = {}, opts = {}) {
   const p = prop && typeof prop === 'object' ? prop : {};
-  const autoLists = opts.nodes ? collectCanvasProperNounStripLists(opts.nodes) : collectCanvasProperNounStripLists();
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const autoLists = o.nodes ? collectCanvasProperNounStripLists(o.nodes) : collectCanvasProperNounStripLists();
   const characterNames = _propUniqueStrings([
-    ...(Array.isArray(opts.characterNames) ? opts.characterNames : autoLists.characterNames),
+    ...(Array.isArray(o.characterNames) ? o.characterNames : autoLists.characterNames),
     ...(Array.isArray(p.characterNames) ? p.characterNames : []),
   ]);
+  const aliases = _propUniqueStrings([
+    ..._propNormalizeAliases(o.aliases),
+    ..._propNormalizeAliases(p.aliases),
+  ]);
   const placeNames = _propUniqueStrings([
-    ...(Array.isArray(opts.placeNames) ? opts.placeNames : autoLists.placeNames),
+    ...(Array.isArray(o.placeNames) ? o.placeNames : autoLists.placeNames),
     ...(Array.isArray(p.placeNames) ? p.placeNames : []),
   ]);
   const orgNames = _propUniqueStrings([
-    ...(Array.isArray(opts.orgNames) ? opts.orgNames : []),
+    ...(Array.isArray(o.orgNames) ? o.orgNames : []),
     ...(Array.isArray(p.orgNames) ? p.orgNames : []),
   ]);
 
+  if (typeof window !== 'undefined' && window.ReelNodeHuobaoPrompt && typeof window.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed === 'function') {
+    return window.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed(p, {
+      ...o,
+      characterNames,
+      aliases,
+      placeNames,
+      orgNames,
+    });
+  }
+
+  // Fallback synced with ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed (for standalone script loads)
+  const bgRaw = String(o.background ?? o.bgColor ?? p.background ?? '').trim().toLowerCase();
+  const bg = /(?:dark|charcoal|深灰|深色|黑灰)/.test(bgRaw)
+    ? { key: 'dark_gray', label: '中性深灰', zh: '单一无缝中性深灰棚拍背景（高对比纯色无渐变，突出浅色与半透明道具轮廓）', en: 'neutral dark gray seamless studio backdrop' }
+    : /(?:white|纯白|^白$)/.test(bgRaw)
+      ? { key: 'white', label: '纯白', zh: '单一无缝纯白棚拍背景', en: 'pure white seamless studio backdrop' }
+      : { key: 'neutral_light_gray', label: '中性浅灰', zh: '单一无缝中性浅灰棚拍背景（浅灰纯色无渐变，避免白色与透明道具融边）', en: 'neutral light gray seamless studio backdrop' };
+
+  const hasExplicitList = (characterNames.length + aliases.length + placeNames.length + orgNames.length) > 0;
   const namedEntries = [
     ...characterNames.map((term) => ({ category: 'character', term })),
+    ...aliases.map((term) => ({ category: 'alias', term })),
     ...placeNames.map((term) => ({ category: 'place', term })),
     ...orgNames.map((term) => ({ category: 'org', term })),
   ].sort((a, b) => b.term.length - a.term.length);
 
   const warnings = [];
   const strippedTerms = [];
+  if (!hasExplicitList) {
+    warnings.push({ code: 'PROP_SHEET_NO_ISOLATION_LIST', severity: 'warning', message: '未传入角色/别名/地点/组织名单；已启用基础隔离（自动剥离引号台词并检测疑似人名模式）' });
+  }
+  const labels = { character: '角色', alias: '别名', place: '地点', org: '组织' };
+  const nonPersonPrefixRe = /^(?:破旧|古老|金色|银色|黑色|白色|红色|青铜|乌黑|光滑|沉重|锋利|精致|残破|崭新|神秘|透明|玻璃|纯白|深灰|浅灰|陶瓷|木质|铁质|铜质|玉石|竹制|布制|皮质|金属|塑料|青白|暗金|黄铜|玄铁|翡翠|琉璃|水晶|白玉|青玉)$/;
+  const personPatternRes = [
+    /(?:掌门|长老|师兄|师姐|师弟|师妹|师父|师傅|公子|小姐|少爷|夫人|老爷|大人|老板|先生|女士|总管|管事|侍卫|士兵|丫鬟|少年|少女|男子|女子|老者)/g,
+    /(?:^|[，,。；;\s])([\u4e00-\u9fff]{2,3})(?:说|道|喊|笑|冷笑|低语|拿着|握着|手持|捧着|递给|交出)/g,
+  ];
+  const cleanField = (val, field) => {
+    let out = String(val || '').trim();
+    out = out.replace(/[“「『"]([^”」』"\n]+)[”」』"]/g, (full, inner) => {
+      const t = String(inner || '').trim() || full;
+      strippedTerms.push({ category: 'dialogue', term: t, field });
+      warnings.push({ code: 'PROP_SHEET_DIALOGUE_STRIPPED', severity: 'warning', category: 'dialogue', term: t, field, message: `道具白模图已自动剔除引号台词「${t}」` });
+      return '';
+    });
+    namedEntries.forEach(({ category, term }) => {
+      const re = new RegExp(_propEscapeRegExp(term), 'gi');
+      if (re.test(out)) {
+        out = out.replace(re, '');
+        strippedTerms.push({ category, term, field });
+        warnings.push({ code: 'PROP_SHEET_PROPER_NOUN_STRIPPED', severity: 'warning', category, term, field, message: `道具白模图已剥离${labels[category] || '专有'}名词「${term}」（字段：${field}）` });
+      }
+    });
+    out = out.replace(/[（(]\s*[)）]/g, '').replace(/[，,、；;]{2,}/g, '，').replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '').replace(/[ \t]{2,}/g, ' ').trim();
+    if (!hasExplicitList && out) {
+      const matched = new Set();
+      personPatternRes.forEach((pat) => {
+        const re = new RegExp(pat.source, pat.flags);
+        let m;
+        while ((m = re.exec(out)) !== null) {
+          const token = String(m[1] || m[0] || '').trim();
+          if (token && !nonPersonPrefixRe.test(token)) matched.add(token);
+        }
+      });
+      const poss = field === 'name' ? /^([\u4e00-\u9fff]{2,3})的/.exec(out) : null;
+      if (poss && !nonPersonPrefixRe.test(poss[1])) matched.add(poss[1]);
+      matched.forEach((term) => {
+        warnings.push({ code: 'PROP_SHEET_POSSIBLE_PROPER_NOUN', severity: 'warning', category: 'heuristic_person', term, field, message: `未提供名单时检测到疑似人名/称谓「${term}」` });
+      });
+    }
+    return out;
+  };
 
-  const name = _propStripNamesFromText(p.name || p.title || p.propId || p.id || '', namedEntries, 'name', warnings, strippedTerms);
-  const material = _propStripNamesFromText(p.material || '', namedEntries, 'material', warnings, strippedTerms);
-  const color = _propStripNamesFromText(p.color || '', namedEntries, 'color', warnings, strippedTerms);
-  const size = _propStripNamesFromText(p.size || p.scale || '', namedEntries, 'size', warnings, strippedTerms);
-  const wear = _propStripNamesFromText(p.wear || p.condition || '', namedEntries, 'wear', warnings, strippedTerms);
-  const description = _propStripNamesFromText(p.description || p.notes || p.extra || '', namedEntries, 'description', warnings, strippedTerms);
+  const name = cleanField(p.name || p.title || p.propId || p.id || '', 'name');
+  const material = cleanField(p.material || '', 'material');
+  const color = cleanField(p.color || '', 'color');
+  const size = cleanField(p.size || p.scale || '', 'size');
+  const wear = cleanField(p.wear || p.condition || '', 'wear');
+  const description = cleanField(p.description || p.notes || p.extra || '', 'description');
+
+  if (bg.key === 'white' && /(?:白|透明|玻璃|水晶|冰|瓷白|雪|白玉|羊脂|琉璃)/.test([name, material, color, description].join(' '))) {
+    warnings.push({ code: 'PROP_SHEET_WHITE_BG_CONTRAST_RISK', severity: 'warning', message: '白色/浅色/透明道具使用纯白背景易融边，建议改用中性浅灰或深灰背景' });
+  }
 
   const propLabel = name || '未命名道具';
-  const lockBlock = `[[PROP_LOCK: ${propLabel} | 材质:${material || '待填'} | 颜色:${color || '待填'} | 尺寸:${size || '待填'}${wear ? ` | 磨损:${wear}` : ''}]]`;
+  const lockHash = _propHash([propLabel, material, color, size, wear].join('|'));
+  const lockBlock = `[[PROP_LOCK: ${propLabel} | 材质:${material || '待填'} | 颜色:${color || '待填'} | 尺寸:${size || '待填'}${wear ? ` | 磨损:${wear}` : ''} | #${lockHash}]]`;
   const prompt = [
     lockBlock,
-    `单一无缝纯白中性棚拍背景单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${material || '待填'}，颜色${color || '待填'}，尺寸${size || '待填'}${wear ? `，磨损${wear}` : ''}${description ? `，特征：${description}` : ''}。No text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
+    `${bg.zh}单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${material || '待填'}，颜色${color || '待填'}，尺寸${size || '待填'}${wear ? `，磨损${wear}` : ''}${description ? `，特征：${description}` : ''}。${bg.en}, no text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
   ].join('\n');
 
   return {
     prompt,
-    lock: { name: propLabel, material, color, size, wear, block: lockBlock },
+    lock: { name: propLabel, material, color, size, wear, lockHash, block: lockBlock },
+    background: bg.key,
+    backgroundLabel: bg.label,
+    baselineIsolationOnly: !hasExplicitList,
     warnings,
     strippedTerms,
   };
@@ -319,12 +457,14 @@ function buildPropSheetPrompt(node, opts = {}) {
   const d = (node && node.data) || {};
   const lc = d.lockChecklist || {};
   return buildPropSheetPromptDetailedClient({
-    name: d.propName || (node && node.title) || '未命名道具',
+    name: d.propName || d.name || (node && node.title) || '未命名道具',
     material: lc.material || d.material || '',
     color: lc.color || d.color || '',
     size: lc.size || d.size || '',
     wear: lc.wear || d.wear || '',
     description: d.lockNotes || d.description || '',
+    background: opts.background || d.background || '',
+    aliases: _propNormalizeAliases(d.aliases),
     orgNames: typeof d.orgNames === 'string'
       ? d.orgNames.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean)
       : (Array.isArray(d.orgNames) ? d.orgNames : []),
@@ -505,7 +645,7 @@ function resolveOrderedReferencesFromGraph(nodes, edges, targetNodeId, opts = {}
       imageUrl: getReferenceImageUrl(refNode, mediaMap),
       locked: isCard ? !(refNode.data && refNode.data.locked === false) : false,
       stale: Boolean(refNode.data && refNode.data.stale),
-      voiceSampleUrl: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleUrl) || '') : '',
+      voiceSampleUrl: refNode.type === 'character_card' ? sanitizeAudioUrl((refNode.data && refNode.data.voiceSampleUrl) || '') : '',
       voiceSampleLabel: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleLabel) || '') : '',
       dubbingInstruction: refNode.type === 'character_card' ? String((refNode.data && refNode.data.dubbingInstruction) || '') : '',
       edgeId: edgeId || '',
@@ -825,13 +965,15 @@ function buildCharacterCardBody(body, node) {
   const lc = node.data.lockChecklist;
   const locked = node.data.locked !== false;
   const slot = getReferenceSlotBadge(node);
-  const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
+  const rawCachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || node.data.imageUrl
-    || buildCharacterSheetSvgDataUri(node.title);
+    || '';
+  const cachedImg = sanitizeImageUrl(rawCachedImg) || buildCharacterSheetSvgDataUri(node.title);
+  const safeVoiceUrl = sanitizeAudioUrl(node.data.voiceSampleUrl || '');
 
   body.innerHTML = `
     <div class="media-box r-16-9 ref-card-preview ref-sheet-4view" title="单图4视图角色设定表（正面/四分之三/侧面/背面，点击或拖拽替换）">
-      <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
+      <img src="${escapeAttr(cachedImg)}" alt="${escapeAttr(node.title)}">
       <span class="media-overlay-tag">${escapeHtml(slot)} · 单图4视图</span>
       <input type="file" accept="image/*" style="display:none">
     </div>
@@ -858,9 +1000,9 @@ function buildCharacterCardBody(body, node) {
     <div class="ref-voice-box">
       <div class="field-label" style="margin:0;">
         <span>声音样本</span>
-        <span class="voice-state-badge ${node.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${node.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
+        <span class="voice-state-badge ${safeVoiceUrl ? 'has-audio' : 'no-audio'}">${safeVoiceUrl ? '● 有音频' : '○ 无音频'}</span>
       </div>
-      ${node.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(node.data.voiceSampleUrl)}"></audio></div>` : ''}
+      ${safeVoiceUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(safeVoiceUrl)}"></audio></div>` : ''}
       <input class="input nodrag nowheel" data-voice="dubbingInstruction" data-field-key="dubbingInstruction" value="${escapeAttr(node.data.dubbingInstruction || '')}" placeholder="配音指令 / 声线说明（留空表示待填）">
     </div>
     <div class="row">
@@ -898,13 +1040,14 @@ function buildSceneCardBody(body, node) {
   const lc = node.data.lockChecklist;
   const locked = node.data.locked !== false;
   const slot = getReferenceSlotBadge(node);
-  const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
+  const rawCachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || node.data.imageUrl
-    || buildSceneSheetSvgDataUri(node.title);
+    || '';
+  const cachedImg = sanitizeImageUrl(rawCachedImg) || buildSceneSheetSvgDataUri(node.title);
 
   body.innerHTML = `
     <div class="media-box r-16-9 ref-card-preview ref-sheet-scene" title="单图场景设定表（点击或拖拽替换）">
-      <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
+      <img src="${escapeAttr(cachedImg)}" alt="${escapeAttr(node.title)}">
       <span class="media-overlay-tag">${escapeHtml(slot)} · 单图场景表</span>
       <input type="file" accept="image/*" style="display:none">
     </div>
@@ -958,9 +1101,10 @@ function buildPropCardBody(body, node) {
   const lc = node.data.lockChecklist;
   const locked = node.data.locked !== false;
   const slot = getReferenceSlotBadge(node);
-  const cachedImg = (typeof mediaCache !== 'undefined' && mediaCache[node.id] && mediaCache[node.id].imgUrl)
+  const rawCachedImg = (typeof mediaCache !== 'undefined' && mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || node.data.imageUrl
-    || buildPropSheetSvgDataUri(node.title);
+    || '';
+  const cachedImg = sanitizeImageUrl(rawCachedImg) || buildPropSheetSvgDataUri(node.title);
   const compiled = buildPropSheetPrompt(node);
   const warnHtml = compiled.warnings.length
     ? `<div class="warn-banner" data-prop-strip-warn="${compiled.warnings.length}" style="font-size:9.5px;margin-top:4px;">⚠ ${escapeHtml(compiled.warnings.map((w) => w.message).join('；'))}</div>`
@@ -968,7 +1112,7 @@ function buildPropCardBody(body, node) {
 
   body.innerHTML = `
     <div class="media-box r-16-9 ref-card-preview" title="道具白模设定图（点击或拖拽替换）">
-      <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
+      <img src="${escapeAttr(cachedImg)}" alt="${escapeAttr(node.title)}">
       <span class="media-overlay-tag">${escapeHtml(slot)} · 道具白模图</span>
       <input type="file" accept="image/*" style="display:none">
     </div>
@@ -1139,6 +1283,7 @@ function renderReferenceInspectorSection(body, sel) {
     let extraFields = '';
     if (sel.type === 'character_card') {
       const lc = sel.data.lockChecklist || {};
+      const safeInspVoiceUrl = sanitizeAudioUrl(sel.data.voiceSampleUrl || '');
       extraFields = `
         <div class="field-label">外观锁定</div>
         <input class="input" data-insp-lc="appearance" value="${escapeAttr(lc.appearance || '')}">
@@ -1148,12 +1293,12 @@ function renderReferenceInspectorSection(body, sel) {
         <input class="input" data-insp-lc="hair" value="${escapeAttr(lc.hair || '')}">
         <div class="field-label" style="margin-top:6px;">
           <span>声音样本</span>
-          <span class="voice-state-badge ${sel.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${sel.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
+          <span class="voice-state-badge ${safeInspVoiceUrl ? 'has-audio' : 'no-audio'}">${safeInspVoiceUrl ? '● 有音频' : '○ 无音频'}</span>
         </div>
-        <input class="input" id="inspVoiceSampleUrl" value="${escapeAttr(sel.data.voiceSampleUrl || '')}" placeholder="音频 URL（https://... 或本地 data:audio/...）">
+        <input class="input" id="inspVoiceSampleUrl" value="${escapeAttr(safeInspVoiceUrl)}" placeholder="音频 URL（https://... 或本地 data:audio/...）">
         <div class="field-label">声音样本标签</div>
         <input class="input" id="inspVoiceSampleLabel" value="${escapeAttr(sel.data.voiceSampleLabel || '')}" placeholder="例如：林默-冷峻低音-5s">
-        ${sel.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(sel.data.voiceSampleUrl)}"></audio></div>` : ''}
+        ${safeInspVoiceUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(safeInspVoiceUrl)}"></audio></div>` : ''}
         <div class="field-label">配音指令 / 声线说明</div>
         <textarea class="textarea" id="inspDubbingInstruction" rows="2" placeholder="语速、情绪、停顿、口音说明...">${escapeHtml(sel.data.dubbingInstruction || '')}</textarea>
       `;
@@ -1261,7 +1406,13 @@ function renderReferenceInspectorSection(body, sel) {
     });
     const vUrl = card.querySelector('#inspVoiceSampleUrl');
     if (vUrl) vUrl.addEventListener('change', () => {
-      sel.data.voiceSampleUrl = vUrl.value.trim();
+      const raw = vUrl.value.trim();
+      if (raw && !sanitizeAudioUrl(raw)) {
+        vUrl.value = sanitizeAudioUrl(sel.data.voiceSampleUrl || '');
+        if (typeof toast === 'function') toast('声音样本 URL 仅允许 http://、https:// 或 data:audio/');
+        return;
+      }
+      sel.data.voiceSampleUrl = raw ? sanitizeAudioUrl(raw) : '';
       markReferenceUpdated(sel, 'character_voice_sample_edited', true);
     });
     const vLbl = card.querySelector('#inspVoiceSampleLabel');
@@ -1289,10 +1440,13 @@ function renderReferenceInspectorSection(body, sel) {
     });
     card.querySelector('#inspMarkStale').addEventListener('click', () => {
       const r = propagateStaleFromReference(sel.id, 'manual_reference_update');
+      const ids = Array.isArray(r.staleNodeIds) ? r.staleNodeIds : [];
       if (typeof updateNodePatch === 'function') {
-        (r.staleNodeIds || []).forEach((nid) => updateNodePatch(nid));
-      } else {
-        renderNodes();
+        ids.forEach((nid) => updateNodePatch(nid));
+      } else if (typeof rerenderSingleNode === 'function') {
+        ids.forEach((nid) => rerenderSingleNode(nid));
+      } else if (typeof scheduleRenderNodes === 'function') {
+        scheduleRenderNodes({ reason: 'stale' });
       }
       renderInspector();
       toast(`已标记 ${r.updatedCount} 个下游节点为 STALE`);
@@ -1350,16 +1504,97 @@ function renderReferenceInspectorSection(body, sel) {
     ${overflowCount > 0 ? `<div class="stale-banner" data-insp-ref-overflow="${overflowCount}" style="border-color:rgba(244,63,94,0.45);color:#fda4af;">⚠ 共 ${orderedRefs.length} 张参考，已生效前 ${activeCount} 槽，溢出 ${overflowCount} 张未计入模型载荷（请断开旧连线或删除多余 @提及）</div>` : ''}
     ${isStale ? `<div class="stale-banner">⚠ 上游参考已变更（${escapeHtml(sel.data.staleReason || 'reference_updated')}），建议重新生成</div>` : ''}
     <div class="ordered-ref-list">${refItemsHtml || '<span style="font-size:10.5px;color:var(--text-muted);">无直接引用槽位</span>'}</div>
-    ${isStale ? '<button class="btn btn-sm" id="inspClearStale">清除 STALE 标记</button>' : ''}
+    <div class="row" style="margin-top:4px;">
+      <button class="btn btn-sm btn-primary" id="inspDispatchBridge">派发到 Bridge</button>
+      ${isStale ? '<button class="btn btn-sm" id="inspClearStale">清除 STALE 标记</button>' : ''}
+    </div>
   `;
   body.prepend(card);
   const clearBtn = card.querySelector('#inspClearStale');
   if (clearBtn) clearBtn.addEventListener('click', () => clearNodeStaleFlag(sel.id));
+  const dispatchBtn = card.querySelector('#inspDispatchBridge');
+  if (dispatchBtn) {
+    dispatchBtn.addEventListener('click', () => {
+      const payload = assembleOrderedReferencePayloadForNode(sel.id);
+      dispatchBridgeJobFromCanvas({
+        projectId: (typeof state !== 'undefined' && state && state.projectId) || 'default',
+        nodeId: sel.id,
+        kind: sel.type === 'video' ? 'video' : 'image',
+        prompt: payload.promptWithRefs || getNodePromptText(sel),
+        entityTags: payload.references.map((r) => r.slot).filter(Boolean),
+        references: payload.referenceImages,
+        cameraSpecs: (sel.data && sel.data.camera) || '',
+        era: (sel.data && sel.data.era) || '',
+        isGridSheet: Boolean(sel.data && sel.data.isGridSheet),
+      });
+    });
+  }
+}
+
+async function dispatchBridgeJobFromCanvas(jobOpts = {}) {
+  const opts = jobOpts && typeof jobOpts === 'object' ? jobOpts : {};
+  const urlInput = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
+  const fallbackBase = 'http://' + ['127', '0', '0', '1'].join('.') + ':8787';
+  const rawBase = opts.backendBase || (urlInput && urlInput.value.trim()) || fallbackBase;
+  const base = resolveSafeLocalBackendBase(rawBase);
+  if (!base) {
+    const errMsg = `拒绝向非本机 loopback 地址派发任务：${rawBase}`;
+    if (typeof toast === 'function') toast(errMsg);
+    if (typeof logActivity === 'function') logActivity(errMsg, 'error');
+    return { ok: false, error: 'BLOCKED_NON_LOOPBACK_BACKEND', message: errMsg };
+  }
+  const body = {
+    projectId: String(opts.projectId || 'default'),
+    nodeId: String(opts.nodeId || ''),
+    kind: String(opts.kind || 'image'),
+    prompt: String(opts.prompt || ''),
+    entityTags: Array.isArray(opts.entityTags) ? opts.entityTags : [],
+    references: Array.isArray(opts.references) ? opts.references : [],
+    ...(opts.provider ? { provider: opts.provider } : {}),
+    ...(opts.cameraSpecs ? { cameraSpecs: opts.cameraSpecs } : {}),
+    ...(opts.era ? { era: opts.era } : {}),
+    ...(opts.isGridSheet !== undefined ? { isGridSheet: Boolean(opts.isGridSheet) } : {}),
+    ...(opts.props !== undefined ? { props: opts.props } : {}),
+    ...(opts.isStatic !== undefined ? { isStatic: Boolean(opts.isStatic) } : {}),
+    ...(opts.movement ? { movement: opts.movement } : {}),
+  };
+  try {
+    const resp = await fetch(`${base}/api/bridge/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await resp.json(); } catch (_e) { data = null; }
+    if (!resp.ok || !data || data.ok === false) {
+      const msg = `派发失败（HTTP ${resp.status}）：${(data && (data.error || data.message)) || '服务端拒绝或返回异常'}`;
+      if (typeof toast === 'function') toast(msg);
+      if (typeof logActivity === 'function') logActivity(msg, 'error');
+      return { ok: false, status: resp.status, error: (data && data.error) || `HTTP_${resp.status}`, data };
+    }
+    const okMsg = `已派发至 Bridge Outbox${data.job && data.job.jobId ? '：' + data.job.jobId : ''}`;
+    if (typeof toast === 'function') toast(okMsg);
+    if (typeof logActivity === 'function') logActivity(okMsg);
+    return data;
+  } catch (err) {
+    const msg = `派发请求失败：${err && err.message ? err.message : String(err)}`;
+    if (typeof toast === 'function') toast(msg);
+    if (typeof logActivity === 'function') logActivity(msg, 'error');
+    return { ok: false, error: msg };
+  }
 }
 
 async function syncReferenceNodesToBackend(editedRefId = '') {
   const urlInput = document.getElementById('sseBackendUrl');
-  const base = ((urlInput && urlInput.value.trim()) || 'http://localhost:8787').replace(/\/+$/, '');
+  const fallbackBase = 'http://' + ['127', '0', '0', '1'].join('.') + ':8787';
+  const rawBase = ((urlInput && urlInput.value.trim()) || fallbackBase).replace(/\/+$/, '');
+  const base = resolveSafeLocalBackendBase(rawBase);
+  if (!base) {
+    const msg = `已拦截非本机 loopback 后端同步地址：${rawBase}`;
+    if (typeof toast === 'function') toast(msg);
+    if (typeof logActivity === 'function') logActivity(msg, 'error');
+    return { ok: false, error: 'BLOCKED_NON_LOOPBACK_BACKEND' };
+  }
   try {
     const resp = await fetch(`${base}/api/canvas/reference-nodes/sync`, {
       method: 'POST',
@@ -1375,9 +1610,11 @@ async function syncReferenceNodesToBackend(editedRefId = '') {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     toast('已同步参考节点与 STALE 状态至后端');
     logActivity('已同步参考节点与 EpisodeSpec 至后端');
+    return { ok: true };
   } catch (err) {
     toast('本地已保存（后端离线时仅存 localStorage）');
     logActivity(`后端同步未连接：${err.message}`, 'warn');
+    return { ok: false, error: err.message };
   }
 }
 
@@ -1458,6 +1695,14 @@ function ensurePropCardPaletteButton() {
   if (anchor !== parent && anchor.nextSibling) parent.insertBefore(btn, anchor.nextSibling);
   else parent.appendChild(btn);
   return btn;
+}
+
+if (typeof window !== 'undefined') {
+  window.dispatchBridgeJobFromCanvas = dispatchBridgeJobFromCanvas;
+  window.ReelNodeBridgeDispatch = {
+    dispatch: dispatchBridgeJobFromCanvas,
+    resolveSafeLocalBackendBase,
+  };
 }
 
 if (typeof document !== 'undefined') {

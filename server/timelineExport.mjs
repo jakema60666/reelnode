@@ -88,20 +88,76 @@ function isVirtualTimelineRef(ref) {
   return s.startsWith('shot:') || s.startsWith('bgm:') || s.startsWith('voice:');
 }
 
+function resolveSymlinkTarget(linkPath, maxDepth = 16) {
+  let cur = path.resolve(linkPath);
+  const seen = new Set();
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    if (seen.has(cur)) return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+    seen.add(cur);
+    let lst;
+    try {
+      lst = fs.lstatSync(cur);
+    } catch {
+      return { ok: true, resolved: cur, exists: false };
+    }
+    if (!lst.isSymbolicLink()) {
+      try {
+        return { ok: true, resolved: fs.realpathSync(cur), exists: true };
+      } catch {
+        return { ok: true, resolved: cur, exists: true };
+      }
+    }
+    let linkTarget;
+    try {
+      linkTarget = fs.readlinkSync(cur);
+    } catch {
+      return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+    }
+    cur = path.isAbsolute(linkTarget)
+      ? path.resolve(linkTarget)
+      : path.resolve(path.dirname(cur), linkTarget);
+  }
+  return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+}
+
 function checkSymlinkEscape(candidate, root) {
   const normRoot = path.resolve(root);
   const realRoot = fs.existsSync(normRoot) ? fs.realpathSync(normRoot) : normRoot;
-  let probe = path.resolve(candidate);
-  // Check deepest existing ancestor if file doesn't exist yet (for output paths)
-  while (!fs.existsSync(probe)) {
-    const parent = path.dirname(probe);
-    if (parent === probe) break;
-    probe = parent;
+  const normCand = path.resolve(candidate);
+  const rel = path.relative(normRoot, normCand);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
   }
-  if (fs.existsSync(probe)) {
-    const realProbe = fs.realpathSync(probe);
-    if (realProbe !== realRoot && !isInsideRootDir(realProbe, realRoot)) {
-      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = normRoot;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    let lst;
+    try {
+      lst = fs.lstatSync(cur);
+    } catch {
+      // Remaining segments do not exist yet; parent chain is already verified inside realRoot.
+      break;
+    }
+    if (lst.isSymbolicLink()) {
+      const target = resolveSymlinkTarget(cur);
+      if (!target.ok) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      if (target.resolved !== realRoot && !isInsideRootDir(target.resolved, realRoot)) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      cur = target.resolved;
+    } else {
+      try {
+        const realCur = fs.realpathSync(cur);
+        if (realCur !== realRoot && !isInsideRootDir(realCur, realRoot)) {
+          return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+        }
+        cur = realCur;
+      } catch {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
     }
   }
   return { ok: true, realRoot };
@@ -230,13 +286,26 @@ function resolveSafeTimelineOutputPath(rawPath, { dataDir, projectId, defaultPat
   const candidate = path.isAbsolute(trimmed)
     ? path.resolve(trimmed)
     : path.resolve(exportRoot, trimmed);
+  const realDataRoot = fs.existsSync(dataDir) ? fs.realpathSync(path.resolve(dataDir)) : path.resolve(dataDir);
 
   if (isInsideRootDir(candidate, exportRoot)) {
+    if (fs.existsSync(exportRoot)) {
+      const realExportRoot = fs.realpathSync(exportRoot);
+      if (!isInsideRootDir(realExportRoot, realDataRoot)) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+      }
+    }
     const sym = checkSymlinkEscape(candidate, exportRoot);
     if (!sym.ok) return { ...sym, field };
     return { ok: true, path: candidate };
   }
   if (isInsideRootDir(candidate, projectExportsRoot)) {
+    if (fs.existsSync(projectExportsRoot)) {
+      const realProjExportsRoot = fs.realpathSync(projectExportsRoot);
+      if (!isInsideRootDir(realProjExportsRoot, realDataRoot)) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+      }
+    }
     const sym = checkSymlinkEscape(candidate, projectExportsRoot);
     if (!sym.ok) return { ...sym, field };
     return { ok: true, path: candidate };
@@ -927,6 +996,9 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     });
     if (!outCheck.ok) return outCheck;
     outputPath = outCheck.path;
+  } else if (opts.dataDir) {
+    const outCheck = checkSymlinkEscape(defaultOutputPath, projectDir);
+    if (!outCheck.ok) return { ...outCheck, field: 'outputPath' };
   }
   if (opts.srtPath !== undefined && opts.srtPath !== null && String(opts.srtPath).trim() !== '') {
     const srtCheck = resolveSafeTimelineOutputPath(opts.srtPath, {
@@ -937,6 +1009,9 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     });
     if (!srtCheck.ok) return srtCheck;
     srtPath = srtCheck.path;
+  } else if (opts.dataDir) {
+    const srtCheck = checkSymlinkEscape(defaultSrtPath, projectDir);
+    if (!srtCheck.ok) return { ...srtCheck, field: 'srtPath' };
   }
 
   // Validate timeline video clip sourceRef paths
@@ -1000,6 +1075,9 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
       });
       if (!checkedBgm.ok) return checkedBgm;
       bgmPath = checkedBgm.path;
+      if (!opts.bgmPath && safePlan.bgmClips[0] && firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:')) {
+        safePlan.bgmClips = safePlan.bgmClips.map((c, idx) => (idx === 0 ? { ...c, sourceRef: bgmPath } : c));
+      }
     }
   }
 
@@ -1060,6 +1138,7 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
       status: 200,
       plan: safePlan,
       roughCutConfig: rc,
+      bgmPath: bgmPath || null,
       outputPath,
       srtPath: safePlan.hasSubtitles ? srtPath : null,
       subtitleMode: builtRc.subtitleMode,
@@ -1129,6 +1208,7 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     ok: true,
     status: 200,
     plan: safePlan,
+    bgmPath: bgmPath || null,
     outputPath,
     srtPath: safePlan.hasSubtitles ? srtPath : null,
     subtitleMode: stitch.subtitleMode,
@@ -1164,8 +1244,19 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
   const now = new Date().toISOString();
 
   if (built.srtPath && built.plan.srtContent) {
-    fs.mkdirSync(path.dirname(built.srtPath), { recursive: true });
-    fs.writeFileSync(built.srtPath, built.plan.srtContent, 'utf-8');
+    const srtDir = path.dirname(built.srtPath);
+    fs.mkdirSync(srtDir, { recursive: true });
+    const tmpSrtPath = path.join(
+      srtDir,
+      `.tmp_${process.pid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}_${path.basename(built.srtPath)}`
+    );
+    try {
+      fs.writeFileSync(tmpSrtPath, built.plan.srtContent, 'utf-8');
+      fs.renameSync(tmpSrtPath, built.srtPath);
+    } catch (err) {
+      try { if (fs.existsSync(tmpSrtPath)) fs.unlinkSync(tmpSrtPath); } catch { /* ignore */ }
+      throw err;
+    }
   }
 
   const job = {
@@ -1213,7 +1304,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
       ? getBgmPresetById(opts.bgmPreset)
       : (firstBgm ? (getBgmPresetById(firstBgm.roughCutBgm?.bgmPreset) || resolveBgmPresetFromRef(bgmSourceRef)) : null);
 
-    let bgmCheckPath = explicitBgmPath || (!bgmSourceRef.startsWith('bgm:') ? bgmSourceRef : '');
+    let bgmCheckPath = explicitBgmPath || (!bgmSourceRef.startsWith('bgm:') ? (built.bgmPath || bgmSourceRef) : '');
     let needSynthPreset = false;
 
     if (explicitBgmPath) {

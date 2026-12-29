@@ -1529,10 +1529,10 @@ function screenToWorld(cx, cy) {
 }
 
 // Render All
-function renderAll() {
+function renderAll(options) {
   if (typeof renderSwimlanes === 'function') renderSwimlanes();
   renderGroups();
-  renderNodes();
+  renderNodes(options && options.force ? options : Object.assign({ preserveFocus: true }, options || {}));
   renderEdges();
   renderTimeline();
   renderMinimap();
@@ -1670,8 +1670,10 @@ function renderGroups() {
   if (typeof syncGroupRerunToolbarState === 'function') syncGroupRerunToolbarState();
 }
 
-function getPortPosition(nodeId, side) {
-  const n = state.nodes.find(x => x.id === nodeId);
+function getPortPosition(nodeId, side, nodeMap) {
+  const n = (nodeMap && typeof nodeMap.get === 'function')
+    ? nodeMap.get(nodeId)
+    : state.nodes.find(x => x.id === nodeId);
   if (!n) return { x: 0, y: 0 };
   const el = document.getElementById(`node-${nodeId}`);
   const isVirt = Boolean(el && el.dataset && el.dataset.virtualized === 'true');
@@ -1727,8 +1729,8 @@ function renderEdges() {
     if (!e) return;
     const eid = String(e.id || `${e.from}->${e.to}`);
     liveEdgeIds.add(eid);
-    const p1 = getPortPosition(e.from, 'out');
-    const p2 = getPortPosition(e.to, 'in');
+    const p1 = getPortPosition(e.from, 'out', nodeMap);
+    const p2 = getPortPosition(e.to, 'in', nodeMap);
     const fromNode = nodeMap.get(e.from);
     const color = (fromNode && NODE_META[fromNode.type]) ? NODE_META[fromNode.type].color : '#5b7cfa';
     const d = typeof buildBezierEdgePath === 'function'
@@ -1765,7 +1767,7 @@ function renderEdges() {
   });
 
   if (tempWire) {
-    const p1 = getPortPosition(tempWire.fromId, 'out');
+    const p1 = getPortPosition(tempWire.fromId, 'out', nodeMap);
     const dx = Math.max(50, Math.abs(tempWire.x2 - p1.x) * 0.5);
     const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${tempWire.x2 - dx} ${tempWire.y2}, ${tempWire.x2} ${tempWire.y2}`;
     if (!tempPath) {

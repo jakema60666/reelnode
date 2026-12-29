@@ -261,22 +261,96 @@
     return DEFAULT_DEMO_SHOTS;
   }
 
+  function escHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function escAttr(s) {
+    return escHtml(s);
+  }
+
+  function getTimelineBackendBase(opts = {}) {
+    const fn = (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function')
+      ? window.getSafeLocalBackendBase
+      : (typeof getSafeLocalBackendBase === 'function' ? getSafeLocalBackendBase : null);
+    const sseInput = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
+    const raw = (sseInput && sseInput.value && String(sseInput.value).trim()) || '';
+    if (fn) {
+      if (raw) return fn({ silent: Boolean(opts.silent) });
+      if (window.location && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+        return fn({ silent: Boolean(opts.silent) });
+      }
+      return '';
+    }
+    const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+    const isLoop = (val) => {
+      try {
+        const u = new URL(String(val || '').trim());
+        return (u.protocol === 'http:' || u.protocol === 'https:')
+          && [loopbackIpv4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+      } catch { return false; }
+    };
+    if (raw) {
+      if (!isLoop(raw)) {
+        if (!opts.silent && typeof toast === 'function') toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+        return '';
+      }
+      return raw.replace(/\/+$/, '');
+    }
+    if (window.location && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+      const origin = String(window.location.origin || '').replace(/\/+$/, '');
+      if (origin && isLoop(origin)) return origin;
+      if (origin && !opts.silent && typeof toast === 'function') {
+        toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      }
+      return '';
+    }
+    return '';
+  }
+
+  function hasExplicitRemoteBackendUrl() {
+    const sseInput = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
+    const raw = (sseInput && sseInput.value && String(sseInput.value).trim()) || '';
+    if (!raw) return false;
+    return !getTimelineBackendBase({ silent: true });
+  }
+
   function isBackendAvailable() {
-    return window.location.protocol === 'http:' || window.location.protocol === 'https:';
+    return Boolean(getTimelineBackendBase({ silent: true }));
   }
 
   let state = loadLocalState();
   let selectedClipId = state.clips.find((c) => c.trackId === 'track_sub_1')?.id || state.clips[0]?.id || null;
   let playTimer = null;
   let dragCtx = null;
+  let activeExportJobId = null;
+  let exportPollTimer = null;
+
+  function stopExportPolling() {
+    if (exportPollTimer) { clearInterval(exportPollTimer); exportPollTimer = null; }
+  }
+
+  function getTimelineProjectId() {
+    if (state && state.projectId && state.projectId !== 'default') return state.projectId;
+    if (typeof window !== 'undefined' && typeof window.getCurrentProjectId === 'function') {
+      return window.getCurrentProjectId();
+    }
+    return (state && state.projectId) || 'default';
+  }
 
   function persistState() {
     saveLocalState(state);
-    if (isBackendAvailable()) {
-      fetch('/api/timeline/state', {
+    const base = getTimelineBackendBase({ silent: true });
+    if (base) {
+      fetch(`${base}/api/timeline/state`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: state.projectId || 'default', timeline: state }),
+        body: JSON.stringify({ projectId: getTimelineProjectId(), timeline: state }),
       }).catch(() => {});
     }
   }
@@ -429,11 +503,11 @@
     if (headersEl && lanesEl) {
       const sortedTracks = [...state.tracks].sort((a, b) => a.order - b.order);
       headersEl.innerHTML = `<div class="rn-tl-ruler-corner">轨道列表</div>` + sortedTracks.map((t) => `
-        <div class="rn-tl-track-header" data-track-id="${t.id}">
-          <div class="rn-tl-track-name"><span class="rn-tl-dot ${t.type}"></span>${t.name}</div>
+        <div class="rn-tl-track-header" data-track-id="${escAttr(t.id)}">
+          <div class="rn-tl-track-name"><span class="rn-tl-dot ${escAttr(t.type)}"></span>${escHtml(t.name)}</div>
           <div class="rn-tl-track-controls">
-            <button type="button" class="rn-tl-mini-btn muted ${t.muted ? 'active' : ''}" data-action="mute" data-track-id="${t.id}">${t.muted ? '已静音' : '静音'}</button>
-            <button type="button" class="rn-tl-mini-btn ${t.locked ? 'active' : ''}" data-action="lock" data-track-id="${t.id}">${t.locked ? '已锁定' : '锁定'}</button>
+            <button type="button" class="rn-tl-mini-btn muted ${t.muted ? 'active' : ''}" data-action="mute" data-track-id="${escAttr(t.id)}">${t.muted ? '已静音' : '静音'}</button>
+            <button type="button" class="rn-tl-mini-btn ${t.locked ? 'active' : ''}" data-action="lock" data-track-id="${escAttr(t.id)}">${t.locked ? '已锁定' : '锁定'}</button>
           </div>
         </div>
       `).join('');
@@ -444,18 +518,19 @@
           const left = Math.round(c.startSec * zoom);
           const width = Math.max(24, Math.round(c.durationSec * zoom));
           const sel = c.id === selectedClipId ? 'selected' : '';
-          const title = String(c.text || c.label || c.id).replace(/"/g, '&quot;');
-          const safeText = title.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const rawTitle = String(c.text || c.label || c.id);
+          const titleAttr = escAttr(rawTitle);
+          const safeText = escHtml(rawTitle);
           return `
-            <div class="rn-tl-clip ${t.type} ${sel}" data-clip-id="${c.id}" style="left:${left}px;width:${width}px" title="${title}">
-              <div class="rn-tl-handle rn-tl-handle-left" data-trim="left" data-clip-id="${c.id}"></div>
+            <div class="rn-tl-clip ${escAttr(t.type)} ${sel}" data-clip-id="${escAttr(c.id)}" style="left:${left}px;width:${width}px" title="${titleAttr}">
+              <div class="rn-tl-handle rn-tl-handle-left" data-trim="left" data-clip-id="${escAttr(c.id)}"></div>
               <div class="rn-tl-clip-label">${safeText}</div>
               <div class="rn-tl-clip-meta">${c.startSec.toFixed(1)}s · ${c.durationSec.toFixed(1)}s</div>
-              <div class="rn-tl-handle rn-tl-handle-right" data-trim="right" data-clip-id="${c.id}"></div>
+              <div class="rn-tl-handle rn-tl-handle-right" data-trim="right" data-clip-id="${escAttr(c.id)}"></div>
             </div>
           `;
         }).join('');
-        return `<div class="rn-tl-lane ${t.locked ? 'locked' : ''} ${t.muted ? 'muted' : ''}" data-track-id="${t.id}" style="background-size:${zoom}px 100%">${clipsHtml}</div>`;
+        return `<div class="rn-tl-lane ${t.locked ? 'locked' : ''} ${t.muted ? 'muted' : ''}" data-track-id="${escAttr(t.id)}" style="background-size:${zoom}px 100%">${clipsHtml}</div>`;
       }).join('');
     }
 
@@ -697,17 +772,13 @@
       setStatus('已更新片段起止时间与文本。', 'ok');
     });
 
-    let activeExportJobId = null;
-    let exportPollTimer = null;
-    const stopExportPolling = () => {
-      if (exportPollTimer) { clearInterval(exportPollTimer); exportPollTimer = null; }
-    };
     const cancelBtn = modal.querySelector('#tlBtnCancelExport');
     const setCancelEnabled = (on) => {
       if (cancelBtn) cancelBtn.disabled = !on;
     };
     const renderExportJob = (job, bar, st, cmdEl) => {
       const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      const jid = job.jobId || job.id || activeExportJobId || '';
       bar.style.width = `${pct}%`;
       const status = String(job.status || '').toLowerCase();
       if (status === 'failed' || status === 'error' || status === 'interrupted') {
@@ -717,7 +788,7 @@
         stopExportPolling();
       } else if (status === 'cancelled' || status === 'canceled') {
         st.className = 'rn-tl-status err';
-        st.textContent = `导出已取消（jobId: ${job.id || activeExportJobId || ''}）`;
+        st.textContent = `导出已取消（jobId: ${jid}）`;
         setCancelEnabled(false);
         stopExportPolling();
       } else if (status === 'succeeded' || status === 'completed' || status === 'done') {
@@ -727,7 +798,7 @@
         stopExportPolling();
       } else {
         st.className = 'rn-tl-status';
-        st.textContent = `正在导出 (${pct}%) · 状态：${status || 'running'} · jobId: ${job.id || activeExportJobId || ''}`;
+        st.textContent = `正在导出 (${pct}%) · 状态：${status || 'running'} · jobId: ${jid}`;
         setCancelEnabled(true);
       }
       cmdEl.textContent = `${job.command || ''}${job.srtPreview ? `\n\n--- .srt 预览 ---\n${job.srtPreview}` : ''}`;
@@ -739,12 +810,18 @@
         const bar = modal.querySelector('#tlProgressBar');
         const st = modal.querySelector('#tlExportStatus');
         const cmdEl = modal.querySelector('#tlCmdPreview');
+        const base = getTimelineBackendBase({ silent: false });
+        if (!base) {
+          st.className = 'rn-tl-status err';
+          st.textContent = '取消导出被拒绝：后端地址不是本机 loopback 地址';
+          return;
+        }
         cancelBtn.disabled = true;
         try {
-          const resp = await fetch(`/api/timeline/export/${encodeURIComponent(activeExportJobId)}/cancel`, {
+          const resp = await fetch(`${base}/api/timeline/export/${encodeURIComponent(activeExportJobId)}/cancel`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ projectId: state.projectId || 'default', role: 'user' }),
+            body: JSON.stringify({ projectId: getTimelineProjectId(), role: 'user' }),
           });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok || data.ok === false) {
@@ -776,13 +853,22 @@
       st.className = 'rn-tl-status';
       st.textContent = '正在提交 FFmpeg 真实导出任务…';
 
-      if (isBackendAvailable()) {
+      if (hasExplicitRemoteBackendUrl()) {
+        getTimelineBackendBase({ silent: false });
+        bar.style.width = '0%';
+        st.className = 'rn-tl-status err';
+        st.textContent = '已拒绝导出请求：#sseBackendUrl 不是本机 loopback 地址';
+        return;
+      }
+
+      const base = getTimelineBackendBase({ silent: false });
+      if (base) {
         try {
-          const resp = await fetch('/api/timeline/export', {
+          const resp = await fetch(`${base}/api/timeline/export`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              projectId: state.projectId || 'default',
+              projectId: getTimelineProjectId(),
               timeline: state,
               subtitleMode: mode,
               execute: true,
@@ -795,15 +881,23 @@
             bar.style.width = '0%';
             return;
           }
-          activeExportJobId = data.job.id || data.job.jobId || null;
+          activeExportJobId = data.job.jobId || data.job.id || null;
           renderExportJob(data.job, bar, st, cmdEl);
           const status = String(data.job.status || '').toLowerCase();
           if (activeExportJobId && status !== 'succeeded' && status !== 'completed' && status !== 'done' && status !== 'failed' && status !== 'error' && status !== 'cancelled' && status !== 'canceled' && status !== 'interrupted') {
             setCancelEnabled(true);
             exportPollTimer = setInterval(async () => {
               if (!activeExportJobId) { stopExportPolling(); return; }
+              const pollBase = getTimelineBackendBase({ silent: true });
+              if (!pollBase) {
+                stopExportPolling();
+                setCancelEnabled(false);
+                st.className = 'rn-tl-status err';
+                st.textContent = '导出进度查询已中止：后端地址不是本机 loopback 地址';
+                return;
+              }
               try {
-                const pr = await fetch(`/api/timeline/export/${encodeURIComponent(activeExportJobId)}`);
+                const pr = await fetch(`${pollBase}/api/timeline/export/${encodeURIComponent(activeExportJobId)}`);
                 const pd = await pr.json().catch(() => ({}));
                 if (!pr.ok || pd.ok === false || !pd.job) {
                   throw new Error(pd.error || `HTTP ${pr.status}`);
@@ -970,8 +1064,9 @@
     if (!modal) return;
     modal.classList.add('open');
     render();
-    if (isBackendAvailable()) {
-      fetch('/api/timeline/state?projectId=' + encodeURIComponent(state.projectId || 'default'))
+    const base = getTimelineBackendBase({ silent: true });
+    if (base) {
+      fetch(`${base}/api/timeline/state?projectId=` + encodeURIComponent(getTimelineProjectId()))
         .then((r) => r.json())
         .then((data) => {
           if (data?.editorTimeline && Array.isArray(data.editorTimeline.clips) && data.editorTimeline.clips.length) {
@@ -987,6 +1082,7 @@
   function closeModal() {
     const modal = document.getElementById('timelineEditorModal');
     if (modal) modal.classList.remove('open');
+    stopExportPolling();
     if (playTimer) {
       clearInterval(playTimer);
       playTimer = null;

@@ -1398,6 +1398,7 @@ const NODE_KEYED_MAP_FIELDS = new Set([
   'candidates',
   'receipts',
   'inFlight',
+  'keeps',
   'references',
   'dependencies',
   'bindings',

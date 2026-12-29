@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertSafeSegment } from './securityR2.mjs';
 
 /**
  * 乐观锁（ETag / If-Match）+ 原子文件锁（.lock 带过期回收），保护多端并发写入
@@ -21,8 +22,21 @@ export function writeWithOptimisticLock(store, projectId, incoming, expectedRevi
 }
 
 export async function withProjectLock(lockDir, projectId, fn, staleMs = 10000) {
-  fs.mkdirSync(lockDir, { recursive: true });
-  const lockPath = path.join(lockDir, `${projectId}.lock`);
+  const pCheck = assertSafeSegment(String(projectId ?? ''));
+  if (!pCheck.ok) {
+    const err = new Error(`INVALID_PROJECT_ID: ${pCheck.error}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const resolvedLockDir = path.resolve(lockDir);
+  fs.mkdirSync(resolvedLockDir, { recursive: true });
+  const lockPath = path.resolve(resolvedLockDir, `${pCheck.value}.lock`);
+  const rel = path.relative(resolvedLockDir, lockPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) {
+    const err = new Error('LOCK_PATH_TRAVERSAL_BLOCKED');
+    err.statusCode = 400;
+    throw err;
+  }
   const acquire = () => {
     try {
       const fd = fs.openSync(lockPath, 'wx');

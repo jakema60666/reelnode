@@ -255,6 +255,7 @@ function renderInspector() {
         ${sel.data.lastFramePrompt ? `<button class="btn btn-sm" id="btnInspCopyLastFrame">复制</button>` : ''}
       </div>
       ${sel.data.lastFramePrompt ? `<pre style="font-size:9.5px;white-space:pre-wrap;color:var(--text-secondary);background:rgba(15,23,42,0.55);padding:6px;border-radius:5px;max-height:110px;overflow:auto;">${escapeHtml(sel.data.lastFramePrompt)}</pre>` : '<div style="font-size:10px;color:var(--text-muted);">用于生成同一镜头从首帧到落点尾帧的静态提示词；跨段尾帧接力请在 R18 Studio「提取尾帧 / 确认」中操作。</div>'}
+      ${sel.data.lastFramePhotographyParams ? `<pre data-insp-last-frame-photo="1" style="font-size:9px;white-space:pre-wrap;color:#bae6fd;background:rgba(14,116,144,0.18);border:1px solid rgba(56,189,248,0.28);padding:5px;border-radius:5px;margin-top:4px;max-height:80px;overflow:auto;">摄影参数：${escapeHtml(typeof sel.data.lastFramePhotographyParams === 'string' ? sel.data.lastFramePhotographyParams : JSON.stringify(sel.data.lastFramePhotographyParams, null, 2))}</pre>` : ''}
     </div>` : ''}
     ${(typeof getNodeDeleteProtection === 'function' && getNodeDeleteProtection(sel).protected) ? `
     <div class="insp-card" style="border-color:rgba(244,63,94,0.45);">
@@ -430,6 +431,18 @@ function exportSanitizedPack() {
 }
 
 function loadStarterTemplate(kind) {
+  if (typeof window !== 'undefined' && typeof window.confirmReplaceCanvasState === 'function') {
+    if (!window.confirmReplaceCanvasState('加载示例模板')) return;
+  } else if (typeof clearAllActivePolls === 'function') {
+    clearAllActivePolls();
+  } else if (typeof activePolls === 'object' && activePolls) {
+    Object.keys(activePolls).forEach((k) => {
+      if (activePolls[k] && activePolls[k].timer) {
+        try { clearInterval(activePolls[k].timer); } catch { /* ignore */ }
+      }
+      delete activePolls[k];
+    });
+  }
   pushHistory();
   if (kind === 'rainy') {
     buildDemoProject();

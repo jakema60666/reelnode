@@ -525,14 +525,44 @@ function _confirmReplaceCanvasState(actionLabel) {
 }
 if (typeof window !== 'undefined') window.confirmReplaceCanvasState = _confirmReplaceCanvasState;
 
-function _getArchiveBackendBase() {
+function _getArchiveBackendBase(opts = {}) {
+  const fn = (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function')
+    ? window.getSafeLocalBackendBase
+    : (typeof getSafeLocalBackendBase === 'function' ? getSafeLocalBackendBase : null);
+  if (fn) return fn(opts);
+  const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+  const isLoop = (raw) => {
+    try {
+      const u = new URL(String(raw || '').trim());
+      return (u.protocol === 'http:' || u.protocol === 'https:')
+        && [loopbackIpv4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+    } catch { return false; }
+  };
   const sseInput = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
   const raw = (sseInput && sseInput.value && sseInput.value.trim()) || '';
-  if (raw) return raw.replace(/\/+$/, '');
-  if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
-    return window.location.origin;
+  if (raw) {
+    if (!isLoop(raw)) {
+      if (!opts.silent && typeof toast === 'function') toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      return '';
+    }
+    return raw.replace(/\/+$/, '');
   }
-  return `http://${['127', '0', '0', '1'].join('.')}:8787`;
+  if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
+    const origin = String(window.location.origin || '').replace(/\/+$/, '');
+    if (origin && isLoop(origin)) return origin;
+    if (origin) {
+      if (!opts.silent && typeof toast === 'function') toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      return '';
+    }
+  }
+  return `http://${loopbackIpv4}:8787`;
+}
+
+function _getArchiveProjectId() {
+  if (typeof window !== 'undefined' && typeof window.getCurrentProjectId === 'function') {
+    return window.getCurrentProjectId();
+  }
+  return (typeof state === 'object' && state && state.projectId) ? String(state.projectId).trim() || 'default' : 'default';
 }
 
 function ensureArchiveButtons() {
@@ -549,8 +579,9 @@ function ensureArchiveButtons() {
     expBtn.style.fontSize = '10.5px';
     expBtn.style.padding = '0 7px';
     expBtn.addEventListener('click', async () => {
-      const pid = encodeURIComponent((typeof state === 'object' && state && state.projectId) || 'default');
       const base = _getArchiveBackendBase();
+      if (!base) return;
+      const pid = encodeURIComponent(_getArchiveProjectId());
       try {
         const res = await fetch(`${base}/api/projects/${pid}/archive/export`, { method: 'GET' });
         if (!res.ok) {
@@ -594,8 +625,8 @@ function ensureArchiveButtons() {
     impInput.addEventListener('change', async (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) return;
-      if (!_confirmReplaceCanvasState('导入归档包')) { e.target.value = ''; return; }
       const base = _getArchiveBackendBase();
+      if (!base) { e.target.value = ''; return; }
       try {
         const res = await fetch(`${base}/api/projects/archive/import?conflictPolicy=remap`, {
           method: 'POST',
@@ -606,8 +637,38 @@ function ensureArchiveButtons() {
         if (!res.ok || data.ok === false) {
           throw new Error(data.message || data.error || `HTTP ${res.status}`);
         }
-        toast(`归档导入成功：${data.projectId || '已导入'}${data.remapped ? '（已自动重映射 ID）' : ''}`);
-        if (typeof logActivity === 'function') logActivity(`归档导入成功：${data.projectId || ''}`);
+        const importedProjectId = String(data.projectId || '').trim();
+        let loadedProj = Array.isArray(data.nodes) ? data : null;
+        if (!loadedProj && importedProjectId) {
+          try {
+            const pRes = await fetch(`${base}/api/projects/${encodeURIComponent(importedProjectId)}`, { method: 'GET' });
+            const pData = await pRes.json().catch(() => ({}));
+            if (pRes.ok && pData && Array.isArray(pData.nodes)) {
+              loadedProj = pData;
+            }
+          } catch { /* fall through to toast */ }
+        }
+        if (!_confirmReplaceCanvasState('导入归档包')) {
+          toast(`归档已上传至后端项目 ${importedProjectId || '新项目'}，已取消切换当前画布`);
+          e.target.value = '';
+          return;
+        }
+        if (importedProjectId) state.projectId = importedProjectId;
+        if (loadedProj && Array.isArray(loadedProj.nodes)) {
+          if (typeof pushHistory === 'function') pushHistory();
+          state.nodes = loadedProj.nodes;
+          state.edges = Array.isArray(loadedProj.edges) ? loadedProj.edges : [];
+          state.groups = Array.isArray(loadedProj.groups) ? loadedProj.groups : [];
+          if (Array.isArray(loadedProj.timelineOrder)) state.timelineOrder = loadedProj.timelineOrder;
+          if (loadedProj.viewport && typeof loadedProj.viewport === 'object') state.viewport = loadedProj.viewport;
+          if (typeof saveLocal === 'function') saveLocal({ immediate: true });
+          if (typeof applyViewport === 'function') applyViewport();
+          if (typeof renderAll === 'function') renderAll();
+        } else if (typeof saveLocal === 'function') {
+          saveLocal({ immediate: true });
+        }
+        toast(`归档导入成功：${importedProjectId || '已导入'}${data.remapped ? '（已自动重映射 ID）' : ''}`);
+        if (typeof logActivity === 'function') logActivity(`归档导入成功：${importedProjectId || ''}`);
       } catch (err) {
         toast(`⚠ 归档导入失败：${err && err.message ? err.message : '后端不可达'}`);
       }
@@ -687,11 +748,12 @@ function ensureArchiveButtons() {
   document.getElementById('btnApplyR3').addEventListener('click', () => {
     if (!r3Mode) return;
     const { mode, imgNode } = r3Mode;
-    pushHistory();
     if (mode === 'storyimport') {
       const box = document.getElementById('storyImportInput');
       const lines = String(box ? box.value : '').split(/\n+/).map(s => s.trim()).filter(Boolean);
       if (lines.length) {
+        if (!_confirmReplaceCanvasState('导入剧本分镜')) return;
+        pushHistory();
         state.nodes = [{ id: 'n_story_scr', type: 'script', x: 60, y: 120, title: '3:4 竖屏漫剧分镜表', data: { shots: [] } }];
         state.edges = [];
         const shots = [];
@@ -845,7 +907,7 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
   logActivity(webBridgeMode ? '已切回默认：网页订阅模式（Nano Banana 3 / Veo / Omni / Flow，零 API 费用）' : '已切换为备选：API / BYOK 模式');
 });
     closeSettings();
-    renderNodes();
+    renderNodes({ preserveFocus: true });
     toast(isApiConfigured() ? '已保存 BYOK Gemini / API 配置（仅存本地）' : '已保存，当前继续使用本地演示模式');
   });
 
@@ -1141,7 +1203,10 @@ function bindAgentConsole() {
     });
   }
   let sseSource = null;
-  const isLoopbackOrigin = (raw) => {
+  const _isLoopback = (raw) => {
+    if (typeof window !== 'undefined' && typeof window.isLoopbackOrigin === 'function') {
+      return window.isLoopbackOrigin(raw);
+    }
     try {
       const u = new URL(String(raw || '').trim());
       return (u.protocol === 'http:' || u.protocol === 'https:') && [['127', '0', '0', '1'].join('.'), 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
@@ -1156,7 +1221,7 @@ function bindAgentConsole() {
   };
   const connectLiveSse = (rawOrigin) => {
     if (sseSource) { sseSource.close(); sseSource = null; }
-    if (!isLoopbackOrigin(rawOrigin)) {
+    if (!_isLoopback(rawOrigin)) {
       setSsePill(false);
       toast('仅允许连接本机 loopback 后端（localhost / IPv4 loopback）');
       return;

@@ -40,6 +40,7 @@ const TEXT_TEMPLATES = [
 
 // Runtime state
 let state = {
+  projectId: 'default',
   nodes: [],
   edges: [],
   groups: [],
@@ -48,6 +49,71 @@ let state = {
   snapToGrid: true,
   nextId: 100,
 };
+
+const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
+
+function isLoopbackOrigin(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    return (u.protocol === 'http:' || u.protocol === 'https:')
+      && [LOOPBACK_IPV4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function getSafeLocalBackendBase(opts = {}) {
+  const silent = Boolean(opts && opts.silent);
+  const sseInput = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+    ? document.getElementById('sseBackendUrl')
+    : null;
+  const raw = (sseInput && sseInput.value && String(sseInput.value).trim()) || '';
+  if (raw) {
+    if (!isLoopbackOrigin(raw)) {
+      const msg = `已拒绝非本机 loopback 后端地址（仅允许 localhost / ${LOOPBACK_IPV4} / ::1）`;
+      if (!silent && typeof toast === 'function') toast(`⚠ ${msg}`);
+      if (opts && opts.throwOnReject) {
+        const err = new Error(`NON_LOOPBACK_BACKEND_REJECTED: ${msg}`);
+        err.code = 'NON_LOOPBACK_BACKEND_REJECTED';
+        throw err;
+      }
+      return '';
+    }
+    try {
+      const u = new URL(raw);
+      return `${u.origin}${u.pathname === '/' ? '' : u.pathname}`.replace(/\/+$/, '');
+    } catch {
+      return raw.replace(/\/+$/, '');
+    }
+  }
+  if (opts && opts.allowEmpty) return '';
+  if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
+    const origin = String(window.location.origin || '').replace(/\/+$/, '');
+    if (origin && isLoopbackOrigin(origin)) return origin;
+    if (origin) {
+      const msg = `已拒绝非本机 loopback 后端地址（仅允许 localhost / ${LOOPBACK_IPV4} / ::1）`;
+      if (!silent && typeof toast === 'function') toast(`⚠ ${msg}`);
+      if (opts && opts.throwOnReject) {
+        const err = new Error(`NON_LOOPBACK_BACKEND_REJECTED: ${msg}`);
+        err.code = 'NON_LOOPBACK_BACKEND_REJECTED';
+        throw err;
+      }
+      return '';
+    }
+  }
+  return `http://${LOOPBACK_IPV4}:8787`;
+}
+
+function getCurrentProjectId() {
+  const raw = (typeof state === 'object' && state && state.projectId) ? String(state.projectId).trim() : '';
+  return raw || 'default';
+}
+
+if (typeof window !== 'undefined') {
+  window.isLoopbackOrigin = isLoopbackOrigin;
+  window.getSafeLocalBackendBase = getSafeLocalBackendBase;
+  window.getCurrentProjectId = getCurrentProjectId;
+}
 let settings = {
   geminiKey: '',
   geminiUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -200,6 +266,7 @@ function setSaveIndicatorState(kind, detail) {
 function saveLocal() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      projectId: typeof getCurrentProjectId === 'function' ? getCurrentProjectId() : (state.projectId || 'default'),
       nodes: state.nodes,
       edges: state.edges,
       groups: state.groups,
@@ -224,6 +291,7 @@ function loadLocal() {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
         state = Object.assign(state, parsed);
+        if (!state.projectId) state.projectId = 'default';
         return true;
       }
     }
