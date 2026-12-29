@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertSafeSegment } from './securityR2.mjs';
 import {
   getLightingCatalog,
   validateLightingSelection,
@@ -19,14 +20,36 @@ import {
 
 export { inferPhotographyParams };
 
-function sanitizeProjectId(id) {
-  return String(id || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';
+export function validateProjectId(id) {
+  const raw = id === undefined || id === null || String(id) === '' ? 'default' : String(id);
+  const check = assertSafeSegment(raw);
+  if (!check.ok) {
+    const err = new Error(`INVALID_PROJECT_ID: ${check.error}`);
+    err.statusCode = 400;
+    err.code = 'INVALID_PROJECT_ID';
+    throw err;
+  }
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(check.value)) {
+    const err = new Error('INVALID_PROJECT_ID: projectId 仅允许字母、数字、下划线和连字符（长度 1-80）');
+    err.statusCode = 400;
+    err.code = 'INVALID_PROJECT_ID';
+    throw err;
+  }
+  return check.value;
 }
 
 function getStorePath(dataDir, projectId) {
-  const dir = path.join(dataDir, 'lighting-presets');
+  const pid = validateProjectId(projectId);
+  const dir = path.resolve(dataDir, 'lighting-presets');
   fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, `${sanitizeProjectId(projectId)}.json`);
+  const target = path.resolve(dir, `${pid}.json`);
+  if (!target.startsWith(dir + path.sep)) {
+    const err = new Error('INVALID_PROJECT_ID: 路径越界被拦截');
+    err.statusCode = 400;
+    err.code = 'INVALID_PROJECT_ID';
+    throw err;
+  }
+  return target;
 }
 
 function writeFileAtomic(targetPath, content) {
@@ -38,7 +61,7 @@ function writeFileAtomic(targetPath, content) {
 }
 
 export function loadLightingPresetsState(dataDir, projectId = 'default') {
-  const pid = sanitizeProjectId(projectId);
+  const pid = validateProjectId(projectId);
   const storePath = getStorePath(dataDir, pid);
   if (!fs.existsSync(storePath)) {
     return {
@@ -58,7 +81,7 @@ export function loadLightingPresetsState(dataDir, projectId = 'default') {
 }
 
 export function saveLightingPresetsState(dataDir, projectId = 'default', state = {}) {
-  const pid = sanitizeProjectId(projectId);
+  const pid = validateProjectId(projectId);
   const record = {
     version: 1,
     projectId: pid,
@@ -228,5 +251,75 @@ export function batchInferShotPhotographyParams(shots = [], opts = {}) {
     overwrite,
     count: results.length,
     results,
+  };
+}
+
+/**
+ * Persist batch-inferred photography parameters into `<dataDir>/lighting-presets/<projectId>.json`
+ * while preserving any existing shot lighting preset bindings.
+ * When `overwrite=false`, existing non-empty stored values are kept.
+ */
+export function persistBatchInferPhotographyParams(dataDir, projectId, results = [], opts = {}) {
+  const pid = validateProjectId(projectId);
+  const overwrite = opts.overwrite === true;
+  const state = loadLightingPresetsState(dataDir, pid);
+  const now = new Date().toISOString();
+  const list = Array.isArray(results) ? results : [];
+
+  const mergedResults = list.map((item) => {
+    const shotId = String(item?.shotId || '').trim();
+    if (!shotId) return item;
+    const prev = state.shots[shotId] && typeof state.shots[shotId] === 'object' ? state.shots[shotId] : {};
+    const prevParams = prev.photographyParams && typeof prev.photographyParams === 'object' ? prev.photographyParams : {};
+    const prevLighting = prev.lighting_style || prevParams.lighting_style || '';
+    const prevDof = prev.depth_of_field || prevParams.depth_of_field || '';
+    const prevMovement = prev.movement || prevParams.movement || '';
+
+    const lighting_style = overwrite
+      ? (item.lighting_style || '')
+      : (prevLighting || item.lighting_style || '');
+    const depth_of_field = overwrite
+      ? (item.depth_of_field || '')
+      : (prevDof || item.depth_of_field || '');
+    const movement = overwrite
+      ? (item.movement || '')
+      : (prevMovement || item.movement || '');
+
+    const photographyParams = {
+      lighting_style,
+      depth_of_field,
+      movement,
+      inferred: item.inferred,
+      sources: item.sources,
+      matchedRules: item.matchedRules,
+    };
+
+    state.shots[shotId] = {
+      ...prev,
+      shotId,
+      lighting_style,
+      depth_of_field,
+      movement,
+      photographyParams,
+      updatedAt: now,
+    };
+
+    return {
+      ...item,
+      lighting_style,
+      depth_of_field,
+      movement,
+      photographyParams,
+    };
+  });
+
+  state.updatedAt = now;
+  const saved = saveLightingPresetsState(dataDir, pid, state);
+  return {
+    ok: true,
+    projectId: saved.projectId,
+    persisted: true,
+    updatedAt: saved.updatedAt,
+    results: mergedResults,
   };
 }

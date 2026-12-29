@@ -198,10 +198,16 @@ function buildVideoBody(body, node) {
     ? `生效 ${slotState.usedCount}/${slotState.maxSlots} · 溢出 ${slotState.overflowCount}`
     : `${slotState.usedCount}/${slotState.maxSlots}`;
 
+  const safeCachedVid = (() => {
+    const s = String(cachedVid == null ? '' : cachedVid).trim();
+    if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
+    if (/^(?:https?:\/\/|blob:|data:video\/)/i.test(s)) return s;
+    return '';
+  })();
   body.innerHTML = `
     <div class="media-box r-16-9" title="点击或拖拽导入本地 MP4 / WebM 视频">
-      ${cachedVid ? `<video src="${cachedVid}" controls muted loop playsinline></video>`
-                  : `<img src="${demoFrame}" alt="${escapeAttr(node.title)}"><span class="media-overlay-tag">${moveObj.label} · ${dur}s</span>`}
+      ${safeCachedVid ? `<video src="${escapeAttr(safeCachedVid)}" controls muted loop playsinline></video>`
+                      : `<img src="${escapeAttr(demoFrame)}" alt="${escapeAttr(node.title)}"><span class="media-overlay-tag">${escapeHtml(moveObj.label)} · ${dur}s</span>`}
       <input type="file" accept="video/mp4,video/webm" style="display:none">
     </div>
     <div class="row">
@@ -230,7 +236,7 @@ function buildVideoBody(body, node) {
       <div class="ref-mention-live-hint" data-ref-live-hint="${escapeAttr(node.id)}" style="font-size:9.5px;color:${slotState.isOverLimit ? '#fda4af' : 'var(--text-muted)'};margin-top:2px;">${slotState.isOverLimit ? `当前共 ${slotState.totalCount} 张参考，仅前 ${slotState.usedCount} 槽生效，溢出 ${slotState.overflowCount} 张未计入` : `已生效 ${slotState.usedCount}/${slotState.maxSlots} 槽`}</div>
     </div>
     ${voiceBadgeHtml}
-    ${poll ? `<div class="poll-banner"><span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${poll.status} · ${String(poll.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button></div>` : ''}
+    ${poll ? `<div class="poll-banner"><span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${escapeHtml(poll.status)} · ${String(poll.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button></div>` : ''}
     <div class="row">
       <button class="btn btn-sm" data-act="import">导入视频</button>
       <button class="btn btn-sm" data-act="gen-last-frame-prompt" title="生成同镜首帧→尾帧静态提示词（与跨段尾帧接力独立）">尾帧提示词</button>
@@ -1215,7 +1221,7 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 function escapeAttr(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function undo() {

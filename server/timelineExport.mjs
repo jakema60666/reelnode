@@ -24,7 +24,7 @@ import {
   hasFtypHeader,
   resolveSafeProjectInput,
 } from './episodeRenderer.mjs';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, checkSymlinkEscape } from './securityR2.mjs';
 import {
   buildSingleSlotAudioAlignment,
   probeAudioDurationSync,
@@ -86,81 +86,6 @@ function isInsideRootDir(candidate, root) {
 function isVirtualTimelineRef(ref) {
   const s = String(ref || '').trim();
   return s.startsWith('shot:') || s.startsWith('bgm:') || s.startsWith('voice:');
-}
-
-function resolveSymlinkTarget(linkPath, maxDepth = 16) {
-  let cur = path.resolve(linkPath);
-  const seen = new Set();
-  for (let depth = 0; depth < maxDepth; depth += 1) {
-    if (seen.has(cur)) return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
-    seen.add(cur);
-    let lst;
-    try {
-      lst = fs.lstatSync(cur);
-    } catch {
-      return { ok: true, resolved: cur, exists: false };
-    }
-    if (!lst.isSymbolicLink()) {
-      try {
-        return { ok: true, resolved: fs.realpathSync(cur), exists: true };
-      } catch {
-        return { ok: true, resolved: cur, exists: true };
-      }
-    }
-    let linkTarget;
-    try {
-      linkTarget = fs.readlinkSync(cur);
-    } catch {
-      return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
-    }
-    cur = path.isAbsolute(linkTarget)
-      ? path.resolve(linkTarget)
-      : path.resolve(path.dirname(cur), linkTarget);
-  }
-  return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
-}
-
-function checkSymlinkEscape(candidate, root) {
-  const normRoot = path.resolve(root);
-  const realRoot = fs.existsSync(normRoot) ? fs.realpathSync(normRoot) : normRoot;
-  const normCand = path.resolve(candidate);
-  const rel = path.relative(normRoot, normCand);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
-  }
-  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
-  let cur = normRoot;
-  for (const seg of segments) {
-    cur = path.join(cur, seg);
-    let lst;
-    try {
-      lst = fs.lstatSync(cur);
-    } catch {
-      // Remaining segments do not exist yet; parent chain is already verified inside realRoot.
-      break;
-    }
-    if (lst.isSymbolicLink()) {
-      const target = resolveSymlinkTarget(cur);
-      if (!target.ok) {
-        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
-      }
-      if (target.resolved !== realRoot && !isInsideRootDir(target.resolved, realRoot)) {
-        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
-      }
-      cur = target.resolved;
-    } else {
-      try {
-        const realCur = fs.realpathSync(cur);
-        if (realCur !== realRoot && !isInsideRootDir(realCur, realRoot)) {
-          return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
-        }
-        cur = realCur;
-      } catch {
-        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
-      }
-    }
-  }
-  return { ok: true, realRoot };
 }
 
 function resolveSafeTimelineInputPath(rawPath, { dataDir, projectId, strictSandbox = false, allowPresetExportRoot = false, field = 'path' } = {}) {

@@ -1052,7 +1052,7 @@ function selectGroup(groupId) {
   const members = getGroupLiveMembers(group);
   selectedIds = new Set(members.map((m) => m.id));
   if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-    document.querySelectorAll('.node').forEach((dom) => {
+    document.querySelectorAll('.node, .node-virtual-placeholder').forEach((dom) => {
       dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
     });
   }
@@ -1900,7 +1900,7 @@ function buildCanvasNodeEl(node) {
     } else if (!selectedIds.has(node.id)) {
       selectedIds = new Set([node.id]);
     }
-    document.querySelectorAll('.node').forEach(dom => {
+    document.querySelectorAll('.node, .node-virtual-placeholder').forEach(dom => {
       dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
     });
     const startPositions = {};
@@ -1915,7 +1915,7 @@ function buildCanvasNodeEl(node) {
     e.stopPropagation();
     const t = e.touches[0];
     selectedIds = new Set([node.id]);
-    document.querySelectorAll('.node').forEach(dom => {
+    document.querySelectorAll('.node, .node-virtual-placeholder').forEach(dom => {
       dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
     });
     const startPositions = {};
@@ -1943,7 +1943,7 @@ function buildCanvasNodeEl(node) {
     if (e.target.closest('button, input, select, textarea, label')) return;
     if (interaction && interaction.moved) return;
     selectedIds = new Set([node.id]);
-    document.querySelectorAll('.node').forEach(dom => {
+    document.querySelectorAll('.node, .node-virtual-placeholder').forEach(dom => {
       dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
     });
     renderInspector();
@@ -1955,7 +1955,7 @@ function buildCanvasNodeEl(node) {
     e.stopPropagation();
     if (!selectedIds.has(node.id)) {
       selectedIds = new Set([node.id]);
-      document.querySelectorAll('.node').forEach(dom => {
+      document.querySelectorAll('.node, .node-virtual-placeholder').forEach(dom => {
         dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
       });
       renderInspector();
@@ -1994,7 +1994,18 @@ function renderNodes(options) {
     setActiveEditing(createEditingState());
   }
 
-  // Defer full innerHTML rebuild while IME composition is active on a mounted node
+  // Sync live focused canvas field (even non-composing) before rebuild/defer checks
+  if ((!options || !options.force) && typeof document !== 'undefined' && document.activeElement) {
+    const liveCtx = getEventNodeContext(document.activeElement);
+    if (liveCtx && liveIds.includes(liveCtx.nodeId)) {
+      const sameField = activeEditing.isFocused
+        && activeEditing.nodeId === liveCtx.nodeId
+        && activeEditing.fieldKey === liveCtx.fieldKey;
+      setActiveEditing(captureEditingSnapshot(activeEditing, sameField ? 'input' : 'focus', liveCtx));
+    }
+  }
+
+  // Defer full innerHTML rebuild while IME composition is active (or external/preserveFocus) on a mounted node
   if (shouldDeferFullRender(activeEditing, options) && document.getElementById(`node-${activeEditing.nodeId}`)) {
     _deferredFullRender = true;
     state.nodes.forEach(n => { updateNodePatch(n.id); });
@@ -2219,14 +2230,20 @@ function buildTextBody(body, node) {
 function buildImageBody(body, node) {
   const ratio = node.data.ratio || '16:9';
   const ratioClass = ratio === '9:16' ? 'r-9-16' : (ratio === '3:4' ? 'r-3-4' : 'r-16-9');
-  const cachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
+  const rawCachedImg = (mediaCache[node.id] && mediaCache[node.id].imgUrl)
     || (node.data.generated ? generateDemoFrame(node.data.seed || node.id, node.title, ratio) : null);
+  const cachedImg = (() => {
+    const s = String(rawCachedImg == null ? '' : rawCachedImg).trim();
+    if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
+    if (/^(?:https?:\/\/|data:image\/|blob:)/i.test(s)) return s;
+    return '';
+  })();
   const imgOverride = typeof normalizeImageEngineOverride === 'function' ? normalizeImageEngineOverride(node.data.engineOverride) : (node.data.engineOverride === 'gpt-image' ? 'gpt-image' : '');
   const imgEngineTag = imgOverride === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini';
 
   body.innerHTML = `
     <div class="media-box ${ratioClass}" title="点击或拖拽本地图片导入">
-      ${cachedImg ? `<img src="${cachedImg}" alt="${escapeAttr(node.title)}"><span class="media-overlay-tag">${ratio}</span>`
+      ${cachedImg ? `<img src="${escapeAttr(cachedImg)}" alt="${escapeAttr(node.title)}"><span class="media-overlay-tag">${escapeHtml(ratio)}</span>`
                   : `<div class="media-placeholder"><span>拖拽或点击导入图片</span><span>支持 PNG / JPG / WebP</span></div>`}
       <input type="file" accept="image/*" style="display:none">
     </div>

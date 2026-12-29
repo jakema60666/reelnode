@@ -113,16 +113,26 @@ function sanitizeAudioUrl(rawUrl) {
 function resolveSafeLocalBackendBase(rawBase) {
   const fallbackBase = 'http://' + ['127', '0', '0', '1'].join('.') + ':8787';
   const candidate = String(rawBase || '').trim().replace(/\/+$/, '') || fallbackBase;
+  const isLoopFn = (typeof window !== 'undefined' && typeof window.isLoopbackOrigin === 'function')
+    ? window.isLoopbackOrigin
+    : (raw) => {
+        try {
+          const u = new URL(String(raw || '').trim());
+          const host = String(u.hostname || '').toLowerCase();
+          return (u.protocol === 'http:' || u.protocol === 'https:')
+            && (host === 'localhost' || host === ['127', '0', '0', '1'].join('.') || host === '::1' || host === '[::1]');
+        } catch (_e) {
+          return false;
+        }
+      };
+  if (!isLoopFn(candidate)) return null;
   if (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function') {
-    return window.getSafeLocalBackendBase(candidate);
+    const safe = window.getSafeLocalBackendBase({ rawBase: candidate, silent: true });
+    return safe || null;
   }
   try {
     const u = new URL(candidate);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    const host = String(u.hostname || '').toLowerCase();
-    const isLoopback = host === 'localhost' || host === ['127', '0', '0', '1'].join('.') || host === '::1' || host === '[::1]';
-    if (!isLoopback) return null;
-    return u.origin;
+    return `${u.origin}${u.pathname === '/' ? '' : u.pathname}`.replace(/\/+$/, '');
   } catch (_e) {
     return null;
   }
@@ -319,16 +329,6 @@ function _propNormalizeAliases(raw) {
   return [];
 }
 
-function _propHash(str) {
-  const s = String(str || '').trim();
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i += 1) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, '0');
-}
-
 function buildPropSheetPromptDetailedClient(prop = {}, opts = {}) {
   const p = prop && typeof prop === 'object' ? prop : {};
   const o = opts && typeof opts === 'object' ? opts : {};
@@ -360,97 +360,9 @@ function buildPropSheetPromptDetailedClient(prop = {}, opts = {}) {
     });
   }
 
-  // Fallback synced with ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed (for standalone script loads)
-  const bgRaw = String(o.background ?? o.bgColor ?? p.background ?? '').trim().toLowerCase();
-  const bg = /(?:dark|charcoal|深灰|深色|黑灰)/.test(bgRaw)
-    ? { key: 'dark_gray', label: '中性深灰', zh: '单一无缝中性深灰棚拍背景（高对比纯色无渐变，突出浅色与半透明道具轮廓）', en: 'neutral dark gray seamless studio backdrop' }
-    : /(?:white|纯白|^白$)/.test(bgRaw)
-      ? { key: 'white', label: '纯白', zh: '单一无缝纯白棚拍背景', en: 'pure white seamless studio backdrop' }
-      : { key: 'neutral_light_gray', label: '中性浅灰', zh: '单一无缝中性浅灰棚拍背景（浅灰纯色无渐变，避免白色与透明道具融边）', en: 'neutral light gray seamless studio backdrop' };
-
-  const hasExplicitList = (characterNames.length + aliases.length + placeNames.length + orgNames.length) > 0;
-  const namedEntries = [
-    ...characterNames.map((term) => ({ category: 'character', term })),
-    ...aliases.map((term) => ({ category: 'alias', term })),
-    ...placeNames.map((term) => ({ category: 'place', term })),
-    ...orgNames.map((term) => ({ category: 'org', term })),
-  ].sort((a, b) => b.term.length - a.term.length);
-
-  const warnings = [];
-  const strippedTerms = [];
-  if (!hasExplicitList) {
-    warnings.push({ code: 'PROP_SHEET_NO_ISOLATION_LIST', severity: 'warning', message: '未传入角色/别名/地点/组织名单；已启用基础隔离（自动剥离引号台词并检测疑似人名模式）' });
-  }
-  const labels = { character: '角色', alias: '别名', place: '地点', org: '组织' };
-  const nonPersonPrefixRe = /^(?:破旧|古老|金色|银色|黑色|白色|红色|青铜|乌黑|光滑|沉重|锋利|精致|残破|崭新|神秘|透明|玻璃|纯白|深灰|浅灰|陶瓷|木质|铁质|铜质|玉石|竹制|布制|皮质|金属|塑料|青白|暗金|黄铜|玄铁|翡翠|琉璃|水晶|白玉|青玉)$/;
-  const personPatternRes = [
-    /(?:掌门|长老|师兄|师姐|师弟|师妹|师父|师傅|公子|小姐|少爷|夫人|老爷|大人|老板|先生|女士|总管|管事|侍卫|士兵|丫鬟|少年|少女|男子|女子|老者)/g,
-    /(?:^|[，,。；;\s])([\u4e00-\u9fff]{2,3})(?:说|道|喊|笑|冷笑|低语|拿着|握着|手持|捧着|递给|交出)/g,
-  ];
-  const cleanField = (val, field) => {
-    let out = String(val || '').trim();
-    out = out.replace(/[“「『"]([^”」』"\n]+)[”」』"]/g, (full, inner) => {
-      const t = String(inner || '').trim() || full;
-      strippedTerms.push({ category: 'dialogue', term: t, field });
-      warnings.push({ code: 'PROP_SHEET_DIALOGUE_STRIPPED', severity: 'warning', category: 'dialogue', term: t, field, message: `道具白模图已自动剔除引号台词「${t}」` });
-      return '';
-    });
-    namedEntries.forEach(({ category, term }) => {
-      const re = new RegExp(_propEscapeRegExp(term), 'gi');
-      if (re.test(out)) {
-        out = out.replace(re, '');
-        strippedTerms.push({ category, term, field });
-        warnings.push({ code: 'PROP_SHEET_PROPER_NOUN_STRIPPED', severity: 'warning', category, term, field, message: `道具白模图已剥离${labels[category] || '专有'}名词「${term}」（字段：${field}）` });
-      }
-    });
-    out = out.replace(/[（(]\s*[)）]/g, '').replace(/[，,、；;]{2,}/g, '，').replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '').replace(/[ \t]{2,}/g, ' ').trim();
-    if (!hasExplicitList && out) {
-      const matched = new Set();
-      personPatternRes.forEach((pat) => {
-        const re = new RegExp(pat.source, pat.flags);
-        let m;
-        while ((m = re.exec(out)) !== null) {
-          const token = String(m[1] || m[0] || '').trim();
-          if (token && !nonPersonPrefixRe.test(token)) matched.add(token);
-        }
-      });
-      const poss = field === 'name' ? /^([\u4e00-\u9fff]{2,3})的/.exec(out) : null;
-      if (poss && !nonPersonPrefixRe.test(poss[1])) matched.add(poss[1]);
-      matched.forEach((term) => {
-        warnings.push({ code: 'PROP_SHEET_POSSIBLE_PROPER_NOUN', severity: 'warning', category: 'heuristic_person', term, field, message: `未提供名单时检测到疑似人名/称谓「${term}」` });
-      });
-    }
-    return out;
-  };
-
-  const name = cleanField(p.name || p.title || p.propId || p.id || '', 'name');
-  const material = cleanField(p.material || '', 'material');
-  const color = cleanField(p.color || '', 'color');
-  const size = cleanField(p.size || p.scale || '', 'size');
-  const wear = cleanField(p.wear || p.condition || '', 'wear');
-  const description = cleanField(p.description || p.notes || p.extra || '', 'description');
-
-  if (bg.key === 'white' && /(?:白|透明|玻璃|水晶|冰|瓷白|雪|白玉|羊脂|琉璃)/.test([name, material, color, description].join(' '))) {
-    warnings.push({ code: 'PROP_SHEET_WHITE_BG_CONTRAST_RISK', severity: 'warning', message: '白色/浅色/透明道具使用纯白背景易融边，建议改用中性浅灰或深灰背景' });
-  }
-
-  const propLabel = name || '未命名道具';
-  const lockHash = _propHash([propLabel, material, color, size, wear].join('|'));
-  const lockBlock = `[[PROP_LOCK: ${propLabel} | 材质:${material || '待填'} | 颜色:${color || '待填'} | 尺寸:${size || '待填'}${wear ? ` | 磨损:${wear}` : ''} | #${lockHash}]]`;
-  const prompt = [
-    lockBlock,
-    `${bg.zh}单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${material || '待填'}，颜色${color || '待填'}，尺寸${size || '待填'}${wear ? `，磨损${wear}` : ''}${description ? `，特征：${description}` : ''}。${bg.en}, no text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
-  ].join('\n');
-
-  return {
-    prompt,
-    lock: { name: propLabel, material, color, size, wear, lockHash, block: lockBlock },
-    background: bg.key,
-    backgroundLabel: bg.label,
-    baselineIsolationOnly: !hasExplicitList,
-    warnings,
-    strippedTerms,
-  };
+  const err = new Error('PROP_PROMPT_DELEGATE_MISSING: ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed is not loaded');
+  err.code = 'PROP_PROMPT_DELEGATE_MISSING';
+  throw err;
 }
 
 function buildPropSheetPrompt(node, opts = {}) {
@@ -582,9 +494,13 @@ function getReferenceImageUrl(refNode, mediaMap) {
     ? mediaMap
     : (typeof mediaCache !== 'undefined' && mediaCache ? mediaCache : null);
   if (cacheObj && cacheObj[refNode.id] && cacheObj[refNode.id].imgUrl) {
-    return cacheObj[refNode.id].imgUrl;
+    const safeCached = sanitizeImageUrl(cacheObj[refNode.id].imgUrl);
+    if (safeCached) return safeCached;
   }
-  if (refNode.data && refNode.data.imageUrl) return refNode.data.imageUrl;
+  if (refNode.data && refNode.data.imageUrl) {
+    const safeDataImg = sanitizeImageUrl(refNode.data.imageUrl);
+    if (safeDataImg) return safeDataImg;
+  }
   if (refNode.type === 'character_card') return buildCharacterSheetSvgDataUri(refNode.title || '角色卡');
   if (refNode.type === 'scene_card') return buildSceneSheetSvgDataUri(refNode.title || '场景卡');
   if (refNode.type === 'prop_card') return buildPropSheetSvgDataUri(refNode.title || '道具卡');
@@ -1154,17 +1070,42 @@ function buildPropCardBody(body, node) {
     node.data.locked = e.target.checked;
     markReferenceUpdated(node, 'prop_lock_toggled', true);
   });
+  const debouncedSaveTimers = new Map();
+  const schedulePropSave = (key, applyFn, reason) => {
+    if (debouncedSaveTimers.has(key)) clearTimeout(debouncedSaveTimers.get(key));
+    const timer = setTimeout(() => {
+      debouncedSaveTimers.delete(key);
+      applyFn();
+      markReferenceUpdated(node, reason, true);
+    }, 250);
+    debouncedSaveTimers.set(key, timer);
+  };
+  const flushPropSave = (key, applyFn, reason) => {
+    if (debouncedSaveTimers.has(key)) {
+      clearTimeout(debouncedSaveTimers.get(key));
+      debouncedSaveTimers.delete(key);
+    }
+    applyFn();
+    markReferenceUpdated(node, reason, true);
+  };
   body.querySelectorAll('[data-lc]').forEach((inp) => {
+    const k = inp.dataset.lc;
+    const applyVal = () => { node.data.lockChecklist[k] = inp.value; };
+    inp.addEventListener('input', () => {
+      schedulePropSave(`lc:${k}`, applyVal, `prop_${k}_changed`);
+    });
     inp.addEventListener('change', () => {
-      node.data.lockChecklist[inp.dataset.lc] = inp.value;
-      markReferenceUpdated(node, `prop_${inp.dataset.lc}_changed`, true);
+      flushPropSave(`lc:${k}`, applyVal, `prop_${k}_changed`);
     });
   });
   const notesInp = body.querySelector('[data-k=lockNotes]');
   if (notesInp) {
+    const applyNotes = () => { node.data.lockNotes = notesInp.value; };
+    notesInp.addEventListener('input', () => {
+      schedulePropSave('lockNotes', applyNotes, 'prop_notes_changed');
+    });
     notesInp.addEventListener('change', () => {
-      node.data.lockNotes = notesInp.value;
-      markReferenceUpdated(node, 'prop_notes_changed', true);
+      flushPropSave('lockNotes', applyNotes, 'prop_notes_changed');
     });
   }
   const copyBtn = body.querySelector('[data-act="copy-prop-prompt"]');
@@ -1482,9 +1423,10 @@ function renderReferenceInspectorSection(body, sel) {
     const isOverflow = idx >= maxSlots;
     const tagCls = r.type === 'scene_card' ? 'scene' : (r.type === 'prop_card' ? 'prop' : (r.type === 'turnaround_4' ? 'turnaround' : (r.type === 'anchor_grid' ? 'anchor' : (r.type === 'image' ? 'image' : ''))));
     const srcLabel = r.sourceLabel || getRefSourceDisplayLabel(r.source);
+    const safeRefImg = sanitizeImageUrl(r.imageUrl);
     return `
     <div class="ordered-ref-item${isOverflow ? ' is-overflow' : ''}" data-ref-node="${escapeAttr(r.nodeId)}" data-ref-overflow="${isOverflow ? '1' : '0'}" style="${isOverflow ? 'opacity:0.58;border:1px dashed rgba(251,113,133,0.45);' : ''}">
-      ${r.imageUrl ? `<img class="ordered-ref-thumb" src="${escapeAttr(r.imageUrl)}" alt="${escapeAttr(r.title)}">` : ''}
+      ${safeRefImg ? `<img class="ordered-ref-thumb" src="${escapeAttr(safeRefImg)}" alt="${escapeAttr(r.title)}">` : ''}
       <div class="ordered-ref-meta">
         <div class="ordered-ref-head">
           <span class="ordered-ref-idx">${escapeHtml(r.tag)}</span>

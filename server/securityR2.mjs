@@ -27,6 +27,117 @@ export function assertSafeSegment(seg) {
   return { ok: true, value: decoded };
 }
 
+function isInsideRootDir(candidate, root) {
+  const normRoot = path.resolve(root);
+  const normCand = path.resolve(candidate);
+  const rel = path.relative(normRoot, normCand);
+  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Resolves a symlink target iteratively (up to `maxDepth` hops, detecting cycles).
+ * Also inspects intermediate symlink segments when the leaf does not yet exist.
+ */
+export function resolveSymlinkTarget(linkPath, maxDepth = 16) {
+  let cur = path.resolve(linkPath);
+  const seen = new Set();
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    if (seen.has(cur)) return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+    seen.add(cur);
+
+    let probe = cur;
+    const suffixParts = [];
+    let lst = null;
+    while (true) {
+      try {
+        lst = fs.lstatSync(probe);
+        break;
+      } catch (err) {
+        if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+          return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+        }
+        const parent = path.dirname(probe);
+        if (parent === probe) {
+          return { ok: true, resolved: cur, exists: false };
+        }
+        suffixParts.unshift(path.basename(probe));
+        probe = parent;
+      }
+    }
+
+    if (lst.isSymbolicLink()) {
+      let linkTarget;
+      try {
+        linkTarget = fs.readlinkSync(probe);
+      } catch {
+        return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      const resolvedLink = path.isAbsolute(linkTarget)
+        ? path.resolve(linkTarget)
+        : path.resolve(path.dirname(probe), linkTarget);
+      cur = suffixParts.length > 0 ? path.join(resolvedLink, ...suffixParts) : resolvedLink;
+      continue;
+    }
+
+    let realBase;
+    try {
+      realBase = fs.realpathSync(probe);
+    } catch {
+      realBase = probe;
+    }
+    const resolved = suffixParts.length > 0 ? path.join(realBase, ...suffixParts) : realBase;
+    return { ok: true, resolved, exists: suffixParts.length === 0 };
+  }
+  return { ok: false, error: 'PATH_TRAVERSAL_BLOCKED' };
+}
+
+/**
+ * Verifies every segment of `candidate` relative to `root` using `lstatSync`
+ * so both existing and dangling symlinks escaping `root` are rejected.
+ */
+export function checkSymlinkEscape(candidate, root) {
+  const normRoot = path.resolve(root);
+  const realRoot = fs.existsSync(normRoot) ? fs.realpathSync(normRoot) : normRoot;
+  const normCand = path.resolve(candidate);
+  const rel = path.relative(normRoot, normCand);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+  }
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = normRoot;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    let lst;
+    try {
+      lst = fs.lstatSync(cur);
+    } catch {
+      // Remaining segments do not exist yet; parent chain is already verified inside realRoot.
+      break;
+    }
+    if (lst.isSymbolicLink()) {
+      const target = resolveSymlinkTarget(cur);
+      if (!target.ok) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      if (target.resolved !== realRoot && !isInsideRootDir(target.resolved, realRoot)) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      cur = target.resolved;
+    } else {
+      try {
+        const realCur = fs.realpathSync(cur);
+        if (realCur !== realRoot && !isInsideRootDir(realCur, realRoot)) {
+          return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+        }
+        cur = realCur;
+      } catch {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+    }
+  }
+  return { ok: true, realRoot };
+}
+
 export function resolveSafeMediaRealpath(dataDir, projectId, relFile) {
   const pCheck = assertSafeSegment(projectId);
   if (!pCheck.ok) return { ok: false, error: pCheck.error };
@@ -38,11 +149,20 @@ export function resolveSafeMediaRealpath(dataDir, projectId, relFile) {
     if (!chk.ok) return { ok: false, error: chk.error };
     safeParts.push(chk.value);
   }
-  const mediaRoot = path.resolve(dataDir, 'projects', pCheck.value, 'media');
+  const projectRoot = path.resolve(dataDir, 'projects', pCheck.value);
+  const mediaRoot = path.resolve(projectRoot, 'media');
+  const rootSym = checkSymlinkEscape(mediaRoot, projectRoot);
+  if (!rootSym.ok) {
+    return { ok: false, error: '检测到符号链接越界，已拦截' };
+  }
   const candidate = path.resolve(mediaRoot, ...safeParts);
   const realRoot = fs.existsSync(mediaRoot) ? fs.realpathSync(mediaRoot) : mediaRoot;
   if (!candidate.startsWith(mediaRoot + path.sep)) {
     return { ok: false, error: '越界路径被拦截' };
+  }
+  const sym = checkSymlinkEscape(candidate, mediaRoot);
+  if (!sym.ok) {
+    return { ok: false, error: '检测到符号链接越界，已拦截' };
   }
   if (fs.existsSync(candidate)) {
     const realTarget = fs.realpathSync(candidate);
@@ -52,6 +172,52 @@ export function resolveSafeMediaRealpath(dataDir, projectId, relFile) {
     return { ok: true, path: realTarget };
   }
   return { ok: true, path: candidate };
+}
+
+export function isLoopbackLiteralIp(rawIp) {
+  let ip = String(rawIp || '').trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (!ip) return false;
+  if (net.isIPv4(ip)) {
+    return Number(ip.split('.')[0]) === 127;
+  }
+  if (net.isIPv6(ip)) {
+    return ip === '::1';
+  }
+  return false;
+}
+
+export function resolveTrustedMediaBinary(candidate, kind = 'ffmpeg') {
+  const isProbe = kind === 'ffprobe';
+  const envRaw = isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH;
+  const envBin = typeof envRaw === 'string' ? envRaw.trim() : '';
+  const defaultName = isProbe ? 'ffprobe' : 'ffmpeg';
+  const fallback = envBin || defaultName;
+  if (candidate === undefined || candidate === null || candidate === '') {
+    return fallback;
+  }
+  const raw = String(candidate).trim();
+  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) {
+    return fallback;
+  }
+  if (envBin && raw === envBin) {
+    return envBin;
+  }
+  if (raw === defaultName || raw === `${defaultName}.exe`) {
+    return raw;
+  }
+  return fallback;
+}
+
+export function hasUntrustedExplicitBinary(candidate, kind = 'ffmpeg') {
+  if (candidate === undefined || candidate === null || candidate === '') return false;
+  const raw = String(candidate).trim();
+  if (!raw) return false;
+  const isProbe = kind === 'ffprobe';
+  const envRaw = isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH;
+  const envBin = typeof envRaw === 'string' ? envRaw.trim() : '';
+  const defaultName = isProbe ? 'ffprobe' : 'ffmpeg';
+  return !(envBin && raw === envBin) && raw !== defaultName && raw !== `${defaultName}.exe`;
 }
 
 export function isBlockedIp(rawIp) {

@@ -262,11 +262,19 @@ test('runEpisodeQc returns 504 on ffprobe timeout and honors strict maxDurationD
   const slowBin = path.join(dataDir, 'slow-ffprobe.mjs');
   fs.writeFileSync(slowBin, '#!/usr/bin/env node\nsetTimeout(() => {}, 5000);\n', { mode: 0o755 });
 
-  const timeoutRes = await runEpisodeQc(dataDir, projectId, {
-    filePath: 'exports/timeout.mp4',
-    ffprobeBin: slowBin,
-    timeoutMs: 100,
-  });
+  const prevFfprobePath = process.env.FFPROBE_PATH;
+  process.env.FFPROBE_PATH = slowBin;
+  let timeoutRes;
+  try {
+    timeoutRes = await runEpisodeQc(dataDir, projectId, {
+      filePath: 'exports/timeout.mp4',
+      ffprobeBin: slowBin,
+      timeoutMs: 100,
+    });
+  } finally {
+    if (prevFfprobePath === undefined) delete process.env.FFPROBE_PATH;
+    else process.env.FFPROBE_PATH = prevFfprobePath;
+  }
   assert.equal(timeoutRes.ok, false);
   assert.equal(timeoutRes.status, 504);
   assert.equal(timeoutRes.error, 'QC_PROBE_TIMEOUT');

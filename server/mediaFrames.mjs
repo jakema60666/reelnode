@@ -3,7 +3,13 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectSystemBinary } from './core.mjs';
-import { assertSafeSegment, resolveSafeMediaRealpath } from './securityR2.mjs';
+import {
+  assertSafeSegment,
+  checkSymlinkEscape,
+  resolveSafeMediaRealpath,
+  resolveTrustedMediaBinary,
+  hasUntrustedExplicitBinary,
+} from './securityR2.mjs';
 import {
   createTailFrameRelayCandidate,
   applyTailFrameRelayCandidate,
@@ -363,11 +369,15 @@ function parseFps(rawRate) {
   return Number.isFinite(n) && n > 0 ? n : 24;
 }
 
-async function probeVideoMeta(videoPath) {
-  const hasFfprobe = detectSystemBinary('ffprobe');
+async function probeVideoMeta(videoPath, opts = {}) {
+  if (hasUntrustedExplicitBinary(opts.ffprobeBin, 'ffprobe')) {
+    return { durationSec: null, fps: 24 };
+  }
+  const ffprobeBin = resolveTrustedMediaBinary(opts.ffprobeBin, 'ffprobe');
+  const hasFfprobe = detectSystemBinary(ffprobeBin);
   if (!hasFfprobe) return { durationSec: null, fps: 24 };
   try {
-    const { stdout } = await execFileAsync('ffprobe', [
+    const { stdout } = await execFileAsync(ffprobeBin, [
       '-v', 'error',
       '-select_streams', 'v:0',
       '-show_entries', 'stream=r_frame_rate,duration:format=duration',
@@ -396,6 +406,8 @@ export async function extractLastSharpFrame(dataDir, {
   outputRelPath = '',
   offsetSec = 0.08,
   backtrackFrames = 0,
+  ffmpegBin: requestedFfmpegBin,
+  ffprobeBin: requestedFfprobeBin,
   prevSegment = null,
   nextSegment = null,
   nextAssets = null,
@@ -417,6 +429,9 @@ export async function extractLastSharpFrame(dataDir, {
     || `${path.basename(normalizedVideoRel, path.extname(normalizedVideoRel))}_last_frame.png`;
   const outCheck = resolveSafeMediaRealpath(dataDir, projectId, safeOutRel);
   if (!outCheck.ok) return { ok: false, status: 400, error: outCheck.error };
+  const pCheck = assertSafeSegment(String(projectId || 'default'));
+  if (!pCheck.ok) return { ok: false, status: 400, error: pCheck.error };
+  const mediaRoot = path.resolve(dataDir, 'projects', pCheck.value, 'media');
 
   const baseSegId = String(sourceSegmentId || path.basename(normalizedVideoRel, path.extname(normalizedVideoRel)) || 'prev_segment').trim();
   const resolvedPrev = {
@@ -448,7 +463,11 @@ export async function extractLastSharpFrame(dataDir, {
     return { ok: false, status, error, relayCandidate };
   };
 
-  if (!detectSystemBinary('ffmpeg')) {
+  if (hasUntrustedExplicitBinary(requestedFfmpegBin, 'ffmpeg')) {
+    return attachBlocked(503, 'FFMPEG_UNAVAILABLE');
+  }
+  const ffmpegBin = resolveTrustedMediaBinary(requestedFfmpegBin, 'ffmpeg');
+  if (!detectSystemBinary(ffmpegBin)) {
     return attachBlocked(503, 'FFMPEG_UNAVAILABLE');
   }
   if (!fs.existsSync(inCheck.path)) {
@@ -459,9 +478,13 @@ export async function extractLastSharpFrame(dataDir, {
     return attachBlocked(400, 'VIDEO_EMPTY');
   }
 
+  const outSymBeforeMkdir = checkSymlinkEscape(outCheck.path, mediaRoot);
+  if (!outSymBeforeMkdir.ok) {
+    return attachBlocked(400, '检测到符号链接越界，已拦截');
+  }
   fs.mkdirSync(path.dirname(outCheck.path), { recursive: true });
 
-  const meta = await probeVideoMeta(inCheck.path);
+  const meta = await probeVideoMeta(inCheck.path, { ffprobeBin: requestedFfprobeBin });
   const safeOffset = Math.max(0.01, Math.min(30, Number(offsetSec) || 0.08));
   const safeBacktrack = Math.max(0, Math.min(10, Math.floor(Number(backtrackFrames) || 0)));
   const frameStep = 1 / Math.max(1, meta.fps || 24);
@@ -474,17 +497,16 @@ export async function extractLastSharpFrame(dataDir, {
     for (let i = 0; i < attempts; i += 1) {
       const baseOffset = Math.max(safeOffset, frameStep * 1.1);
       const targetOffset = baseOffset + i * frameStep;
-      const tmpOut = i === 0 && attempts === 1
-        ? outCheck.path
-        : `${outCheck.path}.cand${i}.png`;
-      if (tmpOut !== outCheck.path) tempFiles.push(tmpOut);
+      // Always write to a fresh temp file and rename atomically so ffmpeg never follows a leaf symlink.
+      const tmpOut = `${outCheck.path}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.cand${i}.png`;
+      tempFiles.push(tmpOut);
 
       const args = meta.durationSec && meta.durationSec > targetOffset
         ? ['-y', '-ss', (meta.durationSec - targetOffset).toFixed(3), '-i', inCheck.path, '-frames:v', '1', '-q:v', '2', tmpOut]
         : ['-y', '-sseof', `-${targetOffset.toFixed(3)}`, '-i', inCheck.path, '-frames:v', '1', '-q:v', '2', tmpOut];
 
       try {
-        await execFileAsync('ffmpeg', args, { timeout: 15000 });
+        await execFileAsync(ffmpegBin, args, { timeout: 15000 });
         if (fs.existsSync(tmpOut)) {
           const outSize = fs.statSync(tmpOut).size;
           if (outSize > 0) {
@@ -508,9 +530,11 @@ export async function extractLastSharpFrame(dataDir, {
     // Pick largest lossless PNG as sharpness/entropy proxy when multiple frames sampled
     candidates.sort((a, b) => b.size - a.size);
     const best = candidates[0];
-    if (best.path !== outCheck.path) {
-      fs.renameSync(best.path, outCheck.path);
+    const outSymBeforeRename = checkSymlinkEscape(outCheck.path, mediaRoot);
+    if (!outSymBeforeRename.ok) {
+      return attachBlocked(400, '检测到符号链接越界，已拦截');
     }
+    fs.renameSync(best.path, outCheck.path);
 
     const relMedia = safeOutRel.replace(/^\/+/, '');
     const extraction = {

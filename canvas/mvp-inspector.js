@@ -197,7 +197,7 @@ function renderInspector() {
       </div>
       <div class="field-label">编译后提示词（锁定参数）</div>
       <div style="font-size:10.5px;color:var(--text-secondary);background:rgba(255,255,255,0.03);padding:6px;border-radius:5px;line-height:1.4;">${escapeHtml(compiled.compiled)}</div>
-      ${compiled.missing.length ? `<div class="warn-banner">⚠ 未绑定参考图：${compiled.missing.map(t => '@' + t).join('、')}</div>` : ''}
+      ${compiled.missing.length ? `<div class="warn-banner">⚠ 未绑定参考图：${compiled.missing.map(t => '@' + escapeHtml(t)).join('、')}</div>` : ''}
     </div>
     ${sel.type === 'image' ? `
     <div class="insp-card" style="border-color:${normalizeImageEngineOverride(sel.data.engineOverride) === 'gpt-image' ? 'rgba(245,158,11,0.6)' : 'rgba(56,189,248,0.4)'};">

@@ -168,6 +168,54 @@
     return typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
   }
 
+  function resolveProjectId() {
+    if (typeof window !== 'undefined' && typeof window.getCurrentProjectId === 'function') {
+      var id = String(window.getCurrentProjectId() || '').trim();
+      if (id) return id;
+    }
+    if (typeof state !== 'undefined' && state && state.projectId) {
+      var sid = String(state.projectId).trim();
+      if (sid) return sid;
+    }
+    return 'default';
+  }
+
+  function getRawBackendInput() {
+    var sseEl = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+      ? document.getElementById('sseBackendUrl')
+      : null;
+    return (sseEl && sseEl.value && String(sseEl.value).trim()) || '';
+  }
+
+  function resolveBackendBase() {
+    if (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function') {
+      return window.getSafeLocalBackendBase({ silent: true }) || '';
+    }
+    var raw = getRawBackendInput();
+    var loopbackIp = ['127', '0', '0', '1'].join('.');
+    if (raw) {
+      try {
+        var u = new URL(raw);
+        var h = u.hostname.toLowerCase();
+        if ((u.protocol === 'http:' || u.protocol === 'https:') && (h === loopbackIp || h === 'localhost' || h === '::1' || h === '[::1]')) {
+          return (u.origin + (u.pathname === '/' ? '' : u.pathname)).replace(/\/+$/, '');
+        }
+      } catch (_e) { /* invalid url */ }
+      return '';
+    }
+    if (isFileProtocol()) return '';
+    if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
+      var origin = String(window.location.origin || '').replace(/\/+$/, '');
+      try {
+        var ou = new URL(origin);
+        var oh = ou.hostname.toLowerCase();
+        if (oh === loopbackIp || oh === 'localhost' || oh === '::1' || oh === '[::1]') return origin;
+      } catch (_e2) { /* invalid origin */ }
+      return '';
+    }
+    return '';
+  }
+
   function escapeHtml(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
@@ -231,6 +279,7 @@
 
   function saveLocalPresets(shotsMap) {
     try {
+      ui.projectId = resolveProjectId();
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         version: 1,
         projectId: ui.projectId,
@@ -252,17 +301,20 @@
     var seen = {};
     if (typeof state !== 'undefined' && state && Array.isArray(state.nodes)) {
       state.nodes.forEach(function (n) {
-        if (!n || n.type !== 'script') return;
-        var sid = String(n.id);
+        if (!n) return;
         var d = n.data && typeof n.data === 'object' ? n.data : {};
+        var hasShotsArr = Array.isArray(d.shots) && d.shots.length > 0;
+        if (n.type !== 'script' && n.type !== 'video' && !hasShotsArr) return;
+        var sid = String(n.id);
         seen[sid] = true;
         list.push({
           shotId: sid,
+          nodeType: n.type,
           title: (n.title || sid),
-          basePrompt: stripLightingBlock((d.prompt || d.text || d.description) || n.title || ''),
+          basePrompt: stripLightingBlock((d.prompt || d.text || d.description || d.caption) || n.title || ''),
           atmosphere: String(d.atmosphere || '').trim(),
           shotType: String(d.shotType || d.shot_type || d.shotSize || '').trim(),
-          camera: String(d.camera || '').trim(),
+          camera: String(d.camera || (n.type === 'video' ? d.move : '') || '').trim(),
           movement: String(d.movement || '').trim(),
           timeOfDay: String(d.timeOfDay || d.time || '').trim(),
           lighting_style: String(d.lighting_style || d.lighting || '').trim(),
@@ -588,12 +640,15 @@
     syncShotNodeData(shot.shotId, entry);
     ui.statusMessage = '已应用到 ' + shot.title + '：' + badgeLabelForEntry(entry);
 
-    if (ui.backendOnline && !isFileProtocol()) {
-      fetch('/api/lighting-presets/apply', {
+    var applyBackendBase = resolveBackendBase();
+    var applyProjectId = resolveProjectId();
+    ui.projectId = applyProjectId;
+    if (ui.backendOnline && applyBackendBase && !(isFileProtocol() && !getRawBackendInput())) {
+      fetch(applyBackendBase + '/api/lighting-presets/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectId: ui.projectId,
+          projectId: applyProjectId,
           shotId: shot.shotId,
           keyLightId: ui.draftKeyId,
           rimLightId: ui.draftRimId,
@@ -633,12 +688,15 @@
     syncShotNodeData(shot.shotId, entry);
     ui.statusMessage = '已清除 ' + shot.title + ' 的灯光预设。';
 
-    if (ui.backendOnline && !isFileProtocol()) {
-      fetch('/api/lighting-presets/clear', {
+    var clearBackendBase = resolveBackendBase();
+    var clearProjectId = resolveProjectId();
+    ui.projectId = clearProjectId;
+    if (ui.backendOnline && clearBackendBase && !(isFileProtocol() && !getRawBackendInput())) {
+      fetch(clearBackendBase + '/api/lighting-presets/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          projectId: ui.projectId,
+          projectId: clearProjectId,
           shotId: shot.shotId,
           basePrompt: cleaned,
         }),
@@ -654,7 +712,8 @@
     ui.draftRimId = bound && bound.rimLightId ? bound.rimLightId : null;
   }
 
-  function applyBatchInferResults(results) {
+  function applyBatchInferResults(results, opts) {
+    var overwrite = Boolean(opts && opts.overwrite === true);
     var updatedCount = 0;
     var catalog = getShotCatalog();
     (Array.isArray(results) ? results : []).forEach(function (item) {
@@ -671,12 +730,12 @@
       var rawD = item.depth_of_field || (legacyParams && legacyParams.depth_of_field) || (legacyShot && legacyShot.depth_of_field) || '';
       var rawM = item.movement || (legacyParams && legacyParams.movement) || (legacyShot && legacyShot.movement) || '';
       var prev = ui.shotsMap[sid] || { shotId: sid };
-      var nextL = prev.lighting_style || rawL || '';
-      var nextD = prev.depth_of_field || rawD || '';
-      var nextM = prev.movement || rawM || '';
-      var mapChanged = (!prev.lighting_style && Boolean(rawL))
-        || (!prev.depth_of_field && Boolean(rawD))
-        || (!prev.movement && Boolean(rawM));
+      var nextL = overwrite ? (rawL || prev.lighting_style || '') : (prev.lighting_style || rawL || '');
+      var nextD = overwrite ? (rawD || prev.depth_of_field || '') : (prev.depth_of_field || rawD || '');
+      var nextM = overwrite ? (rawM || prev.movement || '') : (prev.movement || rawM || '');
+      var mapChanged = (Boolean(rawL) && nextL !== (prev.lighting_style || ''))
+        || (Boolean(rawD) && nextD !== (prev.depth_of_field || ''))
+        || (Boolean(rawM) && nextM !== (prev.movement || ''));
       var nodeChanged = false;
       var next = Object.assign({}, prev, {
         shotId: sid,
@@ -690,9 +749,18 @@
           var n = state.nodes[i];
           if (String(n.id) === sid) {
             n.data = n.data || {};
-            if (!n.data.lighting_style && next.lighting_style) { n.data.lighting_style = next.lighting_style; nodeChanged = true; }
-            if (!n.data.depth_of_field && next.depth_of_field) { n.data.depth_of_field = next.depth_of_field; nodeChanged = true; }
-            if (!n.data.movement && next.movement) { n.data.movement = next.movement; nodeChanged = true; }
+            if (next.lighting_style && (overwrite ? n.data.lighting_style !== next.lighting_style : !n.data.lighting_style)) {
+              n.data.lighting_style = next.lighting_style;
+              nodeChanged = true;
+            }
+            if (next.depth_of_field && (overwrite ? n.data.depth_of_field !== next.depth_of_field : !n.data.depth_of_field)) {
+              n.data.depth_of_field = next.depth_of_field;
+              nodeChanged = true;
+            }
+            if (next.movement && (overwrite ? n.data.movement !== next.movement : !n.data.movement)) {
+              n.data.movement = next.movement;
+              nodeChanged = true;
+            }
             break;
           }
         }
@@ -708,6 +776,9 @@
 
   function batchInferShots(opts) {
     var o = opts && typeof opts === 'object' ? opts : {};
+    var overwrite = o.overwrite === true;
+    var projectId = resolveProjectId();
+    ui.projectId = projectId;
     var shots = getShotCatalog().map(function (s) {
       var prev = ui.shotsMap[s.shotId] || {};
       return {
@@ -725,30 +796,49 @@
     });
     var localFallback = function () {
       var inferred = shots.map(function (s) {
-        var r = inferPhotographyParamsLocal(s);
+        var r = inferPhotographyParamsLocal(overwrite ? Object.assign({}, s, { lighting_style: '', depth_of_field: '', movement: '' }) : s);
         return {
           shotId: s.shotId,
-          lighting_style: s.lighting_style || r.lighting_style,
-          depth_of_field: s.depth_of_field || r.depth_of_field,
-          movement: s.movement || r.movement,
+          lighting_style: overwrite ? (r.lighting_style || s.lighting_style) : (s.lighting_style || r.lighting_style),
+          depth_of_field: overwrite ? (r.depth_of_field || s.depth_of_field) : (s.depth_of_field || r.depth_of_field),
+          movement: overwrite ? (r.movement || s.movement) : (s.movement || r.movement),
           inferred: r.inferred,
           sources: r.sources,
         };
       });
-      var count = applyBatchInferResults(inferred);
-      ui.statusMessage = '已本地推断并回填 ' + count + ' 个分镜的摄影参数（光影/景深/运镜，不覆盖手填值）';
+      var count = applyBatchInferResults(inferred, { overwrite: overwrite });
+      ui.statusMessage = overwrite
+        ? ('已本地推断并覆盖更新 ' + count + ' 个分镜的摄影参数（光影/景深/运镜）')
+        : ('已本地推断并回填 ' + count + ' 个分镜的摄影参数（光影/景深/运镜，不覆盖手填值）');
       renderModal();
-      return { ok: true, mode: 'local', count: count, results: inferred };
+      return { ok: true, mode: 'local', overwrite: overwrite, projectId: projectId, count: count, results: inferred };
     };
-    if (isFileProtocol() || typeof fetch !== 'function') {
+    var rawSse = getRawBackendInput();
+    var backendBase = resolveBackendBase();
+    if (rawSse && !backendBase) {
+      ui.backendOnline = false;
+      ui.statusMessage = '已拒绝非本机 loopback 后端地址，未发送批量推断请求。';
+      renderModal();
+      return Promise.resolve({ ok: false, blocked: true, error: 'NON_LOOPBACK_BACKEND_REJECTED' });
+    }
+    if (isFileProtocol() && !rawSse) {
       return Promise.resolve(localFallback());
     }
-    return fetch('/api/lighting-presets/batch-infer', {
+    if (!backendBase) {
+      ui.backendOnline = false;
+      ui.statusMessage = '已拒绝非本机 loopback 后端地址，未发送批量推断请求。';
+      renderModal();
+      return Promise.resolve({ ok: false, blocked: true, error: 'NON_LOOPBACK_BACKEND_REJECTED' });
+    }
+    if (typeof fetch !== 'function') {
+      return Promise.resolve(localFallback());
+    }
+    return fetch(backendBase + '/api/lighting-presets/batch-infer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        projectId: ui.projectId,
-        overwrite: o.overwrite === true,
+        projectId: projectId,
+        overwrite: overwrite,
         shots: shots,
       }),
     }).then(function (r) {
@@ -757,10 +847,13 @@
     }).then(function (data) {
       var list = (data && (data.results || data.shots || data.items)) || [];
       if (!data || !data.ok || !Array.isArray(list)) return localFallback();
-      var count = applyBatchInferResults(list);
-      ui.statusMessage = '已从服务端批量推断并回填 ' + count + ' 个分镜的摄影参数（不覆盖手填值）';
+      ui.backendOnline = true;
+      var count = applyBatchInferResults(list, { overwrite: overwrite });
+      ui.statusMessage = overwrite
+        ? ('已从服务端批量推断并覆盖更新 ' + count + ' 个分镜的摄影参数')
+        : ('已从服务端批量推断并回填 ' + count + ' 个分镜的摄影参数（不覆盖手填值）');
       renderModal();
-      return { ok: true, mode: 'server', count: count, results: list };
+      return { ok: true, mode: 'server', overwrite: overwrite, projectId: projectId, count: count, results: list };
     }).catch(function () {
       return localFallback();
     });
@@ -814,8 +907,11 @@
     renderModal();
     syncBadgesOnCanvas();
 
-    if (!isFileProtocol()) {
-      fetch('/api/lighting-presets/shots?projectId=' + encodeURIComponent(ui.projectId))
+    var openProjectId = resolveProjectId();
+    ui.projectId = openProjectId;
+    var openBackendBase = resolveBackendBase();
+    if (openBackendBase && !(isFileProtocol() && !getRawBackendInput())) {
+      fetch(openBackendBase + '/api/lighting-presets/shots?projectId=' + encodeURIComponent(openProjectId))
         .then(function (r) {
           if (!r.ok) throw new Error('offline');
           return r.json();
@@ -870,7 +966,7 @@
   window.ReelNodeLightingPresets = {
     open: openModal,
     close: closeModal,
-    getState: function () { return Object.assign({}, ui); },
+    getState: function () { return Object.assign({}, ui, { projectId: resolveProjectId() }); },
     getCatalog: function () {
       return { keyLights: KEY_LIGHT_PRESETS.slice(), rimLights: RIM_LIGHT_PRESETS.slice() };
     },

@@ -335,6 +335,7 @@
       ...s,
       movement: manualMove,
       lighting: cleanStr(o.lighting || s.lighting || s.lighting_style || ''),
+      depth_of_field: cleanStr(o.depth_of_field || o.depthOfField || s.depth_of_field || s.depthOfField || ''),
       atmosphere: cleanStr(o.atmosphere || s.atmosphere || ''),
     });
     const rawMove = cleanStr(manualMove || inferred.movement || s.camera || s.shotType || s.shot_type || '');
@@ -460,7 +461,7 @@
           warnings.push({ code: 'PROP_SHEET_PROPER_NOUN_STRIPPED', severity: 'warning', category, term, field, message: `道具白模图已剥离${labels[category] || '专有'}名词「${term}」（字段：${field}）` });
         }
       });
-      out = out.replace(/[（(]\s*[)）]/g, '').replace(/[，,、；;]{2,}/g, '，').replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+      out = out.replace(/[（(]\s*[)）]/g, '').replace(/[，,、；;]{2,}/g, '，').replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '').replace(/[ \t]{2,}/g, ' ').trim();
       if (!hasExplicitList && out) {
         const matched = new Set();
         personPatternRes.forEach((pat) => {
@@ -1125,19 +1126,23 @@
       cameraEvolution: cleanStr(sh.cameraEvolution || ''),
     }));
 
+    const engine = cleanStr(opts.engine || block.engine || '').toLowerCase();
+    const alignActual = engine === 'flow' || opts.alignToActualDuration === true;
     const segments = [];
     const shotMappings = [];
     let cursor = 0;
+    const fmtSec = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
 
     shots.forEach((sh, i) => {
       const segCount = Math.max(1, Math.ceil(sh.durationSec / SEGMENT_SEC));
       const partsD = sh.dialogue && segCount > 1 ? splitDialogue(sh.dialogue, segCount) : [sh.dialogue];
       const assigned = [];
       for (let k = 0; k < segCount; k += 1) {
-        const start = cursor;
-        const end = cursor + SEGMENT_SEC;
+        const subDur = alignActual ? sh.durationSec / segCount : SEGMENT_SEC;
+        const start = Math.round(cursor * 1000) / 1000;
+        const end = Math.round((cursor + subDur) * 1000) / 1000;
         cursor = end;
-        const range = `${start}-${end}s`;
+        const range = `${fmtSec(start)}-${fmtSec(end)}s`;
         assigned.push(range);
         const charTxt = sh.characters.join(' ');
         const beatPhases = [
@@ -1230,9 +1235,7 @@
       listedCharacters: opts.disableUnlistedStrip ? undefined : imgListedChars,
       stripSceneAppearance: opts.stripSceneAppearance,
     });
-    const sanitized_image_base = (era === 'ancient' || opts.stripModernProps === true)
-      ? stripModernPropBoilerplate(imageSanitizeReport.text).text
-      : imageSanitizeReport.text;
+    const sanitized_image_base = imageSanitizeReport.text;
     const lockResult = composeImagePromptLocks(sanitized_image_base, first.characters, first.scene, block, { props: firstProps });
     const image_prompt = lockResult.image_prompt;
     const shotLockResults = shots.map((sh) => {
@@ -1303,9 +1306,7 @@
       listedCharacters: opts.disableUnlistedStrip ? undefined : vidListedChars,
       stripSceneAppearance: opts.stripSceneAppearance,
     });
-    const video_prompt = (era === 'ancient' || opts.stripModernProps === true)
-      ? stripModernPropBoilerplate(videoSanitizeReport.text).text
-      : videoSanitizeReport.text;
+    const video_prompt = videoSanitizeReport.text;
 
     const imageContractValidation = validatePromptContracts(image_prompt, {
       kind: 'image',
@@ -1500,7 +1501,111 @@
   };
 
   let currentBlock = JSON.parse(JSON.stringify(PRESET_CLEAN));
+  let activeNodeId = null;
   let showLockCompare = true;
+
+  function formatPropsValue(raw) {
+    if (typeof raw === 'string') return raw;
+    if (Array.isArray(raw)) {
+      return raw
+        .map((p) => (typeof p === 'string' ? p : (p && (p.name || p.propId || p.id)) || ''))
+        .filter(Boolean)
+        .join('，');
+    }
+    return '';
+  }
+
+  function saveCanvasState() {
+    if (typeof saveLocal === 'function') {
+      try { saveLocal(); } catch (_) {}
+    } else if (typeof window !== 'undefined' && typeof window.saveLocal === 'function') {
+      try { window.saveLocal(); } catch (_) {}
+    }
+  }
+
+  function resolveActiveNode() {
+    if (typeof state === 'undefined' || !state || !Array.isArray(state.nodes)) return null;
+    if (activeNodeId !== null && activeNodeId !== undefined && activeNodeId !== '') {
+      const hit = state.nodes.find((n) => n && String(n.id) === String(activeNodeId));
+      if (hit) return hit;
+    }
+    if (typeof selectedIds !== 'undefined' && selectedIds && selectedIds.size === 1) {
+      const onlyId = Array.from(selectedIds)[0];
+      const sel = state.nodes.find((n) => n && String(n.id) === String(onlyId) && (n.type === 'video' || n.type === 'script'));
+      if (sel) return sel;
+    }
+    return null;
+  }
+
+  function loadBlockFromNode(nodeOrId) {
+    let node = nodeOrId;
+    if (typeof nodeOrId === 'string' || typeof nodeOrId === 'number') {
+      node = (typeof state !== 'undefined' && state && Array.isArray(state.nodes))
+        ? state.nodes.find((n) => n && String(n.id) === String(nodeOrId))
+        : null;
+    }
+    if (!node || typeof node !== 'object') return false;
+    activeNodeId = node.id;
+    const d = node.data && typeof node.data === 'object' ? node.data : {};
+    if (d.scene !== undefined) currentBlock.scene = d.scene;
+    if (d.characters !== undefined) currentBlock.characters = d.characters;
+    if (d.bgmPrompt !== undefined) currentBlock.bgmPrompt = d.bgmPrompt;
+    if (d.sfx !== undefined) currentBlock.sfx = d.sfx;
+    if (d.emotionBeat !== undefined) currentBlock.emotionBeat = d.emotionBeat;
+    if (d.era !== undefined) currentBlock.era = d.era;
+    if (d.props !== undefined) currentBlock.props = Array.isArray(d.props) ? JSON.parse(JSON.stringify(d.props)) : d.props;
+    if (d.movement !== undefined) currentBlock.movement = d.movement;
+    if (d.isGridSheet !== undefined) currentBlock.isGridSheet = Boolean(d.isGridSheet);
+    if (d.isStatic !== undefined) currentBlock.isStatic = Boolean(d.isStatic);
+    if (d.endFrameCamera !== undefined) currentBlock.endFrameCamera = d.endFrameCamera;
+    if (d.cameraEvolution !== undefined) currentBlock.cameraEvolution = d.cameraEvolution;
+    if (d.sourceScript !== undefined) currentBlock.sourceScript = d.sourceScript;
+    if (d.sceneProfile && typeof d.sceneProfile === 'object') {
+      currentBlock.sceneProfile = JSON.parse(JSON.stringify(d.sceneProfile));
+    }
+    if (d.characterProfiles && typeof d.characterProfiles === 'object') {
+      currentBlock.characterProfiles = JSON.parse(JSON.stringify(d.characterProfiles));
+    }
+    if (Array.isArray(d.shots) && d.shots.length > 0) {
+      currentBlock.shots = JSON.parse(JSON.stringify(d.shots));
+    }
+    return true;
+  }
+
+  function persistCurrentBlockToNode(targetNodeOrId) {
+    let target = null;
+    if (targetNodeOrId !== undefined && targetNodeOrId !== null) {
+      if (typeof targetNodeOrId === 'object') target = targetNodeOrId;
+      else if (typeof state !== 'undefined' && state && Array.isArray(state.nodes)) {
+        target = state.nodes.find((n) => n && String(n.id) === String(targetNodeOrId)) || null;
+      }
+    } else {
+      target = resolveActiveNode();
+    }
+    if (!target || typeof target !== 'object') return { ok: false, persisted: false };
+    activeNodeId = target.id;
+    const d = target.data || (target.data = {});
+    const scalarKeys = ['scene', 'characters', 'bgmPrompt', 'sfx', 'emotionBeat', 'era', 'movement', 'sourceScript', 'endFrameCamera', 'cameraEvolution'];
+    scalarKeys.forEach((k) => {
+      if (currentBlock[k] !== undefined) d[k] = currentBlock[k];
+    });
+    if (currentBlock.props !== undefined) {
+      d.props = Array.isArray(currentBlock.props) ? JSON.parse(JSON.stringify(currentBlock.props)) : currentBlock.props;
+    }
+    if (currentBlock.isGridSheet !== undefined) d.isGridSheet = Boolean(currentBlock.isGridSheet);
+    if (currentBlock.isStatic !== undefined) d.isStatic = Boolean(currentBlock.isStatic);
+    if (currentBlock.sceneProfile && typeof currentBlock.sceneProfile === 'object') {
+      d.sceneProfile = JSON.parse(JSON.stringify(currentBlock.sceneProfile));
+    }
+    if (currentBlock.characterProfiles && typeof currentBlock.characterProfiles === 'object') {
+      d.characterProfiles = JSON.parse(JSON.stringify(currentBlock.characterProfiles));
+    }
+    if (Array.isArray(currentBlock.shots)) {
+      d.shots = JSON.parse(JSON.stringify(currentBlock.shots));
+    }
+    saveCanvasState();
+    return { ok: true, persisted: true, nodeId: target.id };
+  }
 
   function copyText(text, label) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1551,6 +1656,9 @@
             <div class="hb-field"><label>角色动作表情</label><input class="hb-input" data-hb-field="action" value="${safeAttr(sh.action)}"></div>
             <div class="hb-field"><label>对白</label><input class="hb-input" data-hb-field="dialogue" value="${safeAttr(sh.dialogue)}"></div>
             <div class="hb-field"><label>氛围</label><input class="hb-input" data-hb-field="atmosphere" value="${safeAttr(sh.atmosphere)}"></div>
+            <div class="hb-field"><label>尾帧机位 (endFrameCamera)</label><input class="hb-input" data-hb-field="endFrameCamera" value="${safeAttr(sh.endFrameCamera || '')}" placeholder="例：特写落点"></div>
+            <div class="hb-field"><label>运镜演化 (cameraEvolution)</label><input class="hb-input" data-hb-field="cameraEvolution" value="${safeAttr(sh.cameraEvolution || '')}" placeholder="例：由中景缓推至面部特写"></div>
+            <div class="hb-field"><label>单镜道具 (props)</label><input class="hb-input" data-hb-field="props" value="${safeAttr(formatPropsValue(sh.props))}" placeholder="例：折扇，玉佩"></div>
           </div>
         </div>
       `;
@@ -1594,7 +1702,7 @@
             <option value="modern"${currentBlock.era === 'modern' ? ' selected' : ''}>现代 (modern)</option>
           </select>
         </div>
-        <div class="hb-field"><label>道具 (props，逗号分隔或 JSON)</label><input class="hb-input" id="hbMetaProps" value="${safeAttr(typeof currentBlock.props === 'string' ? currentBlock.props : (Array.isArray(currentBlock.props) ? currentBlock.props.map((p) => (typeof p === 'string' ? p : p.name)).join('，') : ''))}" placeholder="例：玉佩，折扇"></div>
+        <div class="hb-field"><label>道具 (props，逗号分隔或 JSON)</label><input class="hb-input" id="hbMetaProps" value="${safeAttr(formatPropsValue(currentBlock.props))}" placeholder="例：玉佩，折扇"></div>
         <div class="hb-field">
           <label>运镜类型 (movement)</label>
           <select class="hb-input" id="hbMetaMovement">
@@ -1713,10 +1821,12 @@
 
     body.querySelector('#btnHbPresetClean')?.addEventListener('click', () => {
       currentBlock = JSON.parse(JSON.stringify(PRESET_CLEAN));
+      persistCurrentBlockToNode();
       renderModal();
     });
     body.querySelector('#btnHbPresetWarn')?.addEventListener('click', () => {
       currentBlock = JSON.parse(JSON.stringify(PRESET_VIOLATION));
+      persistCurrentBlockToNode();
       renderModal();
     });
     body.querySelector('#btnHbAddShot')?.addEventListener('click', () => {
@@ -1728,6 +1838,7 @@
         atmosphere: '环境光稳定',
         durationSec: 4,
       });
+      persistCurrentBlockToNode();
       renderModal();
     });
     body.querySelector('#btnCopyImgPrompt')?.addEventListener('click', () => copyText(res.image_prompt, 'image_prompt'));
@@ -1744,6 +1855,7 @@
       body.querySelector(id)?.addEventListener('change', (e) => {
         if (!currentBlock.sceneProfile) currentBlock.sceneProfile = {};
         currentBlock.sceneProfile[key] = e.target.value;
+        persistCurrentBlockToNode();
         renderModal();
       });
     };
@@ -1758,6 +1870,7 @@
           if (!currentBlock.characterProfiles) currentBlock.characterProfiles = {};
           if (!currentBlock.characterProfiles[cname]) currentBlock.characterProfiles[cname] = {};
           currentBlock.characterProfiles[cname][field] = e.target.value;
+          persistCurrentBlockToNode();
           renderModal();
         });
       });
@@ -1766,6 +1879,7 @@
     const bindMeta = (id, key) => {
       body.querySelector(id)?.addEventListener('change', (e) => {
         currentBlock[key] = e.target.value;
+        persistCurrentBlockToNode();
         renderModal();
       });
     };
@@ -1780,10 +1894,12 @@
     bindMeta('#hbMetaMovement', 'movement');
     body.querySelector('#hbMetaGridSheet')?.addEventListener('change', (e) => {
       currentBlock.isGridSheet = Boolean(e.target.checked);
+      persistCurrentBlockToNode();
       renderModal();
     });
     body.querySelector('#hbMetaIsStatic')?.addEventListener('change', (e) => {
       currentBlock.isStatic = Boolean(e.target.checked);
+      persistCurrentBlockToNode();
       renderModal();
     });
 
@@ -1793,14 +1909,21 @@
         inp.addEventListener('change', (e) => {
           const field = e.target.getAttribute('data-hb-field');
           currentBlock.shots[idx][field] = field === 'durationSec' ? Number(e.target.value) : e.target.value;
+          persistCurrentBlockToNode();
           renderModal();
         });
       });
     });
   }
 
-  function openModal() {
+  function openModal(nodeOrId) {
     const modal = document.getElementById('huobaoPromptModal');
+    if (nodeOrId !== undefined && nodeOrId !== null) {
+      loadBlockFromNode(nodeOrId);
+    } else {
+      const autoNode = resolveActiveNode();
+      if (autoNode) loadBlockFromNode(autoNode);
+    }
     if (!modal) return;
     modal.classList.add('open');
     renderModal();
@@ -1824,16 +1947,46 @@
       <div class="hb-field"><label>BGM 提示 (bgmPrompt)</label><input class="hb-input" id="inspHbBgm" value="${safeAttr(data.bgmPrompt || '')}" placeholder="例：低频悬疑弦乐，渐强后留白"></div>
       <div class="hb-field"><label>音效 (sfx)</label><input class="hb-input" id="inspHbSfx" value="${safeAttr(data.sfx || '')}" placeholder="例：脚步声、雨滴声"></div>
       <div class="hb-field"><label>情绪落点 (emotionBeat)</label><input class="hb-input" id="inspHbEmotion" value="${safeAttr(data.emotionBeat || '')}" placeholder="例：强度 7/10 · 警惕、对峙"></div>
+      <div class="hb-field">
+        <label>时代背景 (era)</label>
+        <select class="hb-input" id="inspHbEra">
+          <option value=""${!data.era ? ' selected' : ''}>自动检测</option>
+          <option value="ancient"${data.era === 'ancient' ? ' selected' : ''}>古装 (ancient)</option>
+          <option value="modern"${data.era === 'modern' ? ' selected' : ''}>现代 (modern)</option>
+        </select>
+      </div>
+      <div class="hb-field"><label>道具 (props)</label><input class="hb-input" id="inspHbProps" value="${safeAttr(formatPropsValue(data.props))}" placeholder="例：玉佩，折扇"></div>
+      <div class="hb-field">
+        <label>运镜类型 (movement)</label>
+        <select class="hb-input" id="inspHbMovement">
+          <option value=""${!data.movement ? ' selected' : ''}>自动推断</option>
+          <option value="static"${data.movement === 'static' ? ' selected' : ''}>static 固定</option>
+          <option value="push"${data.movement === 'push' ? ' selected' : ''}>push 推镜</option>
+          <option value="pull"${data.movement === 'pull' ? ' selected' : ''}>pull 拉镜</option>
+          <option value="pan"${data.movement === 'pan' ? ' selected' : ''}>pan 摇/移镜</option>
+          <option value="orbit"${data.movement === 'orbit' ? ' selected' : ''}>orbit 环绕</option>
+          <option value="handheld"${data.movement === 'handheld' ? ' selected' : ''}>handheld 手持</option>
+        </select>
+      </div>
     `;
     body.appendChild(box);
-    box.querySelector('#inspHbBgm')?.addEventListener('change', (e) => { data.bgmPrompt = e.target.value; });
-    box.querySelector('#inspHbSfx')?.addEventListener('change', (e) => { data.sfx = e.target.value; });
-    box.querySelector('#inspHbEmotion')?.addEventListener('change', (e) => { data.emotionBeat = e.target.value; });
+    const bindInspField = (id, key) => {
+      box.querySelector(id)?.addEventListener('change', (e) => {
+        data[key] = e.target.value;
+        if (activeNodeId !== null && String(activeNodeId) === String(sel.id)) {
+          currentBlock[key] = data[key];
+        }
+        saveCanvasState();
+      });
+    };
+    bindInspField('#inspHbBgm', 'bgmPrompt');
+    bindInspField('#inspHbSfx', 'sfx');
+    bindInspField('#inspHbEmotion', 'emotionBeat');
+    bindInspField('#inspHbEra', 'era');
+    bindInspField('#inspHbProps', 'props');
+    bindInspField('#inspHbMovement', 'movement');
     box.querySelector('#btnInspOpenHuobao')?.addEventListener('click', () => {
-      if (data.bgmPrompt) currentBlock.bgmPrompt = data.bgmPrompt;
-      if (data.sfx) currentBlock.sfx = data.sfx;
-      if (data.emotionBeat) currentBlock.emotionBeat = data.emotionBeat;
-      openModal();
+      openModal(sel.id);
     });
   }
 
@@ -1875,6 +2028,15 @@
     isStaticCamera,
     openModal,
     closeModal,
+    renderModal,
+    loadBlockFromNode,
+    persistCurrentBlockToNode,
+    getCurrentBlock: () => JSON.parse(JSON.stringify(currentBlock)),
+    setCurrentBlock: (next, nodeOrId) => {
+      if (next && typeof next === 'object') currentBlock = JSON.parse(JSON.stringify(next));
+      if (nodeOrId !== undefined) persistCurrentBlockToNode(nodeOrId);
+      return JSON.parse(JSON.stringify(currentBlock));
+    },
     PRESET_CLEAN,
     PRESET_VIOLATION,
     RULES: {

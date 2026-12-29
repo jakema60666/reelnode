@@ -1159,6 +1159,21 @@
     var mergeExisting = mergeEl ? Boolean(mergeEl.checked) : true;
     var built = buildCanvasNodesFromCurrent(mergeExisting);
 
+    if (!mergeExisting) {
+      if (typeof window !== 'undefined' && typeof window.confirmReplaceCanvasState === 'function') {
+        if (!window.confirmReplaceCanvasState('覆盖导入结构化剧本')) return false;
+      } else if (typeof clearAllActivePolls === 'function') {
+        clearAllActivePolls();
+      } else if (typeof activePolls === 'object' && activePolls) {
+        Object.keys(activePolls).forEach(function (k) {
+          if (activePolls[k] && activePolls[k].timer) {
+            try { clearInterval(activePolls[k].timer); } catch (_err) { /* ignore */ }
+          }
+          delete activePolls[k];
+        });
+      }
+    }
+
     if (typeof pushHistory === 'function') pushHistory();
     if (mergeExisting) {
       state.nodes = state.nodes.concat(built.nodes);

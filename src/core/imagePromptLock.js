@@ -1871,6 +1871,16 @@ function cleanupPunctuation(text) {
     .trim();
 }
 
+const DEFAULT_PLACEHOLDER_CHAR_NAMES = new Set(['角色', '场景', '道具', '四视图', '锚点', '未命名', '默认角色']);
+
+function normalizeKnownCharacterName(raw) {
+  const s = stripAt(typeof raw === 'string' ? raw : (raw?.name || ''))
+    .replace(/\s*[·\-]\s*角色卡.*$/, '')
+    .trim();
+  if (!s || DEFAULT_PLACEHOLDER_CHAR_NAMES.has(s)) return '';
+  return s;
+}
+
 /**
  * Strips clauses that mention characters present in knownCharacters but absent
  * from listedCharacters. Lock blocks are shielded and never modified.
@@ -1884,7 +1894,7 @@ export function stripUnlistedCharacterClauses(text = '', opts = {}) {
   );
   const known = uniqueStrings(
     (Array.isArray(opts.knownCharacters) ? opts.knownCharacters : [])
-      .map((c) => stripAt(typeof c === 'string' ? c : (c?.name || '')))
+      .map(normalizeKnownCharacterName)
       .filter(Boolean),
   );
   const unlisted = known.filter((name) => !listed.has(normalizeKey(name)));
