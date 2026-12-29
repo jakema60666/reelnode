@@ -13,7 +13,7 @@ Read these first before making changes:
   - Use atomic temp-file + `renameSync` writes for persisted JSON state and rendered MP4 outputs.
   - Use pure `execFile` argv arrays for `ffmpeg`/`ffprobe` (zero shell interpolation).
   - Use `escapeHtml()` on every dynamic string rendered into HTML.
-- **No Unwanted Artifacts**: Do not create `.zip` archives. CI lives in `.github/workflows/ci-and-release.yml`.
+- **No Unwanted Artifacts**: Do not create `.zip` archives. CI lives in `.github/workflows/ci-and-release.yml` (ubuntu/windows/docker verdict) plus `.github/workflows/ci-mac.yml` (macOS, non-blocking separate workflow).
 - **Host Placeholders**: Use `http://<host>:8787` in docs and `LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.')` in code/tests.
 
 ## Verify Before Finishing

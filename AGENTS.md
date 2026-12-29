@@ -42,4 +42,4 @@ Start services:
 - Detailed Agent protocol & all 39 MCP tools: [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) / [`AGENT_RUNBOOK.zh-CN.md`](AGENT_RUNBOOK.zh-CN.md)
 - Copy-ready MCP client configs: [`AGENT_MCP_SETUP.md`](AGENT_MCP_SETUP.md)
 - Browser bridge MV3 extension: [`chrome-companion/README.md`](chrome-companion/README.md)
-- Repo conventions: strict ESM (`.mjs`), modular frontend (`reelnode-mvp.html`, `canvas/mvp-*.js`, `canvas/mvp-styles.css`, `canvas/studio-r18.*`), `ReelNode` / `reelnode-companion` naming only, no `.zip` archives; CI lives in `.github/workflows/ci-and-release.yml`.
+- Repo conventions: strict ESM (`.mjs`), modular frontend (`reelnode-mvp.html`, `canvas/mvp-*.js`, `canvas/mvp-styles.css`, `canvas/studio-r18.*`), `ReelNode` / `reelnode-companion` naming only, no `.zip` archives; CI lives in `.github/workflows/ci-and-release.yml` (ubuntu/windows/docker verdict) plus `.github/workflows/ci-mac.yml` (macOS, non-blocking separate workflow).
