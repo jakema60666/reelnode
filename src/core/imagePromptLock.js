@@ -19,6 +19,7 @@
  */
 
 import { ANTI_SPLIT_NEGATIVE_PROMPT } from './protocolPromptCompiler.js';
+import { inferPhotographyParams } from './lightingPresets.js';
 export { ANTI_SPLIT_NEGATIVE_PROMPT };
 
 export const CHAR_LOCK_BLOCK_REGEX = /\[\[CHAR_LOCK:[\s\S]*?\]\]/gi;
@@ -996,9 +997,122 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const PROP_SHEET_BACKGROUNDS = Object.freeze({
+  neutral_light_gray: Object.freeze({
+    key: 'neutral_light_gray',
+    label: '中性浅灰',
+    zh: '单一无缝中性浅灰棚拍背景（浅灰纯色无渐变，避免白色与透明道具融边）',
+    en: 'neutral light gray seamless studio backdrop',
+  }),
+  dark_gray: Object.freeze({
+    key: 'dark_gray',
+    label: '中性深灰',
+    zh: '单一无缝中性深灰棚拍背景（高对比纯色无渐变，突出浅色与半透明道具轮廓）',
+    en: 'neutral dark gray seamless studio backdrop',
+  }),
+  white: Object.freeze({
+    key: 'white',
+    label: '纯白',
+    zh: '单一无缝纯白棚拍背景',
+    en: 'pure white seamless studio backdrop',
+  }),
+});
+
+function resolvePropSheetBackground(rawBg = '') {
+  const s = cleanStr(rawBg).toLowerCase();
+  if (!s) return PROP_SHEET_BACKGROUNDS.neutral_light_gray;
+  if (/(?:dark|charcoal|深灰|深色|黑灰)/.test(s)) return PROP_SHEET_BACKGROUNDS.dark_gray;
+  if (/(?:white|纯白|^白$)/.test(s)) return PROP_SHEET_BACKGROUNDS.white;
+  return PROP_SHEET_BACKGROUNDS.neutral_light_gray;
+}
+
+function normalizeAliasList(rawAliases) {
+  if (!rawAliases) return [];
+  if (Array.isArray(rawAliases)) return uniqueStrings(rawAliases.map(stripAt).filter(Boolean));
+  if (typeof rawAliases === 'object') {
+    const out = [];
+    for (const [k, v] of Object.entries(rawAliases)) {
+      if (Array.isArray(v)) out.push(...v.map(stripAt).filter(Boolean));
+      else if (typeof v === 'string') out.push(stripAt(v));
+      if (k && typeof k === 'string') out.push(stripAt(k));
+    }
+    return uniqueStrings(out.filter(Boolean));
+  }
+  return [];
+}
+
+const PROP_SHEET_QUOTED_DIALOGUE_RE = /[“「『"]([^”」』"\n]+)[”」』"]/g;
+const PROP_SHEET_NON_PERSON_PREFIX_RE = /^(?:破旧|古老|金色|银色|黑色|白色|红色|青铜|乌黑|光滑|沉重|锋利|精致|残破|崭新|神秘|透明|玻璃|纯白|深灰|浅灰|陶瓷|木质|铁质|铜质|玉石|竹制|布制|皮质|金属|塑料|发亮|生锈|沾血|磨损|带盖|双耳|雕花|镂空|刻字|泛黄|陈旧|小巧|巨大|微型|长柄|短柄|圆形|方形|扁平|青白|暗金|暗红|墨绿|深蓝|浅蓝|木制|石质|破损|完整|古老|传世|旧式|新式|古董|便携|折叠|复古|现代|古代|黄铜|玄铁|翡翠|琉璃|水晶|白玉|青玉|红木|紫檀|竹木|粗糙|细腻|冰冷|温润|半透|纯色|花纹)$/;
+const PROP_SHEET_PERSON_PATTERN_RES = Object.freeze([
+  /(?:掌门|长老|师兄|师姐|师弟|师妹|师父|师傅|公子|小姐|少爷|夫人|老爷|大人|老板|先生|女士|总管|管事|侍卫|士兵|丫鬟|少年|少女|男子|女子|老者|老翁|老妇)/g,
+  /(?:^|[，,。；;\s])([\u4e00-\u9fff]{2,3})(?:说|道|喊|笑|冷笑|低语|拿着|握着|手持|捧着|递给|交出)/g,
+]);
+
+function stripQuotedDialogueFromText(text, field, warnings, strippedTerms) {
+  let out = cleanStr(text);
+  if (!out) return out;
+  out = out.replace(PROP_SHEET_QUOTED_DIALOGUE_RE, (full, inner) => {
+    const cleaned = cleanStr(inner);
+    strippedTerms.push({ category: 'dialogue', term: cleaned || full, field });
+    warnings.push({
+      code: 'PROP_SHEET_DIALOGUE_STRIPPED',
+      severity: 'warning',
+      category: 'dialogue',
+      term: cleaned || full,
+      field,
+      message: `道具白模图已自动剔除引号台词「${cleaned || full}」（字段：${field}）`,
+    });
+    return '';
+  });
+  return out
+    .replace(/(?:说道|说|道|喊道|低语|问|答)[:：]\s*$/g, '')
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s：:]+|[，,、；;\s：:]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function scanHeuristicPersonPatterns(text, field, warnings, hasExplicitList) {
+  const src = cleanStr(text);
+  if (!src) return;
+  const matched = new Set();
+  for (const pat of PROP_SHEET_PERSON_PATTERN_RES) {
+    const re = new RegExp(pat.source, pat.flags);
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      const token = cleanStr(m[1] || m[0]);
+      if (!token || PROP_SHEET_NON_PERSON_PREFIX_RE.test(token)) continue;
+      matched.add(token);
+    }
+  }
+  const possMatch = field === 'name' ? /^([\u4e00-\u9fff]{2,3})的/.exec(src) : null;
+  if (possMatch && !PROP_SHEET_NON_PERSON_PREFIX_RE.test(possMatch[1])) {
+    matched.add(possMatch[1]);
+  }
+  if (matched.size > 0 && !hasExplicitList) {
+    for (const term of matched) {
+      warnings.push({
+        code: 'PROP_SHEET_POSSIBLE_PROPER_NOUN',
+        severity: 'warning',
+        category: 'heuristic_person',
+        term,
+        field,
+        message: `未提供角色/别名名单时，道具白模图检测到疑似人名或称谓「${term}」（字段：${field}），建议核验或传入 characterNames/aliases`,
+      });
+    }
+  }
+}
+
 function stripNamesFromText(text, namedEntries, field, warnings, strippedTerms) {
   let out = cleanStr(text);
   if (!out || !namedEntries.length) return out;
+  const categoryLabels = {
+    character: '角色',
+    alias: '别名',
+    place: '地点',
+    org: '组织',
+  };
   for (const { category, term } of namedEntries) {
     const re = new RegExp(escapeRegExp(term), 'gi');
     if (re.test(out)) {
@@ -1010,7 +1124,7 @@ function stripNamesFromText(text, namedEntries, field, warnings, strippedTerms) 
         category,
         term,
         field,
-        message: `道具白模图已剥离${category === 'character' ? '角色' : category === 'place' ? '地点' : '组织'}专有名词「${term}」（字段：${field}）`,
+        message: `道具白模图已剥离${categoryLabels[category] || '专有'}名词「${term}」（字段：${field}）`,
       });
     }
   }
@@ -1024,8 +1138,10 @@ function stripNamesFromText(text, namedEntries, field, warnings, strippedTerms) 
 
 /**
  * Builds a prop white-model reference sheet prompt with proper-noun isolation
- * (strips characterNames / placeNames / orgNames and emits warnings) and strict
- * zero-support-surface constraints (no tabletop, floor, shadow, reflection, bokeh).
+ * (strips characterNames / aliases / placeNames / orgNames + quoted dialogue,
+ * emits warnings), baseline isolation when no name lists are passed, configurable
+ * studio background (default neutral light gray to avoid white/transparent prop
+ * edge blending), and strict zero-support-surface constraints.
  * Never labels a solo prop sheet as "次要环境元素".
  */
 export function buildPropSheetPromptDetailed(prop = {}, opts = {}) {
@@ -1033,6 +1149,10 @@ export function buildPropSheetPromptDetailed(prop = {}, opts = {}) {
     ...(Array.isArray(opts.characterNames) ? opts.characterNames : []),
     ...(Array.isArray(prop.characterNames) ? prop.characterNames : []),
   ].map(stripAt));
+  const aliases = uniqueStrings([
+    ...normalizeAliasList(opts.aliases),
+    ...normalizeAliasList(prop.aliases),
+  ]);
   const placeNames = uniqueStrings([
     ...(Array.isArray(opts.placeNames) ? opts.placeNames : []),
     ...(Array.isArray(prop.placeNames) ? prop.placeNames : []),
@@ -1042,41 +1162,72 @@ export function buildPropSheetPromptDetailed(prop = {}, opts = {}) {
     ...(Array.isArray(prop.orgNames) ? prop.orgNames : []),
   ].map(stripAt));
 
+  const hasExplicitList = (characterNames.length + aliases.length + placeNames.length + orgNames.length) > 0;
   const namedEntries = [
     ...characterNames.map((term) => ({ category: 'character', term })),
+    ...aliases.map((term) => ({ category: 'alias', term })),
     ...placeNames.map((term) => ({ category: 'place', term })),
     ...orgNames.map((term) => ({ category: 'org', term })),
   ].sort((a, b) => b.term.length - a.term.length);
 
+  const bg = resolvePropSheetBackground(opts.background ?? opts.bgColor ?? prop.background ?? '');
   const warnings = [];
   const strippedTerms = [];
 
+  if (!hasExplicitList) {
+    warnings.push({
+      code: 'PROP_SHEET_NO_ISOLATION_LIST',
+      severity: 'warning',
+      message: '未传入角色/别名/地点/组织名单；已启用基础隔离（自动剥离引号台词并检测疑似人名模式），建议补充 characterNames/aliases/placeNames/orgNames',
+    });
+  }
+
+  const sanitizeField = (val, field) => {
+    const noDialogue = stripQuotedDialogueFromText(val, field, warnings, strippedTerms);
+    const stripped = stripNamesFromText(noDialogue, namedEntries, field, warnings, strippedTerms);
+    if (!hasExplicitList && stripped) {
+      scanHeuristicPersonPatterns(stripped, field, warnings, hasExplicitList);
+    }
+    return stripped;
+  };
+
   const sanitizedProp = {
     ...prop,
-    name: stripNamesFromText(prop.name || prop.propId || prop.id || '', namedEntries, 'name', warnings, strippedTerms),
-    material: stripNamesFromText(prop.material || '', namedEntries, 'material', warnings, strippedTerms),
-    color: stripNamesFromText(prop.color || '', namedEntries, 'color', warnings, strippedTerms),
-    size: stripNamesFromText(prop.size || prop.scale || '', namedEntries, 'size', warnings, strippedTerms),
-    wear: stripNamesFromText(prop.wear || prop.condition || '', namedEntries, 'wear', warnings, strippedTerms),
+    name: sanitizeField(prop.name || prop.propId || prop.id || '', 'name'),
+    material: sanitizeField(prop.material || '', 'material'),
+    color: sanitizeField(prop.color || '', 'color'),
+    size: sanitizeField(prop.size || prop.scale || '', 'size'),
+    wear: sanitizeField(prop.wear || prop.condition || '', 'wear'),
   };
-  const description = stripNamesFromText(
+  const description = sanitizeField(
     prop.description || prop.notes || prop.extra || '',
-    namedEntries,
     'description',
-    warnings,
-    strippedTerms,
   );
+
+  if (bg.key === 'white') {
+    const probe = [sanitizedProp.name, sanitizedProp.material, sanitizedProp.color, description].join(' ');
+    if (/(?:白|透明|玻璃|水晶|冰|瓷白|雪|白玉|羊脂|琉璃)/.test(probe)) {
+      warnings.push({
+        code: 'PROP_SHEET_WHITE_BG_CONTRAST_RISK',
+        severity: 'warning',
+        message: '白色/浅色/透明道具使用纯白背景易发生融边，建议改用中性浅灰（neutral_light_gray）或中性深灰（dark_gray）背景',
+      });
+    }
+  }
 
   const lock = resolvePropLock(sanitizedProp);
   const propLabel = lock.name || '未命名道具';
   const lines = [
     ...(lock.block ? [lock.block] : []),
-    `单一无缝纯白棚拍背景单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${lock.material || '待填'}，颜色${lock.color || '待填'}，尺寸${lock.size || '待填'}${lock.wear ? `，磨损${lock.wear}` : ''}${description ? `，特征：${description}` : ''}。No text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
+    `${bg.zh}单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${lock.material || '待填'}，颜色${lock.color || '待填'}，尺寸${lock.size || '待填'}${lock.wear ? `，磨损${lock.wear}` : ''}${description ? `，特征：${description}` : ''}。${bg.en}, no text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
   ];
 
   return {
     prompt: lines.join('\n'),
     lock,
+    background: bg.key,
+    backgroundLabel: bg.label,
+    baselineIsolationOnly: !hasExplicitList,
     warnings,
     strippedTerms,
   };
@@ -1434,7 +1585,15 @@ const LAST_FRAME_EVOLUTION_MATRIX = Object.freeze({
  */
 export function buildLastFramePrompt(shot = {}, opts = {}) {
   const s = shot && typeof shot === 'object' ? shot : {};
-  const rawMove = cleanStr(opts.movement || s.movement || s.camera || s.shotType || s.shot_type || '');
+  const manualMove = cleanStr(opts.movement || s.movement || '');
+  const inferredPhoto = inferPhotographyParams({
+    ...s,
+    movement: manualMove,
+    lighting: cleanStr(opts.lighting || s.lighting || s.lighting_style || ''),
+    depth_of_field: cleanStr(opts.depth_of_field || opts.depthOfField || s.depth_of_field || s.depthOfField || ''),
+    atmosphere: cleanStr(opts.atmosphere || s.atmosphere || ''),
+  });
+  const rawMove = cleanStr(manualMove || inferredPhoto.movement || s.camera || s.shotType || s.shot_type || '');
   const movement = normalizeMovementType(rawMove);
   const durRaw = Number(opts.durationSec ?? s.durationSec ?? s.duration ?? 4);
   const durationSec = Number.isFinite(durRaw) && durRaw > 0 ? durRaw : 4;
@@ -1462,7 +1621,7 @@ export function buildLastFramePrompt(shot = {}, opts = {}) {
     ? uniqueStrings(s.characters.map((c) => (typeof c === 'string' ? c : c?.name || '')).filter(Boolean))
     : [];
   const endAction = cleanStr(opts.endAction || s.endAction || s.exitAction || s.action || s.firstFrameAction || '');
-  const lighting = cleanStr(opts.lighting || s.lighting || s.lighting_style || s.atmosphere || '');
+  const lighting = cleanStr(opts.lighting || s.lighting || s.lighting_style || inferredPhoto.lighting_style || s.atmosphere || '');
 
   const lines = [
     '[尾帧静态画面 / last_frame_prompt]',
@@ -1479,11 +1638,20 @@ export function buildLastFramePrompt(shot = {}, opts = {}) {
   ];
 
   const refCount = Number.isFinite(Number(opts.refCount)) ? Number(opts.refCount) : (chars.length + (sceneText ? 1 : 0) + (firstPrompt ? 1 : 0));
-  const propCount = Array.isArray(opts.propLocks)
-    ? opts.propLocks.length
-    : (Array.isArray(s.props) ? s.props.length : 0);
+  const propList = Array.isArray(opts.propLocks) && opts.propLocks.length > 0
+    ? opts.propLocks
+    : Array.isArray(opts.props)
+      ? opts.props
+      : (Array.isArray(s.props) ? s.props : []);
+  const propNames = uniqueStrings(
+    propList
+      .map((p) => (typeof p === 'string' ? stripAt(p) : stripAt(p?.name || p?.propId || p?.id || '')))
+      .filter(Boolean)
+  );
+  const propCount = propList.length;
   const contractLines = getPromptContractLines('image', {
     propCount,
+    propNames,
     refCount,
     isGridSheet: isGridSheetContext({ ...opts, camera: rawMove }),
     era: opts.era || s.era || '',
@@ -1501,6 +1669,8 @@ export function buildLastFramePrompt(shot = {}, opts = {}) {
     startCamera,
     endCamera,
     locksPreserved,
+    propNames,
+    photographyParams: inferredPhoto,
     prompt: lines.join('\n'),
   };
 }
@@ -1633,5 +1803,295 @@ export function validatePromptContracts(text = '', opts = {}) {
     checks,
     warnings,
     missingCodes: warnings.map((w) => w.code),
+  };
+}
+
+/* ---------------------------------------------------------------------------
+ * Frame Prompt Sanitizer Suite (C7)
+ * Preserves all [[CHAR_LOCK]] / [[SCENE_LOCK]] / [[PROP_LOCK]] / [[LIGHTING]]
+ * / [[IDENTITY_LOCK]] / [[OUTFIT]] / [[STYLE_PACK]] blocks verbatim via
+ * placeholder shielding before sanitizing body text.
+ * ------------------------------------------------------------------------- */
+
+const PROTECTED_BLOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi;
+const SANITIZE_HEADER_SKIP_RE = /^(?:\[首帧静态画面|\[尾帧静态画面|出场人物：|画面约束：|道具真实比例铁律|多参考图防分屏|首帧→尾帧运镜演化|BGM：|音效：|情绪落点：|镜头映射：)/;
+const SANITIZE_SCENE_LINE_RE = /^(?:场景锚点：|场景描述：|场景：|背景：)/;
+
+const ORPHAN_POSITION_CLAUSE_RE = /^(?:画面|镜头)?(?:左侧|右侧|左边|右边|前景|后景|中央|角落|身旁|身侧|身后|对面|一旁|其旁|他身旁|她身旁)(?:站着|坐着|立着|蹲着|跪着|倚着|靠着|伫立着|站立着|另有)(?:的)?(?:一人|身影|模糊人影)?[。；，、]?$/;
+const ORPHAN_DANGLING_FRAGMENT_RE = /^(?:站着|坐着|立着|蹲着|和|与|及|跟|面对|面向|看着|望着|对视)(?:[，。；、\s]*)$/;
+const EMPTY_CAST_INTERACTION_RE = /(?:二人对视|两人对视|面对面站立|左侧站着|右侧站着|彼此对视|双方对峙)/;
+
+const SCENE_APPEARANCE_FRAGMENT_RES = Object.freeze([
+  /高挺鼻梁|单眼皮|双眼皮|剑眉|柳叶眉|浓眉|左眉尾.{0,4}疤|右眉尾.{0,4}疤|眉尾.{0,4}疤|瓜子脸|方脸|圆脸|下颌线|五官[\u4e00-\u9fff]{1,6}|眼神[\u4e00-\u9fff]{1,6}|眸光[\u4e00-\u9fff]{1,6}/g,
+  /长发披肩|利落短发|高马尾|低马尾|乌黑长发|黑发|白发|短发|长发|鬓角[\u4e00-\u9fff]{0,4}|胡茬/g,
+  /(?:穿着|身穿|身着)[\u4e00-\u9fff]{1,10}(?:衣|袍|衫|裙|装|甲|服|靴|帽)?/g,
+  /一身[\u4e00-\u9fff]{1,8}(?:衣|袍|衫|裙|装|甲|服)/g,
+]);
+
+let _shieldNonce = 0;
+
+function shieldProtectedBlocks(text) {
+  const blocks = [];
+  const tag = `RN_LOCK_${++_shieldNonce}`;
+  const shielded = String(text ?? '').replace(PROTECTED_BLOCK_RE, (m) => {
+    const token = `__${tag}_${blocks.length}__`;
+    blocks.push(m);
+    return token;
+  });
+  return { shielded, blocks, tag };
+}
+
+function restoreProtectedBlocks(text, blocks, tag) {
+  if (!blocks || blocks.length === 0 || !tag) return String(text ?? '');
+  const re = new RegExp(`__${tag}_(\\d+)__`, 'g');
+  return String(text ?? '').replace(re, (_, idx) => blocks[Number(idx)] ?? '');
+}
+
+const ANY_SHIELD_LINE_RE = /^__RN_LOCK_\d+_\d+__$/;
+
+function splitPreservingDelim(text) {
+  return String(text ?? '').split(/(?<=[，。！？；])/).filter((s) => s !== '');
+}
+
+function cleanupPunctuation(text) {
+  return String(text ?? '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/([：:])[，,、；;]+/g, '$1')
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s]+/gm, '')
+    .replace(/[，,、；;]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Strips clauses that mention characters present in knownCharacters but absent
+ * from listedCharacters. Lock blocks are shielded and never modified.
+ */
+export function stripUnlistedCharacterClauses(text = '', opts = {}) {
+  const { shielded, blocks, tag } = shieldProtectedBlocks(text);
+  const listed = new Set(
+    (Array.isArray(opts.listedCharacters) ? opts.listedCharacters : [])
+      .map((c) => normalizeKey(typeof c === 'string' ? c : (c?.name || '')))
+      .filter(Boolean),
+  );
+  const known = uniqueStrings(
+    (Array.isArray(opts.knownCharacters) ? opts.knownCharacters : [])
+      .map((c) => stripAt(typeof c === 'string' ? c : (c?.name || '')))
+      .filter(Boolean),
+  );
+  const unlisted = known.filter((name) => !listed.has(normalizeKey(name)));
+  if (unlisted.length === 0) {
+    return { text: String(text ?? ''), hits: [], removed: [] };
+  }
+
+  const hits = [];
+  const removed = [];
+  const lines = shielded.split('\n').map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || ANY_SHIELD_LINE_RE.test(trimmed) || SANITIZE_HEADER_SKIP_RE.test(trimmed)) {
+      return line;
+    }
+    const prefixMatch = /^([^：:]{1,12}[：:])\s*/.exec(line);
+    const prefix = prefixMatch ? prefixMatch[0] : '';
+    const body = prefix ? line.slice(prefix.length) : line;
+    const clauses = splitPreservingDelim(body);
+    const kept = [];
+    for (const clause of clauses) {
+      const matchedName = unlisted.find((n) => clause.includes(n));
+      if (matchedName) {
+        const cleanedClause = clause.trim();
+        hits.push({ character: matchedName, clause: cleanedClause });
+        removed.push(cleanedClause);
+      } else {
+        kept.push(clause);
+      }
+    }
+    const nextBody = kept.join('').replace(/^[，,、；;\s]+|[，,、；;]+$/g, '').trim();
+    if (prefix && !nextBody) return '';
+    return prefix ? `${prefix}${nextBody}` : nextBody;
+  });
+
+  const restored = restoreProtectedBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag);
+  return { text: cleanupPunctuation(restored), hits, removed: uniqueStrings(removed) };
+}
+
+/**
+ * Strips dangling orphan position clauses left after character removal or
+ * empty-cast scenes. Lock blocks are shielded and never modified.
+ */
+export function stripOrphanPositionClauses(text = '', opts = {}) {
+  const { shielded, blocks, tag } = shieldProtectedBlocks(text);
+  const emptyCast = (Array.isArray(opts.listedCharacters) && opts.listedCharacters.length === 0)
+    || opts.characterCount === 0;
+  const hits = [];
+  const removed = [];
+
+  const lines = shielded.split('\n').map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || ANY_SHIELD_LINE_RE.test(trimmed) || SANITIZE_HEADER_SKIP_RE.test(trimmed)) {
+      return line;
+    }
+    if (/^站位视线[：:]\s*$/.test(trimmed)) {
+      hits.push({ reason: 'empty_blocking_line', clause: trimmed });
+      removed.push(trimmed);
+      return '';
+    }
+    const prefixMatch = /^([^：:]{1,12}[：:])\s*/.exec(line);
+    const prefix = prefixMatch ? prefixMatch[0] : '';
+    const body = prefix ? line.slice(prefix.length) : line;
+    const clauses = splitPreservingDelim(body);
+    const kept = [];
+    for (const clause of clauses) {
+      const cTrim = clause.replace(/[，。！？；\s]+$/g, '').trim();
+      const fullTrim = clause.trim();
+      if (!cTrim) continue;
+      const isOrphan = ORPHAN_POSITION_CLAUSE_RE.test(fullTrim)
+        || ORPHAN_POSITION_CLAUSE_RE.test(cTrim)
+        || ORPHAN_DANGLING_FRAGMENT_RE.test(cTrim)
+        || (emptyCast && EMPTY_CAST_INTERACTION_RE.test(cTrim));
+      if (isOrphan) {
+        hits.push({ reason: emptyCast && EMPTY_CAST_INTERACTION_RE.test(cTrim) ? 'empty_cast_interaction' : 'orphan_position', clause: fullTrim });
+        removed.push(fullTrim);
+      } else {
+        kept.push(clause);
+      }
+    }
+    const nextBody = kept.join('').replace(/^[，,、；;\s]+|[，,、；;]+$/g, '').trim();
+    if (prefix && !nextBody) return '';
+    return prefix ? `${prefix}${nextBody}` : nextBody;
+  });
+
+  const restored = restoreProtectedBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag);
+  return { text: cleanupPunctuation(restored), hits, removed: uniqueStrings(removed) };
+}
+
+/**
+ * Strips human appearance/clothing fragments that leak into scene-scoped lines
+ * (or the entire text when target === 'scene' / stripSceneAppearance === true).
+ * Never touches [[CHAR_LOCK]] or character lines.
+ */
+export function stripSceneAppearanceFragments(text = '', opts = {}) {
+  const { shielded, blocks, tag } = shieldProtectedBlocks(text);
+  const wholeScene = opts.target === 'scene' || opts.sceneOnly === true || opts.stripSceneAppearance === true;
+  const hits = [];
+  const removed = [];
+
+  const lines = shielded.split('\n').map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || ANY_SHIELD_LINE_RE.test(trimmed)) return line;
+    const isSceneLine = wholeScene || SANITIZE_SCENE_LINE_RE.test(trimmed);
+    if (!isSceneLine) return line;
+
+    const prefixMatch = /^([^：:]{1,12}[：:])\s*/.exec(line);
+    const prefix = prefixMatch ? prefixMatch[0] : '';
+    let body = prefix ? line.slice(prefix.length) : line;
+    for (const pat of SCENE_APPEARANCE_FRAGMENT_RES) {
+      const re = new RegExp(pat.source, pat.flags);
+      body = body.replace(re, (m) => {
+        hits.push({ fragment: m, line: trimmed });
+        removed.push(m);
+        return '';
+      });
+    }
+    body = body
+      .replace(/[（(][，,、；;\s]*[)）]/g, '')
+      .replace(/[，,、；;]{2,}/g, '，')
+      .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
+      .trim();
+    if (prefix && !body) return `${prefix}待填`;
+    return prefix ? `${prefix}${body}` : body;
+  });
+
+  const restored = restoreProtectedBlocks(lines.join('\n'), blocks, tag);
+  return { text: cleanupPunctuation(restored), hits, removed: uniqueStrings(removed) };
+}
+
+/**
+ * Composite frame prompt sanitizer combining all 4 cleaners while shielding
+ * [[CHAR_LOCK]] / [[SCENE_LOCK]] / [[PROP_LOCK]] / [[LIGHTING]] / [[IDENTITY_LOCK]]
+ * / [[OUTFIT]] / [[STYLE_PACK]] blocks verbatim. Returns cleaned text + hit report.
+ */
+export function sanitizeFramePrompt(text = '', opts = {}) {
+  const original = String(text ?? '');
+  const { shielded, blocks, tag } = shieldProtectedBlocks(original);
+  const era = detectEraFromText(opts.era || '') !== 'unknown'
+    ? detectEraFromText(opts.era)
+    : detectEraFromText(`${opts.contextText || ''} ${shielded}`);
+
+  let working = shielded;
+  const warnings = [];
+
+  // 1. Modern prop boilerplate (auto-strip in ancient era or when explicitly requested)
+  let modernReport = { hits: [], removed: [] };
+  if (era === 'ancient' || opts.stripModernProps === true) {
+    const det = detectModernPropBoilerplate(working);
+    if (det.hasHits) {
+      const stripped = stripModernPropBoilerplate(working);
+      working = stripped.text;
+      modernReport = { hits: det.matches, removed: stripped.removed };
+      warnings.push({
+        code: 'sanitizer_modern_prop_boilerplate',
+        severity: 'warning',
+        hits: stripped.removed,
+        message: `帧提示词清洗器已剥离现代道具套话：${stripped.removed.join('、')}`,
+      });
+    }
+  }
+
+  // 2. Unlisted character clauses
+  const unlistedRes = stripUnlistedCharacterClauses(working, opts);
+  working = unlistedRes.text;
+  if (unlistedRes.removed.length > 0) {
+    warnings.push({
+      code: 'sanitizer_unlisted_character',
+      severity: 'warning',
+      hits: unlistedRes.removed,
+      message: `帧提示词清洗器已剔除未出场角色子句：${unlistedRes.removed.join(' | ')}`,
+    });
+  }
+
+  // 3. Orphan position clauses
+  const orphanRes = stripOrphanPositionClauses(working, opts);
+  working = orphanRes.text;
+  if (orphanRes.removed.length > 0) {
+    warnings.push({
+      code: 'sanitizer_orphan_position',
+      severity: 'warning',
+      hits: orphanRes.removed,
+      message: `帧提示词清洗器已剔除孤立站位句：${orphanRes.removed.join(' | ')}`,
+    });
+  }
+
+  // 4. Scene appearance fragments
+  const sceneAppRes = stripSceneAppearanceFragments(working, opts);
+  working = sceneAppRes.text;
+  if (sceneAppRes.removed.length > 0) {
+    warnings.push({
+      code: 'sanitizer_scene_appearance',
+      severity: 'warning',
+      hits: sceneAppRes.removed,
+      message: `帧提示词清洗器已剔除场景外貌碎片：${sceneAppRes.removed.join('、')}`,
+    });
+  }
+
+  const restored = restoreProtectedBlocks(working, blocks, tag);
+  const totalHits = modernReport.removed.length
+    + unlistedRes.removed.length
+    + orphanRes.removed.length
+    + sceneAppRes.removed.length;
+
+  return {
+    text: restored,
+    changed: restored !== original,
+    era,
+    totalHits,
+    warnings,
+    report: {
+      modernPropBoilerplate: modernReport,
+      unlistedCharacter: { hits: unlistedRes.hits, removed: unlistedRes.removed },
+      orphanPosition: { hits: orphanRes.hits, removed: orphanRes.removed },
+      sceneAppearance: { hits: sceneAppRes.hits, removed: sceneAppRes.removed },
+    },
   };
 }

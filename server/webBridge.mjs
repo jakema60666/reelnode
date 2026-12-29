@@ -14,6 +14,11 @@ import {
   settleGenerationResult,
   verifyBatchConfirmCode,
 } from '../src/core/generationReceipts.js';
+import {
+  ANTI_SPLIT_NEGATIVE_PROMPT,
+  validatePromptContracts,
+  isGridSheetContext,
+} from '../src/core/imagePromptLock.js';
 
 export const ALLOWED_INBOX_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav',
@@ -390,16 +395,108 @@ function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-export function formatClipboardPrompt({ providerLabel, prompt, entityTags = [], cameraSpecs = '', expectedFilename = '' }) {
+export function applyBridgePromptContracts({
+  prompt = '',
+  entityTags = [],
+  references = [],
+  cameraSpecs = '',
+  isGridSheet = undefined,
+  sheetType = undefined,
+  kind = 'image',
+  era = '',
+  propCount = undefined,
+  props = undefined,
+  isStatic = undefined,
+  movement = undefined,
+} = {}) {
+  const rawPrompt = String(prompt || '').trim();
+  const safeTags = Array.isArray(entityTags) ? entityTags.map((t) => String(t).trim()).filter(Boolean) : [];
+  const safeRefs = Array.isArray(references) ? references.filter(Boolean) : [];
+  const refCount = Math.max(safeRefs.length, safeTags.length);
+  const gridSheet = isGridSheetContext({
+    isGridSheet,
+    sheetType,
+    camera: cameraSpecs,
+    prompt: rawPrompt,
+  });
+
+  // Validate contracts BEFORE appending negative prompt line (non-blocking warnings).
+  const contractValidation = validatePromptContracts(rawPrompt, {
+    kind,
+    refCount,
+    isGridSheet: gridSheet,
+    camera: cameraSpecs,
+    ...(era ? { era } : {}),
+    ...(propCount !== undefined ? { propCount } : {}),
+    ...(props !== undefined ? { props } : {}),
+    ...(isStatic !== undefined ? { isStatic } : {}),
+    ...(movement !== undefined ? { movement } : {}),
+  });
+
+  const shouldAppendNegative = refCount > 1 && !gridSheet;
+  const alreadyHasAntiSplit = rawPrompt.toLowerCase().includes(ANTI_SPLIT_NEGATIVE_PROMPT.toLowerCase());
+  const negativePromptApplied = shouldAppendNegative && !alreadyHasAntiSplit;
+  const finalPrompt = negativePromptApplied
+    ? (rawPrompt ? `${rawPrompt}\nNegative prompt: ${ANTI_SPLIT_NEGATIVE_PROMPT}` : `Negative prompt: ${ANTI_SPLIT_NEGATIVE_PROMPT}`)
+    : rawPrompt;
+
+  return {
+    rawPrompt,
+    prompt: finalPrompt,
+    refCount,
+    isGridSheet: gridSheet,
+    shouldAppendNegative,
+    alreadyHasAntiSplit,
+    negativePromptApplied,
+    antiSplitNegativePrompt: shouldAppendNegative ? ANTI_SPLIT_NEGATIVE_PROMPT : '',
+    contractValidation,
+    warnings: contractValidation.warnings,
+  };
+}
+
+export function formatClipboardPrompt({
+  providerLabel,
+  prompt,
+  entityTags = [],
+  references = [],
+  cameraSpecs = '',
+  expectedFilename = '',
+  isGridSheet = undefined,
+  sheetType = undefined,
+  kind = 'image',
+  era = '',
+  propCount = undefined,
+  props = undefined,
+  isStatic = undefined,
+  movement = undefined,
+  includeContractWarnings = false,
+}) {
+  const checked = applyBridgePromptContracts({
+    prompt,
+    entityTags,
+    references,
+    cameraSpecs,
+    isGridSheet,
+    sheetType,
+    kind,
+    era,
+    propCount,
+    props,
+    isStatic,
+    movement,
+  });
   const lines = [
     `[${providerLabel}]`,
-    String(prompt || '').trim(),
+    checked.prompt,
   ];
   if (Array.isArray(entityTags) && entityTags.length > 0) {
     lines.push(`参考主体: ${entityTags.join(' ')}`);
   }
   if (cameraSpecs) {
     lines.push(`镜头参数: ${cameraSpecs}`);
+  }
+  if (includeContractWarnings && checked.warnings.length > 0) {
+    lines.push(`契约告警: ${checked.warnings.map((w) => w.code).join(', ')}`);
   }
   if (expectedFilename) {
     lines.push(`建议保存文件名: ${expectedFilename}`);
@@ -570,6 +667,23 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   const targetId = String(payload.targetId || nodeCheck.value).trim();
   const basisHash = String(payload.basisHash ?? payload.preview?.basisHash ?? '').trim();
   const references = Array.isArray(payload.references) ? payload.references : entityTags;
+  const inferredKind = payload.kind
+    ? String(payload.kind).trim()
+    : ((['mp4', 'mov', 'webm'].includes(ext) || /veo|omni|flow/i.test(resolved.providerId)) ? 'video' : 'image');
+  const contractMeta = applyBridgePromptContracts({
+    prompt,
+    entityTags,
+    references,
+    cameraSpecs,
+    isGridSheet: payload.isGridSheet,
+    sheetType: payload.sheetType,
+    kind: inferredKind,
+    era: payload.era || '',
+    propCount: payload.propCount,
+    props: payload.props,
+    isStatic: payload.isStatic,
+    movement: payload.movement,
+  });
   const params = {
     expectedExt: ext,
     cameraSpecs,
@@ -603,7 +717,12 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
         protocol: 'web_bridge',
         references,
         params,
-        preview: payload.preview,
+        preview: {
+          ...(payload.preview && typeof payload.preview === 'object' ? payload.preview : {}),
+          warnings: contractMeta.warnings,
+          contractValidation: contractMeta.contractValidation,
+          negativePromptApplied: contractMeta.negativePromptApplied,
+        },
         blocked: payload.blocked,
         blockReason: payload.blockReason,
       },
@@ -638,6 +757,10 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       targetUrl: originalJob?.targetUrl || routedUrl,
       expectedFilename: originalJob?.expectedFilename || null,
       inboxDir: dirs.inboxDir,
+      warnings: contractMeta.warnings,
+      contractValidation: contractMeta.contractValidation,
+      negativePromptApplied: contractMeta.negativePromptApplied,
+      antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt,
     };
   }
 
@@ -653,6 +776,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       basisHash: basisHash || null,
       receipt: rcpt,
       diagnostics: rcpt.diagnostics,
+      warnings: contractMeta.warnings,
+      contractValidation: contractMeta.contractValidation,
     };
   }
 
@@ -676,10 +801,14 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     authUserIndex: activeAcc.authUserIndex,
     cdpEndpoint: activeAcc.cdpPort ? `http://127.0.0.1:${activeAcc.cdpPort}` : null,
     status: 'dispatched',
-    prompt,
+    prompt: contractMeta.prompt,
     entityTags,
     cameraSpecs,
     expectedFilename,
+    negativePromptApplied: contractMeta.negativePromptApplied,
+    antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt || null,
+    contractValidation: contractMeta.contractValidation,
+    warnings: contractMeta.warnings,
     createdAt: new Date().toISOString(),
   };
 
@@ -701,8 +830,17 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     providerLabel: job.providerLabel,
     prompt,
     entityTags,
+    references,
     cameraSpecs,
     expectedFilename,
+    isGridSheet: payload.isGridSheet,
+    sheetType: payload.sheetType,
+    kind: inferredKind,
+    era: payload.era || '',
+    propCount: payload.propCount,
+    props: payload.props,
+    isStatic: payload.isStatic,
+    movement: payload.movement,
   });
 
   return {
@@ -718,6 +856,10 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     expectedFilename,
     clipboardText,
     inboxDir: dirs.inboxDir,
+    negativePromptApplied: contractMeta.negativePromptApplied,
+    antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt,
+    contractValidation: contractMeta.contractValidation,
+    warnings: contractMeta.warnings,
   };
 }
 
@@ -1039,6 +1181,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
 
   const strategy = String(options.strategy || 'least-dispatched');
   const results = [];
+  const allWarnings = [];
   let dispatchedCount = 0;
   let duplicateCount = 0;
   for (const jobPayload of jobs) {
@@ -1050,6 +1193,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         error: picked.error,
         dispatchedCount,
         duplicateCount,
+        warnings: allWarnings,
         results,
       };
     }
@@ -1065,8 +1209,13 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         error: res.error,
         dispatchedCount,
         duplicateCount,
+        warnings: allWarnings,
         results,
       };
+    }
+    const itemWarnings = Array.isArray(res.warnings) ? res.warnings : [];
+    for (const w of itemWarnings) {
+      allWarnings.push({ ...w, targetId: res.targetId, nodeId: jobPayload.nodeId || null });
     }
     if (res.status === 'duplicate') {
       duplicateCount += 1;
@@ -1080,6 +1229,9 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         targetId: res.targetId,
         inputHash: res.inputHash,
         expectedFilename: res.expectedFilename || null,
+        negativePromptApplied: res.negativePromptApplied,
+        contractValidation: res.contractValidation,
+        warnings: itemWarnings,
       });
       continue;
     }
@@ -1096,7 +1248,11 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
       routedUrl: res.targetUrl,
       expectedFilename: res.expectedFilename,
       clipboardText: res.clipboardText,
+      negativePromptApplied: res.negativePromptApplied,
+      antiSplitNegativePrompt: res.antiSplitNegativePrompt,
+      contractValidation: res.contractValidation,
+      warnings: itemWarnings,
     });
   }
-  return { ok: true, projectId, strategy, dispatchedCount, duplicateCount, confirmVerification, results };
+  return { ok: true, projectId, strategy, dispatchedCount, duplicateCount, confirmVerification, warnings: allWarnings, results };
 }

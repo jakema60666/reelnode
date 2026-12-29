@@ -204,8 +204,11 @@ import {
   startTimelineExportJob,
   getTimelineExportJob,
   listTimelineExportJobs,
+  cancelTimelineExportJob,
   recoverTimelineExportJobs,
 } from './timelineExport.mjs';
+import { buildLastFramePrompt } from '../src/core/imagePromptLock.js';
+import { inferPhotographyParams } from '../src/core/lightingPresets.js';
 import {
   detectSilenceForMedia,
   planRoughCutForProject,
@@ -280,12 +283,17 @@ const mcpHandlers = {
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
 
+function safeLockKey(scope, projectId = 'default') {
+  const clean = String(projectId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
+  return `${scope}__${clean}`;
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     ...extraHeaders,
   });
   res.end(JSON.stringify(payload));
@@ -352,7 +360,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     });
     return res.end();
   }
@@ -897,11 +905,13 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/asset-library/sync/push' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = pushAssetLibrarySync(config.dataDir, {
-        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'unknown-device',
-        baseRevision: body.baseRevision,
-        changes: Array.isArray(body.changes) ? body.changes : [],
-      });
+      const out = await withProjectLock(lockDir, '_asset_library', () =>
+        pushAssetLibrarySync(config.dataDir, {
+          deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'unknown-device',
+          baseRevision: body.baseRevision,
+          changes: Array.isArray(body.changes) ? body.changes : [],
+        })
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 409), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -910,10 +920,12 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/asset-library/sync/resolve' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = resolveAssetLibraryConflict(config.dataDir, {
-        ...body,
-        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'server',
-      });
+      const out = await withProjectLock(lockDir, '_asset_library', () =>
+        resolveAssetLibraryConflict(config.dataDir, {
+          ...body,
+          deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'server',
+        })
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -931,10 +943,12 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const snapshot = body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : body;
-      const out = importAssetLibrarySnapshot(config.dataDir, snapshot, {
-        mode: body.mode === 'replace' ? 'replace' : 'merge',
-        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'snapshot-import',
-      });
+      const out = await withProjectLock(lockDir, '_asset_library', () =>
+        importAssetLibrarySnapshot(config.dataDir, snapshot, {
+          mode: body.mode === 'replace' ? 'replace' : 'merge',
+          deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'snapshot-import',
+        })
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -948,12 +962,14 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/asset-library' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = upsertAssetLibraryItem(config.dataDir, body, {
-        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || body.updatedByDevice || 'server',
-        expectedRevision: body.expectedRevision,
-        expectedVersion: body.expectedVersion,
-        force: Boolean(body.force),
-      });
+      const out = await withProjectLock(lockDir, '_asset_library', () =>
+        upsertAssetLibraryItem(config.dataDir, body, {
+          deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || body.updatedByDevice || 'server',
+          expectedRevision: body.expectedRevision,
+          expectedVersion: body.expectedVersion,
+          force: Boolean(body.force),
+        })
+      );
       return sendJson(res, out.status || (out.ok ? 201 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -962,11 +978,13 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/asset-library/remove' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = removeAssetLibraryItem(config.dataDir, body.id, {
-        nodes: Array.isArray(body.nodes) ? body.nodes : [],
-        force: Boolean(body.force),
-        deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'server',
-      });
+      const out = await withProjectLock(lockDir, '_asset_library', () =>
+        removeAssetLibraryItem(config.dataDir, body.id, {
+          nodes: Array.isArray(body.nodes) ? body.nodes : [],
+          force: Boolean(body.force),
+          deviceId: body.deviceId || req.headers['x-reelnode-device-id'] || 'server',
+        })
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -974,11 +992,17 @@ const server = http.createServer(async (req, res) => {
   }
   const libDelMatch = url.pathname.match(/^\/api\/asset-library\/([^/]+)$/);
   if (libDelMatch && req.method === 'DELETE') {
-    const itemId = decodeURIComponent(libDelMatch[1]);
-    const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-    const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || 'server';
-    const out = removeAssetLibraryItem(config.dataDir, itemId, { force, deviceId: String(deviceId || 'server') });
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    try {
+      const itemId = decodeURIComponent(libDelMatch[1]);
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || 'server';
+      const out = await withProjectLock(lockDir, '_asset_library', () =>
+        removeAssetLibraryItem(config.dataDir, itemId, { force, deviceId: String(deviceId || 'server') })
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
 
   // Unified 4-modality Generation Task Queue (文本 / 图片 / 视频 / 音频)
@@ -989,7 +1013,9 @@ const server = http.createServer(async (req, res) => {
   if ((url.pathname === '/api/queue' || url.pathname === '/api/queue/enqueue') && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = enqueueQueueTask(config.dataDir, body || {}, { autoStart: body?.autoStart !== false });
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        enqueueQueueTask(config.dataDir, body || {}, { autoStart: body?.autoStart !== false })
+      );
       return sendJson(res, out.status || (out.ok ? 201 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -997,26 +1023,38 @@ const server = http.createServer(async (req, res) => {
   }
   const qCancelMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/cancel$/);
   if (qCancelMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qCancelMatch[1]);
-    let reason = '用户已取消';
     try {
-      const body = await readJsonBody(req);
-      if (body && body.reason) reason = String(body.reason);
-    } catch { /* optional body */ }
-    const out = cancelQueueTask(config.dataDir, taskId, { reason });
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+      const taskId = decodeURIComponent(qCancelMatch[1]);
+      let reason = '用户已取消';
+      try {
+        const body = await readJsonBody(req);
+        if (body && body.reason) reason = String(body.reason);
+      } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        cancelQueueTask(config.dataDir, taskId, { reason })
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
   const qRetryMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/retry$/);
   if (qRetryMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qRetryMatch[1]);
-    let body = {};
-    try { body = await readJsonBody(req); } catch { /* optional body */ }
-    const out = retryQueueTask(config.dataDir, taskId, {
-      autoStart: body?.autoStart !== false,
-      engineOverride: body?.engineOverride,
-      fallbackToDefault: body?.fallbackToDefault === true,
-    });
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    try {
+      const taskId = decodeURIComponent(qRetryMatch[1]);
+      let body = {};
+      try { body = await readJsonBody(req); } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        retryQueueTask(config.dataDir, taskId, {
+          autoStart: body?.autoStart !== false,
+          engineOverride: body?.engineOverride,
+          fallbackToDefault: body?.fallbackToDefault === true,
+        })
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
 
   // P1 Executor Protocol endpoints (fixed engine mapping: image=Gemini, video=Flow)
@@ -1026,7 +1064,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/executors/register' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = registerExecutor(config.dataDir, body || {});
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        registerExecutor(config.dataDir, body || {})
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1035,24 +1075,34 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/queue/claim' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = claimQueueTask(config.dataDir, body || {});
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        claimQueueTask(config.dataDir, body || {})
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
   }
   if (url.pathname === '/api/queue/reclaim-expired' && req.method === 'POST') {
-    let body = {};
-    try { body = await readJsonBody(req); } catch { /* optional body */ }
-    const out = reclaimExpiredLeases(config.dataDir, body || {});
-    return sendJson(res, out.status || 200, out);
+    try {
+      let body = {};
+      try { body = await readJsonBody(req); } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        reclaimExpiredLeases(config.dataDir, body || {})
+      );
+      return sendJson(res, out.status || 200, out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
   const qHeartbeatMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/heartbeat$/);
   if (qHeartbeatMatch && req.method === 'POST') {
     const taskId = decodeURIComponent(qHeartbeatMatch[1]);
     try {
       const body = await readJsonBody(req);
-      const out = heartbeatQueueTask(config.dataDir, taskId, body || {});
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        heartbeatQueueTask(config.dataDir, taskId, body || {})
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1063,7 +1113,9 @@ const server = http.createServer(async (req, res) => {
     const taskId = decodeURIComponent(qCompleteMatch[1]);
     try {
       const body = await readJsonBody(req);
-      const out = completeQueueTask(config.dataDir, taskId, body || {});
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        completeQueueTask(config.dataDir, taskId, body || {})
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1074,7 +1126,9 @@ const server = http.createServer(async (req, res) => {
     const taskId = decodeURIComponent(qFailMatch[1]);
     try {
       const body = await readJsonBody(req);
-      const out = failQueueTask(config.dataDir, taskId, body || {});
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        failQueueTask(config.dataDir, taskId, body || {})
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1082,19 +1136,31 @@ const server = http.createServer(async (req, res) => {
   }
   const qReleaseMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/release$/);
   if (qReleaseMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qReleaseMatch[1]);
-    let body = {};
-    try { body = await readJsonBody(req); } catch { /* optional body */ }
-    const out = releaseQueueTaskLease(config.dataDir, taskId, body || {});
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    try {
+      const taskId = decodeURIComponent(qReleaseMatch[1]);
+      let body = {};
+      try { body = await readJsonBody(req); } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        releaseQueueTaskLease(config.dataDir, taskId, body || {})
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
   const qResumeMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/resume$/);
   if (qResumeMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qResumeMatch[1]);
-    let body = {};
-    try { body = await readJsonBody(req); } catch { /* optional body */ }
-    const out = resumeQueueTask(config.dataDir, taskId, body || {});
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    try {
+      const taskId = decodeURIComponent(qResumeMatch[1]);
+      let body = {};
+      try { body = await readJsonBody(req); } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        resumeQueueTask(config.dataDir, taskId, body || {})
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
   }
 
   if (url.pathname === '/api/exports/editing-package' && req.method === 'POST') {
@@ -1115,7 +1181,10 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = previewRenderPlan(config.dataDir, projectId, body);
+      const safeBody = { ...body };
+      delete safeBody.ffmpegBin;
+      delete safeBody.ffprobeBin;
+      const out = previewRenderPlan(config.dataDir, projectId, safeBody);
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -1126,8 +1195,11 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
+      const safeBody = { ...body };
+      delete safeBody.ffmpegBin;
+      delete safeBody.ffprobeBin;
       const out = await withProjectLock(lockDir, projectId, () =>
-        renderEpisodeMp4(config.dataDir, projectId, body)
+        renderEpisodeMp4(config.dataDir, projectId, safeBody)
       );
       if (out.ok) {
         eventBus.emit(projectId, { op: 'render_episode_mp4', output: out.relativePath, bytes: out.bytes }, String(req.headers['x-client-id'] || 'renderer'));
@@ -1218,7 +1290,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = enqueueMulticamGrid(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('multicam_grid', projectId), () =>
+        enqueueMulticamGrid(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1229,7 +1303,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = backfillMulticamGrid(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('multicam_grid', projectId), () =>
+        backfillMulticamGrid(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1240,7 +1316,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = selectMulticamFirstFrame(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('multicam_grid', projectId), () =>
+        selectMulticamFirstFrame(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1251,7 +1329,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = regenerateMulticamCell(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('multicam_grid', projectId), () =>
+        regenerateMulticamCell(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1262,7 +1342,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = rollbackMulticamCell(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('multicam_grid', projectId), () =>
+        rollbackMulticamCell(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1273,7 +1355,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = rollbackMulticamGrid(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('multicam_grid', projectId), () =>
+        rollbackMulticamGrid(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1295,7 +1379,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = applyShotLightingPreset(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('lighting_presets', projectId), () =>
+        applyShotLightingPreset(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1306,10 +1392,60 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = clearShotLightingPreset(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('lighting_presets', projectId), () =>
+        clearShotLightingPreset(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // P1-10: Batch infer photography params (lighting_style, depth_of_field, movement)
+  if (url.pathname === '/api/lighting-presets/batch-infer' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || !Array.isArray(body.shots)) {
+        return sendJson(res, 400, { ok: false, error: 'INVALID_SHOTS: shots 必须是数组' });
+      }
+      const overwrite = body.overwrite === true;
+      const results = [];
+      for (let i = 0; i < body.shots.length; i += 1) {
+        const rawShot = body.shots[i];
+        if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) {
+          return sendJson(res, 400, { ok: false, error: `INVALID_SHOT_AT_${i}: 每个分镜必须是对象` });
+        }
+        const inferInput = overwrite
+          ? {
+              ...rawShot,
+              lighting_style: '',
+              lighting: '',
+              depth_of_field: '',
+              depthOfField: '',
+              movement: '',
+            }
+          : rawShot;
+        const photographyParams = inferPhotographyParams(inferInput);
+        const mergedShot = { ...rawShot };
+        const applyField = (key, altKey) => {
+          const cur = typeof mergedShot[key] === 'string' ? mergedShot[key].trim() : '';
+          const curAlt = altKey && typeof mergedShot[altKey] === 'string' ? mergedShot[altKey].trim() : '';
+          const hasManual = Boolean(cur || curAlt);
+          const inferredVal = typeof photographyParams?.[key] === 'string' ? photographyParams[key].trim() : '';
+          if (overwrite) {
+            if (inferredVal) mergedShot[key] = inferredVal;
+          } else if (!hasManual && inferredVal) {
+            mergedShot[key] = inferredVal;
+          }
+        };
+        applyField('lighting_style', 'lighting');
+        applyField('depth_of_field', 'depthOfField');
+        applyField('movement', null);
+        results.push({ index: i, photographyParams, shot: mergedShot });
+      }
+      return sendJson(res, 200, { ok: true, results });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
   }
 
@@ -1325,7 +1461,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = updateCharacterTraits(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('wardrobe', projectId), () =>
+        updateCharacterTraits(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1336,7 +1474,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = createCharacterOutfit(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('wardrobe', projectId), () =>
+        createCharacterOutfit(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1347,7 +1487,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = saveCharacterOutfitVersion(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('wardrobe', projectId), () =>
+        saveCharacterOutfitVersion(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1358,7 +1500,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = rollbackCharacterOutfitVersion(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('wardrobe', projectId), () =>
+        rollbackCharacterOutfitVersion(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1369,7 +1513,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = setActiveCharacterOutfit(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('wardrobe', projectId), () =>
+        setActiveCharacterOutfit(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1380,7 +1526,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = applyWardrobeShotBinding(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('wardrobe', projectId), () =>
+        applyWardrobeShotBinding(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1397,7 +1545,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = createCustomStylePack(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('style_packs', projectId), () =>
+        createCustomStylePack(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1408,7 +1558,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = applyProjectStylePack(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('style_packs', projectId), () =>
+        applyProjectStylePack(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1419,7 +1571,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = applyShotStylePack(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('style_packs', projectId), () =>
+        applyShotStylePack(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1430,7 +1584,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = clearStylePackAssignment(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('style_packs', projectId), () =>
+        clearStylePackAssignment(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1441,7 +1597,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
-      const out = updateViewModeOrder(config.dataDir, projectId, body);
+      const out = await withProjectLock(lockDir, safeLockKey('style_packs', projectId), () =>
+        updateViewModeOrder(config.dataDir, projectId, body)
+      );
       return sendJson(res, out.ok ? 200 : 400, out);
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -1615,7 +1773,10 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = body.projectId || url.searchParams.get('projectId') || 'default';
-      return sendJson(res, 200, saveDirectorStageScene(config.dataDir, projectId, body));
+      const out = await withProjectLock(lockDir, safeLockKey('director_stage', projectId), () =>
+        saveDirectorStageScene(config.dataDir, projectId, body)
+      );
+      return sendJson(res, 200, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -1625,7 +1786,10 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = body.projectId || url.searchParams.get('projectId') || 'default';
-      return sendJson(res, 200, upsertDirectorStageKeyframes(config.dataDir, projectId, body));
+      const out = await withProjectLock(lockDir, safeLockKey('director_stage', projectId), () =>
+        upsertDirectorStageKeyframes(config.dataDir, projectId, body)
+      );
+      return sendJson(res, 200, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -1635,7 +1799,10 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const projectId = body.projectId || url.searchParams.get('projectId') || 'default';
-      return sendJson(res, 200, writebackDirectorStage(config.dataDir, projectId, body));
+      const out = await withProjectLock(lockDir, safeLockKey('director_stage', projectId), () =>
+        writebackDirectorStage(config.dataDir, projectId, body)
+      );
+      return sendJson(res, 200, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -1874,11 +2041,59 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // P1-10: Last-frame prompt + photography params compiler endpoint
+  if (url.pathname === '/api/prompt/last-frame' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || !body.shot || typeof body.shot !== 'object' || Array.isArray(body.shot)) {
+        return sendJson(res, 400, { ok: false, error: 'INVALID_SHOT: shot 必须是对象' });
+      }
+      if (body.opts !== undefined && (body.opts === null || typeof body.opts !== 'object' || Array.isArray(body.opts))) {
+        return sendJson(res, 400, { ok: false, error: 'INVALID_OPTS: opts 必须是对象' });
+      }
+      const opts = body.opts || {};
+      const built = buildLastFramePrompt(body.shot, opts);
+      const photographyParams = inferPhotographyParams(body.shot, opts);
+      const prompt = typeof built === 'string' ? built : String(built?.prompt || '');
+      return sendJson(res, 200, {
+        ok: true,
+        prompt,
+        photographyParams,
+        ...(built && typeof built === 'object' ? { detail: built } : {}),
+      });
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
   if (url.pathname === '/api/timeline/export' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
-      const out = startTimelineExportJob(config.dataDir, projectId, body);
+      const safeBody = { ...body };
+      delete safeBody.ffmpegBin;
+      delete safeBody.ffprobeBin;
+      delete safeBody.probeFn;
+      delete safeBody.projectDir;
+      safeBody.strictSandbox = true;
+      const out = await withProjectLock(lockDir, '_timeline_export_jobs', () =>
+        startTimelineExportJob(config.dataDir, projectId, safeBody)
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  const tlCancelMatch = url.pathname.match(/^\/api\/timeline\/export\/([^/]+)\/cancel$/);
+  if (tlCancelMatch && req.method === 'POST') {
+    try {
+      const jobId = decodeURIComponent(tlCancelMatch[1]);
+      let body = {};
+      try { body = await readJsonBody(req); } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_timeline_export_jobs', () =>
+        cancelTimelineExportJob(jobId, config.dataDir, { reason: body?.reason })
+      );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -2419,7 +2634,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/projects/') && req.method === 'GET') {
-    const id = url.pathname.split('/')[3];
+    const rawId = url.pathname.split('/')[3] || '';
+    const idCheck = assertSafeSegment(rawId);
+    if (!idCheck.ok) {
+      return sendJson(res, 400, { ok: false, error: idCheck.error });
+    }
+    const id = idCheck.value;
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) {
+      return sendJson(res, 400, { ok: false, error: '无效项目 ID' });
+    }
     const proj = store.get(id);
     const rev = Number(proj.revision || 0);
     return sendJson(res, 200, proj, { ETag: `"rev-${rev}"` });
@@ -2427,7 +2650,15 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname.startsWith('/api/projects/') && req.method === 'PUT') {
     try {
-      const id = url.pathname.split('/')[3];
+      const rawId = url.pathname.split('/')[3] || '';
+      const idCheck = assertSafeSegment(rawId);
+      if (!idCheck.ok) {
+        return sendJson(res, 400, { ok: false, error: idCheck.error });
+      }
+      const id = idCheck.value;
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) {
+        return sendJson(res, 400, { ok: false, error: '无效项目 ID' });
+      }
       const body = await readJsonBody(req);
       const ifMatch = req.headers['if-match'];
       let expectedRev = null;
@@ -2526,11 +2757,11 @@ function gracefulShutdown(sig) {
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
-// P0-3 startup self-healing: reclaim expired queue leases & mark orphaned running export jobs as interrupted
+// P0-3 / P1-4 startup self-healing: reclaim expired/unleased queue tasks, mark orphaned running export jobs interrupted, reconcile production.json inFlight tasks
 try {
-  const leaseRecovery = reclaimExpiredLeases(config.dataDir);
+  const leaseRecovery = reclaimExpiredLeases(config.dataDir, { reclaimUnleased: true });
   if (leaseRecovery.reclaimedCount > 0) {
-    console.log(`[reelnode-server] Startup lease recovery: reclaimed ${leaseRecovery.reclaimedCount} expired task(s): ${leaseRecovery.reclaimedIds.join(', ')}`);
+    console.log(`[reelnode-server] Startup lease recovery: reclaimed ${leaseRecovery.reclaimedCount} expired/unleased task(s): ${leaseRecovery.reclaimedIds.join(', ')}`);
   } else {
     console.log('[reelnode-server] Startup lease recovery: 0 expired tasks.');
   }
@@ -2547,6 +2778,31 @@ try {
   }
 } catch (err) {
   console.error(`[reelnode-server] Startup export recovery failed: ${err.message}`);
+}
+
+try {
+  const projectIds = store.list();
+  let prodRecoveredTotal = 0;
+  for (const pid of projectIds) {
+    try {
+      const prodFile = path.join(config.dataDir, 'projects', pid, 'production.json');
+      if (!fs.existsSync(prodFile)) continue;
+      const out = reconcileInFlightTasks(config.dataDir, pid);
+      if (out && out.ok && out.totalRecovered > 0) {
+        prodRecoveredTotal += out.totalRecovered;
+        console.log(`[reelnode-server] Startup production recovery (${pid}): ${out.totalRecovered} task(s) reconciled (resume_poll=${out.resumePoll.length}, unconfirmed=${out.unconfirmed.length}).`);
+      } else if (out && !out.ok) {
+        console.error(`[reelnode-server] Startup production recovery (${pid}) failed: ${out.error}`);
+      }
+    } catch (projErr) {
+      console.error(`[reelnode-server] Startup production recovery (${pid}) threw: ${projErr.message}`);
+    }
+  }
+  if (prodRecoveredTotal === 0) {
+    console.log('[reelnode-server] Startup production recovery: 0 in-flight tasks reconciled.');
+  }
+} catch (err) {
+  console.error(`[reelnode-server] Startup production recovery failed: ${err.message}`);
 }
 
 server.listen(config.port, config.host, () => {

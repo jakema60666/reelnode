@@ -14,7 +14,10 @@ import {
   stripLightingBlock,
   getKeyLightById,
   getRimLightById,
+  inferPhotographyParams,
 } from '../src/core/lightingPresets.js';
+
+export { inferPhotographyParams };
 
 function sanitizeProjectId(id) {
   return String(id || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';
@@ -184,5 +187,46 @@ export function clearShotLightingPreset(dataDir, projectId = 'default', payload 
     updatedAt: saved.updatedAt,
     previousKeyLight: prev.keyLightId ? getKeyLightById(prev.keyLightId) : null,
     previousRimLight: prev.rimLightId ? getRimLightById(prev.rimLightId) : null,
+  };
+}
+
+/**
+ * Batch deterministic photography inference helper (lighting_style / depth_of_field / movement).
+ * Defaults to overwrite=false so manual values are strictly preserved.
+ */
+export function batchInferShotPhotographyParams(shots = [], opts = {}) {
+  const list = Array.isArray(shots) ? shots : [];
+  const overwrite = opts.overwrite === true;
+  const results = list.map((shot, idx) => {
+    const s = shot && typeof shot === 'object' ? shot : {};
+    const shotId = String(s.shotId || s.id || `shot_${idx + 1}`).trim();
+    const probe = overwrite
+      ? { ...s, lighting_style: '', lighting: '', depth_of_field: '', depthOfField: '', movement: '' }
+      : s;
+    const inferred = inferPhotographyParams(probe);
+    const lighting_style = overwrite
+      ? (inferred.lighting_style || s.lighting_style || s.lighting || '')
+      : (s.lighting_style || s.lighting || inferred.lighting_style || '');
+    const depth_of_field = overwrite
+      ? (inferred.depth_of_field || s.depth_of_field || s.depthOfField || '')
+      : (s.depth_of_field || s.depthOfField || inferred.depth_of_field || '');
+    const movement = overwrite
+      ? (inferred.movement || s.movement || '')
+      : (s.movement || inferred.movement || '');
+    return {
+      shotId,
+      lighting_style,
+      depth_of_field,
+      movement,
+      inferred: inferred.inferred,
+      sources: inferred.sources,
+      matchedRules: inferred.matchedRules,
+    };
+  });
+  return {
+    ok: true,
+    overwrite,
+    count: results.length,
+    results,
   };
 }

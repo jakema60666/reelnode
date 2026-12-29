@@ -874,7 +874,7 @@ function collectReviewDecisions(projectDoc, agentTasks, agentEvents) {
     if (t && (t.review || t.reviewDecision || t.status === 'approved' || t.status === 'rejected')) {
       decisions.push({
         source: 'agent_task',
-        taskId: t.id,
+        taskId: t.taskId || t.id,
         nodeId: t.nodeId,
         status: t.status,
         decision: t.reviewDecision || t.review?.decision || null,
@@ -1271,13 +1271,14 @@ function buildIdMap({ sourceProjectId, targetProjectId, projectDoc, projectTasks
   }
 
   for (const t of projectTasks) {
-    if (!t?.id) continue;
-    if (needGraphRemap || existingTaskIds.has(t.id)) {
-      let nextId = `${String(t.id).slice(0, 64)}_${shortTag}`;
+    const tid = t?.taskId || t?.id;
+    if (!tid) continue;
+    if (needGraphRemap || existingTaskIds.has(tid)) {
+      let nextId = `${String(tid).slice(0, 64)}_${shortTag}`;
       while (existingTaskIds.has(nextId)) {
         nextId = `task_${crypto.randomBytes(5).toString('hex')}`;
       }
-      tasks[t.id] = nextId;
+      tasks[tid] = nextId;
     }
   }
 
@@ -1372,6 +1373,74 @@ function applyIdMapToProjectDoc(doc, idMap) {
   return out;
 }
 
+const NODE_REF_FIELD_NAMES = new Set([
+  'nodeId',
+  'targetId',
+  'sourceNodeId',
+  'nextNodeId',
+  'fromNodeId',
+  'toNodeId',
+  'parentId',
+  'clipNodeId',
+  'characterNodeId',
+]);
+
+const NODE_REF_ARRAY_FIELDS = new Set([
+  'refNodeIds',
+  'nodeIds',
+  'targetIds',
+  'usedBy',
+]);
+
+const NODE_KEYED_MAP_FIELDS = new Set([
+  'records',
+  'relays',
+  'candidates',
+  'receipts',
+  'inFlight',
+  'references',
+  'dependencies',
+  'bindings',
+]);
+
+function remapNodeAndTaskRefsDeep(value, idMap) {
+  if (Array.isArray(value)) {
+    return value.map((item) => remapNodeAndTaskRefsDeep(item, idMap));
+  }
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (NODE_REF_FIELD_NAMES.has(k) && typeof v === 'string') {
+      out[k] = idMap.nodes[v] || v;
+    } else if (k === 'taskId' && typeof v === 'string') {
+      out[k] = idMap.tasks[v] || v;
+    } else if (NODE_REF_ARRAY_FIELDS.has(k) && Array.isArray(v)) {
+      out[k] = v.map((item) => (typeof item === 'string' ? (idMap.nodes[item] || item) : remapNodeAndTaskRefsDeep(item, idMap)));
+    } else if (NODE_KEYED_MAP_FIELDS.has(k) && v && typeof v === 'object' && !Array.isArray(v)) {
+      const remappedMap = {};
+      for (const [mk, mv] of Object.entries(v)) {
+        if (mk === '__proto__' || mk === 'constructor' || mk === 'prototype') continue;
+        const nextKey = idMap.nodes[mk] || mk;
+        remappedMap[nextKey] = remapNodeAndTaskRefsDeep(mv, idMap);
+      }
+      out[k] = remappedMap;
+    } else {
+      out[k] = remapNodeAndTaskRefsDeep(v, idMap);
+    }
+  }
+  return out;
+}
+
+const DEEP_REMAP_ARCHIVE_PATHS = new Set([
+  'project/tail-frame-relays.json',
+  'project/receipts.json',
+  'sidecars/timeline-editor.json',
+  'sidecars/multicam-grid.json',
+  'sidecars/turnaround-backfill.json',
+  'sidecars/voice-pipeline.json',
+]);
+
 function applyIdMapToJson(archivePath, data, idMap) {
   const replaceProjectPath = (s) => {
     if (idMap.projectId.from === idMap.projectId.to) return s;
@@ -1384,7 +1453,7 @@ function applyIdMapToJson(archivePath, data, idMap) {
     return applyIdMapToProjectDoc(data, idMap);
   }
 
-  const out = rewriteStringsDeep(data, replaceProjectPath);
+  let out = rewriteStringsDeep(data, replaceProjectPath);
   if (out && typeof out === 'object' && !Array.isArray(out)) {
     if ('projectId' in out) out.projectId = idMap.projectId.to;
     if (archivePath === 'project/assets.json' && out.assets && typeof out.assets === 'object') {
@@ -1399,6 +1468,13 @@ function applyIdMapToJson(archivePath, data, idMap) {
     }
     if (archivePath === 'project/production.json' && out.dependencies && typeof out.dependencies === 'object') {
       out.dependencies = remapObjectKeysByMap(out.dependencies, idMap.nodes);
+    }
+  }
+  if (DEEP_REMAP_ARCHIVE_PATHS.has(archivePath)) {
+    out = remapNodeAndTaskRefsDeep(out, idMap);
+    // For top-level map files where keys themselves may be nodeIds/targetIds
+    if (out && typeof out === 'object' && !Array.isArray(out)) {
+      out = remapObjectKeysByMap(out, idMap.nodes);
     }
   }
   return out;
@@ -1681,7 +1757,7 @@ export async function importProjectArchiveFromFile(dataDir, zipPath, opts = {}) 
       ? parseJsonSafe(fs.readFileSync(tasksPath, 'utf-8'))
       : { tasks: [] };
     const existingTasksList = Array.isArray(existingTasksState?.tasks) ? existingTasksState.tasks : [];
-    const existingTaskIds = new Set(existingTasksList.map((t) => t?.id).filter(Boolean));
+    const existingTaskIds = new Set(existingTasksList.map((t) => t?.taskId || t?.id).filter(Boolean));
 
     const eventsPath = path.resolve(dataDir, 'agent-events.json');
     const existingEventsList = fs.existsSync(eventsPath)
@@ -1795,9 +1871,12 @@ export async function importProjectArchiveFromFile(dataDir, zipPath, opts = {}) 
 
       const mappedTasks = rawTasks.map((t) => {
         if (!t || typeof t !== 'object') return t;
+        const tid = t.taskId || t.id;
+        const nextTid = tid ? (idMap.tasks[tid] || tid) : tid;
         return {
           ...t,
-          id: idMap.tasks[t.id] || t.id,
+          ...(t.taskId !== undefined ? { taskId: nextTid } : {}),
+          ...(t.id !== undefined ? { id: nextTid } : {}),
           projectId: targetProjectId,
           nodeId: t.nodeId ? (idMap.nodes[t.nodeId] || t.nodeId) : t.nodeId,
         };

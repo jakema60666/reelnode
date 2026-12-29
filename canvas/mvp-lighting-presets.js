@@ -68,6 +68,102 @@
     statusMessage: '',
   };
 
+  var GENERIC_LIGHTING_PLACEHOLDER_RE = /^(?:待填|自然侧光主照|侧逆暖光点亮轮廓|自然主光与层次轮廓光)$/;
+  var INFER_LIGHTING_RULES = [
+    { id: 'neon_duotone', style: '霓虹赛博双色光，冷青与洋红反光交错', regex: /(?:霓虹|赛博|cyberpunk|neon|酒吧灯|迪厅|电玩|灯箱倒影)/i },
+    { id: 'candle_oil_warm', style: '低位暖色火光主照，近亮远暗快速衰减', regex: /(?:烛光|烛火|蜡烛|油灯|煤油灯|灯笼|火光|篝火|火把|壁炉|炉火|candle|lantern|firelight)/i },
+    { id: 'moonlight_cool', style: '清冷月光高侧逆照，银蓝高光与静谧暗部', regex: /(?:月光|月色|满月|银白月|残月|月影|moonlight)/i },
+    { id: 'streetlamp_sodium', style: '街灯钠黄顶斜光，局部暖琥珀光池与深暗街影', regex: /(?:路灯|街灯|钠灯|巷灯|昏黄灯光|streetlamp|sodium)/i },
+    { id: 'overhead_fluorescent', style: '冷白顶置硬光，眼窝微暗的写实压迫感', regex: /(?:日光灯|荧光灯|冷白灯|审讯|无影灯|手术灯|电梯顶灯|医院走廊|顶灯直打|overhead|fluorescent)/i },
+    { id: 'window_slat', style: '百叶窗/格栅斜射硬光，明暗条纹切割层次', regex: /(?:百叶窗|窗格光|光栅|斑驳树影|斜射光束|破窗光束|gobo|blinds)/i },
+    { id: 'golden_hour', style: '黄金时刻低角度暖侧光，长影与琥珀色轮廓', regex: /(?:黄昏|夕阳|日落|落日|晚霞|暮色|余晖|天黑前|黄金时刻|golden\s*hour|sunset|dusk)/i },
+    { id: 'dawn_morning', style: '清晨破晓低角度柔逆光，冷暖过渡通透', regex: /(?:清晨|黎明|破晓|晨光|朝霞|朝阳|日出|拂晓|dawn|sunrise|morning\s*mist)/i },
+    { id: 'overcast_fog', style: '阴天/雨雾漫射柔光，低饱和冷灰无硬影', regex: /(?:阴天|阴雨|暴雨|大雨|细雨|雨幕|浓雾|薄雾|雾气|雾霭|雪天|大雪|灰蒙|overcast|fog|mist|rain)/i },
+    { id: 'low_key_noir', style: '低调高反差侧逆光，深邃负补光与清晰明暗交界', regex: /(?:深夜|午夜|半夜|黑夜|夜晚|夜里|入夜|天黑后|夜幕|漆黑|地牢|地下室|隧道|暗巷|惊悚|悬疑|诡异|阴森|压抑|noir|low[- ]?key|night)/i },
+    { id: 'high_key_bright', style: '高调明亮均匀光，低反差通透肤色', regex: /(?:高调|明亮|阳光明媚|晴朗|晴空|正午|烈日|艳阳|雪地|沙滩|白昼|high[- ]?key|bright\s*day)/i },
+    { id: 'natural_day_soft', style: '柔和自然侧光，明暗层次平衡过渡', regex: /(?:白天|午后|上午|下午|室内|客厅|书房|教室|办公室|走廊|庭院|院落|自然光|天光|daylight)/i },
+  ];
+  var INFER_DOF_RULES = [
+    { id: 'extreme_shallow', value: '极浅景深（f/1.4-f/2.0，背景强烈虚化）', regex: /(?:大特写|极特写|微距|眼部特写|唇部特写|手部特写|细节特写|extreme\s*close|macro|\bECU\b)/i },
+    { id: 'shallow', value: '浅景深（f/2.0-f/2.8，主体清晰背景柔化）', regex: /(?:特写|近景|中近景|背景虚化|浅景深|bokeh|shallow|close[- ]?up|\bMCU\b|\bCU\b)/i },
+    { id: 'deep', value: '深景深（f/8.0-f/11，前中后景通透）', regex: /(?:大远景|远景|全景|建立镜|广角|航拍|鸟瞰|深景深|wide\s*shot|establishing|\bEWS\b|\bELS\b|\bWS\b)/i },
+    { id: 'medium', value: '中等景深（f/4.0-f/5.6，主体与近景锚点清晰）', regex: /(?:中景|半身|双人|过肩|medium\s*shot|\bMS\b|\bOTS\b)/i },
+  ];
+  var INFER_MOVEMENT_RULES = [
+    { id: 'orbit', value: 'orbit', regex: /(?:orbit|arc\s*(?:shot|move)?|环绕|弧线移|绕拍|旋转镜)/i },
+    { id: 'handheld', value: 'handheld', regex: /(?:handheld|shake|晃动|手持|摇晃|颤动|呼吸感跟拍)/i },
+    { id: 'push', value: 'push', regex: /(?:push(?:[-_\s]*in)?|dolly[-_\s]*in|zoom[-_\s]*in|缓推|推进|推镜|急推|前推|慢推|推近|拉近)/i },
+    { id: 'pull', value: 'pull', regex: /(?:pull(?:[-_\s]*out)?|dolly[-_\s]*out|zoom[-_\s]*out|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉)/i },
+    { id: 'pan', value: 'pan', regex: /(?:pan|tilt|track(?:ing)?|whip\s*pan|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|俯仰摇|横移|跟拍)/i },
+    { id: 'static', value: 'static', regex: /(?:static|fixed|locked[-_\s]*off|固定|定格|静止|机位不动|三脚架)/i },
+  ];
+
+  function inferPhotographyParamsLocal(shot, opts) {
+    var s = shot && typeof shot === 'object' ? shot : {};
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var pick = function () {
+      for (var i = 0; i < arguments.length; i += 1) {
+        var v = arguments[i];
+        var str = typeof v === 'string' ? v.trim() : (v == null ? '' : String(v).trim());
+        if (str) return str;
+      }
+      return '';
+    };
+    var manualL = pick(s.lighting_style, s.lighting, o.lighting_style, o.lighting);
+    var manualD = pick(s.depth_of_field, s.depthOfField, o.depth_of_field, o.depthOfField);
+    var manualM = pick(s.movement, o.movement);
+    var hasL = Boolean(manualL) && !GENERIC_LIGHTING_PLACEHOLDER_RE.test(manualL);
+    var hasD = Boolean(manualD) && manualD !== '待填';
+    var hasM = Boolean(manualM) && manualM !== '待填';
+    var lightCorpus = [s.atmosphere, o.atmosphere, s.time, s.timeOfDay, o.time, o.timeOfDay, s.description, s.visual, s.action, s.scene, s.location, s.basePrompt].filter(Boolean).join(' ');
+    var frameCorpus = [s.shot_type, s.shotType, s.shotSize, s.camera, s.angle, s.angle_s, s.composition, s.description, s.action, s.title, s.basePrompt].filter(Boolean).join(' ');
+    var moveCorpus = [s.movement, s.camera, s.angle, s.angle_s, s.shot_type, s.shotType, s.description, s.action, s.title, s.basePrompt].filter(Boolean).join(' ');
+    var lighting_style = manualL;
+    var lightingRule = null;
+    if (!hasL) {
+      for (var li = 0; li < INFER_LIGHTING_RULES.length; li += 1) {
+        if (INFER_LIGHTING_RULES[li].regex.test(lightCorpus)) {
+          lighting_style = INFER_LIGHTING_RULES[li].style;
+          lightingRule = INFER_LIGHTING_RULES[li].id;
+          break;
+        }
+      }
+      if (!lightingRule) lighting_style = '';
+    }
+    var depth_of_field = manualD;
+    var dofRule = null;
+    if (!hasD) {
+      for (var di = 0; di < INFER_DOF_RULES.length; di += 1) {
+        if (INFER_DOF_RULES[di].regex.test(frameCorpus)) {
+          depth_of_field = INFER_DOF_RULES[di].value;
+          dofRule = INFER_DOF_RULES[di].id;
+          break;
+        }
+      }
+      if (!dofRule) depth_of_field = '';
+    }
+    var movement = manualM;
+    var movementRule = null;
+    if (!hasM) {
+      for (var mi = 0; mi < INFER_MOVEMENT_RULES.length; mi += 1) {
+        if (INFER_MOVEMENT_RULES[mi].regex.test(moveCorpus)) {
+          movement = INFER_MOVEMENT_RULES[mi].value;
+          movementRule = INFER_MOVEMENT_RULES[mi].id;
+          break;
+        }
+      }
+      if (!movementRule) movement = '';
+    }
+    return {
+      lighting_style: lighting_style,
+      depth_of_field: depth_of_field,
+      movement: movement,
+      inferred: { lighting_style: !hasL && Boolean(lightingRule), depth_of_field: !hasD && Boolean(dofRule), movement: !hasM && Boolean(movementRule) },
+      sources: { lighting_style: hasL ? 'manual' : (lightingRule ? 'inferred' : 'none'), depth_of_field: hasD ? 'manual' : (dofRule ? 'inferred' : 'none'), movement: hasM ? 'manual' : (movementRule ? 'inferred' : 'none') },
+      matchedRules: { lighting_style: lightingRule, depth_of_field: dofRule, movement: movementRule },
+    };
+  }
+
   function isFileProtocol() {
     return typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
   }
@@ -392,6 +488,7 @@
       + '      <span class="' + boundClass + '" id="lpCurrentBadge">当前已应用：' + escapeHtml(boundLabel) + '</span>'
       + '    </div>'
       + '    <div class="rn-lp-toolbar-right">'
+      + '      <button type="button" class="rn-lp-btn" id="btnBatchInferLighting">一键推断摄影参数</button>'
       + '      <button type="button" class="rn-lp-btn rn-lp-btn-danger" id="btnClearLighting">清除灯光</button>'
       + '      <button type="button" class="rn-lp-btn rn-lp-btn-primary" id="btnApplyLighting">应用到分镜</button>'
       + '    </div>'
@@ -418,6 +515,14 @@
       + '            <div class="rn-lp-meta-sub">' + escapeHtml(rimPreset ? (rimPreset.azimuthDeg + '°/' + rimPreset.elevationDeg + '° · ' + rimPreset.colorTempK + 'K · ' + hardnessLabel(rimPreset.hardness)) : '点击右侧预设') + '</div>'
       + '          </div>'
       + '        </div>'
+      + (bound && (bound.lighting_style || bound.depth_of_field || bound.movement)
+        ? ('        <div class="rn-lp-meta-box" id="lpInferredParamsBox" style="margin-top:8px;">'
+          + '          <div class="rn-lp-meta-k">摄影推断参数（不覆盖手填）</div>'
+          + '          <div class="rn-lp-meta-sub">光影：' + escapeHtml(bound.lighting_style || '—') + '</div>'
+          + '          <div class="rn-lp-meta-sub">景深：' + escapeHtml(bound.depth_of_field || '—') + '</div>'
+          + '          <div class="rn-lp-meta-sub">运镜：' + escapeHtml(bound.movement || '—') + '</div>'
+          + '        </div>')
+        : '')
       + '      </div>'
       + '      <div class="rn-lp-preview-card">'
       + '        <div class="rn-lp-preview-label"><span>拼进提示词实时预览（幂等替换）</span><span style="color:#64748b;">' + escapeHtml(preview.fragment ? '已注入灯光块' : '无灯光块') + '</span></div>'
@@ -534,9 +639,100 @@
     ui.draftRimId = bound && bound.rimLightId ? bound.rimLightId : null;
   }
 
+  function applyBatchInferResults(results) {
+    var updatedCount = 0;
+    (Array.isArray(results) ? results : []).forEach(function (item) {
+      if (!item || !item.shotId) return;
+      var sid = String(item.shotId);
+      var prev = ui.shotsMap[sid] || { shotId: sid };
+      var next = Object.assign({}, prev, {
+        shotId: sid,
+        lighting_style: prev.lighting_style || item.lighting_style || '',
+        depth_of_field: prev.depth_of_field || item.depth_of_field || '',
+        movement: prev.movement || item.movement || '',
+        inferredAt: new Date().toISOString(),
+      });
+      ui.shotsMap[sid] = next;
+      if (typeof state !== 'undefined' && state && Array.isArray(state.nodes)) {
+        for (var i = 0; i < state.nodes.length; i += 1) {
+          var n = state.nodes[i];
+          if (String(n.id) === sid) {
+            n.data = n.data || {};
+            if (!n.data.lighting_style && next.lighting_style) n.data.lighting_style = next.lighting_style;
+            if (!n.data.depth_of_field && next.depth_of_field) n.data.depth_of_field = next.depth_of_field;
+            if (!n.data.movement && next.movement) n.data.movement = next.movement;
+            break;
+          }
+        }
+      }
+      updatedCount += 1;
+    });
+    saveLocal(ui.shotsMap);
+    return updatedCount;
+  }
+
+  function batchInferShots(opts) {
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var shots = getShotCatalog().map(function (s) {
+      var prev = ui.shotsMap[s.shotId] || {};
+      return {
+        shotId: s.shotId,
+        title: s.title,
+        description: s.basePrompt || '',
+        lighting_style: prev.lighting_style || '',
+        depth_of_field: prev.depth_of_field || '',
+        movement: prev.movement || '',
+      };
+    });
+    var localFallback = function () {
+      var inferred = shots.map(function (s) {
+        var r = inferPhotographyParamsLocal(s);
+        return {
+          shotId: s.shotId,
+          lighting_style: s.lighting_style || r.lighting_style,
+          depth_of_field: s.depth_of_field || r.depth_of_field,
+          movement: s.movement || r.movement,
+          inferred: r.inferred,
+          sources: r.sources,
+        };
+      });
+      var count = applyBatchInferResults(inferred);
+      ui.statusMessage = '已本地推断并回填 ' + count + ' 个分镜的摄影参数（光影/景深/运镜，不覆盖手填值）';
+      renderModal();
+      return { ok: true, mode: 'local', count: count, results: inferred };
+    };
+    if (isFileProtocol() || typeof fetch !== 'function') {
+      return Promise.resolve(localFallback());
+    }
+    return fetch('/api/lighting-presets/batch-infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: ui.projectId,
+        overwrite: o.overwrite === true,
+        shots: shots,
+      }),
+    }).then(function (r) {
+      if (!r.ok) throw new Error('batch-infer offline');
+      return r.json();
+    }).then(function (data) {
+      var list = (data && (data.results || data.shots || data.items)) || [];
+      if (!data || !data.ok || !Array.isArray(list)) return localFallback();
+      var count = applyBatchInferResults(list);
+      ui.statusMessage = '已从服务端批量推断并回填 ' + count + ' 个分镜的摄影参数（不覆盖手填值）';
+      renderModal();
+      return { ok: true, mode: 'server', count: count, results: list };
+    }).catch(function () {
+      return localFallback();
+    });
+  }
+
   function bindModalEvents(modal) {
     var btnClose = modal.querySelector('#btnCloseLightingPresets');
     if (btnClose) btnClose.onclick = closeModal;
+
+    var btnInfer = modal.querySelector('#btnBatchInferLighting');
+    if (btnInfer) btnInfer.onclick = function () { batchInferShots({ overwrite: false }); };
 
     var shotSelect = modal.querySelector('#lpShotSelect');
     if (shotSelect) {
@@ -640,5 +836,7 @@
       return { keyLights: KEY_LIGHT_PRESETS.slice(), rimLights: RIM_LIGHT_PRESETS.slice() };
     },
     composePrompt: composePrompt,
+    inferPhotographyParams: inferPhotographyParamsLocal,
+    batchInfer: batchInferShots,
   };
 })();

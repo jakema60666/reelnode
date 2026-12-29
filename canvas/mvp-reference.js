@@ -3,14 +3,19 @@
  */
 'use strict';
 
-const REFERENCE_NODE_TYPES = ['character_card', 'scene_card', 'turnaround_4', 'anchor_grid'];
+const REFERENCE_NODE_TYPES = ['character_card', 'scene_card', 'prop_card', 'turnaround_4', 'anchor_grid'];
 
 const DEFAULT_SLOT_TAGS = {
   character_card: '角色',
   scene_card: '场景',
+  prop_card: '道具',
   turnaround_4: '四视图',
   anchor_grid: '锚点',
 };
+
+if (typeof NODE_META !== 'undefined' && NODE_META && !NODE_META.prop_card) {
+  NODE_META.prop_card = { label: '道具卡', color: '#fbbf24', width: 276 };
+}
 
 // Mirrors src/lib/round2Features.js ORBIT_PRESETS exactly
 const ORBIT_PRESETS = {
@@ -187,6 +192,145 @@ function normalizeSceneAnchorsList(rawAnchors) {
   return [];
 }
 
+function buildPropSheetSvgDataUri(title = '道具卡', opts = {}) {
+  const accent = opts.accent || '#fbbf24';
+  const safeTitle = escapeSvgXml(title);
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270">'
+    + '<rect width="480" height="270" fill="#e5e7eb"/>'
+    + '<rect x="0" y="0" width="480" height="28" fill="#1f2937"/>'
+    + '<circle cx="16" cy="14" r="4.5" fill="' + accent + '"/>'
+    + '<text x="28" y="18" font-size="11" font-weight="700" fill="#f8fafc" font-family="sans-serif">' + safeTitle + ' · 道具白模图（无支撑面/无阴影）</text>'
+    + '<rect x="190" y="84" width="100" height="100" rx="14" fill="#d1d5db" stroke="#9ca3af" stroke-width="2"/>'
+    + '<circle cx="240" cy="134" r="24" fill="#9ca3af" opacity="0.65"/>'
+    + '<text x="240" y="232" text-anchor="middle" font-size="11" fill="#4b5563" font-family="sans-serif">纯白中性底 · 孤立悬浮 · 无倒影无阴影</text>'
+    + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function _propEscapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function _propUniqueStrings(list) {
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach((item) => {
+    const s = String(item || '').trim().replace(/^@+/, '');
+    if (!s || seen.has(s)) return;
+    seen.add(s);
+    out.push(s);
+  });
+  return out;
+}
+
+function _propStripNamesFromText(text, namedEntries, field, warnings, strippedTerms) {
+  let out = String(text || '').trim();
+  if (!out || !namedEntries.length) return out;
+  namedEntries.forEach(({ category, term }) => {
+    const re = new RegExp(_propEscapeRegExp(term), 'gi');
+    if (re.test(out)) {
+      out = out.replace(re, '');
+      strippedTerms.push({ category, term, field });
+      warnings.push({
+        code: 'PROP_SHEET_PROPER_NOUN_STRIPPED',
+        severity: 'warning',
+        category,
+        term,
+        field,
+        message: `道具白模图已剥离${category === 'character' ? '角色' : category === 'place' ? '地点' : '组织'}专有名词「${term}」（字段：${field}）`,
+      });
+    }
+  });
+  return out
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function collectCanvasProperNounStripLists(nodes) {
+  const list = Array.isArray(nodes) ? nodes : (typeof state !== 'undefined' && state && Array.isArray(state.nodes) ? state.nodes : []);
+  const characterNames = [];
+  const placeNames = [];
+  list.forEach((n) => {
+    if (!n || typeof n !== 'object') return;
+    const rawSlot = String((n.data && n.data.slotTag) || '').trim().replace(/^@+/, '');
+    const title = String(n.title || '').trim();
+    const shortTitle = title ? title.split(/[·|\-（(]/)[0].trim() : '';
+    const candidates = [rawSlot, title, shortTitle].filter((s) => s && !['角色', '场景', '道具', '四视图', '锚点'].includes(s));
+    if (n.type === 'character_card') characterNames.push(...candidates);
+    else if (n.type === 'scene_card') placeNames.push(...candidates);
+  });
+  return {
+    characterNames: _propUniqueStrings(characterNames),
+    placeNames: _propUniqueStrings(placeNames),
+  };
+}
+
+function buildPropSheetPromptDetailedClient(prop = {}, opts = {}) {
+  const p = prop && typeof prop === 'object' ? prop : {};
+  const autoLists = opts.nodes ? collectCanvasProperNounStripLists(opts.nodes) : collectCanvasProperNounStripLists();
+  const characterNames = _propUniqueStrings([
+    ...(Array.isArray(opts.characterNames) ? opts.characterNames : autoLists.characterNames),
+    ...(Array.isArray(p.characterNames) ? p.characterNames : []),
+  ]);
+  const placeNames = _propUniqueStrings([
+    ...(Array.isArray(opts.placeNames) ? opts.placeNames : autoLists.placeNames),
+    ...(Array.isArray(p.placeNames) ? p.placeNames : []),
+  ]);
+  const orgNames = _propUniqueStrings([
+    ...(Array.isArray(opts.orgNames) ? opts.orgNames : []),
+    ...(Array.isArray(p.orgNames) ? p.orgNames : []),
+  ]);
+
+  const namedEntries = [
+    ...characterNames.map((term) => ({ category: 'character', term })),
+    ...placeNames.map((term) => ({ category: 'place', term })),
+    ...orgNames.map((term) => ({ category: 'org', term })),
+  ].sort((a, b) => b.term.length - a.term.length);
+
+  const warnings = [];
+  const strippedTerms = [];
+
+  const name = _propStripNamesFromText(p.name || p.title || p.propId || p.id || '', namedEntries, 'name', warnings, strippedTerms);
+  const material = _propStripNamesFromText(p.material || '', namedEntries, 'material', warnings, strippedTerms);
+  const color = _propStripNamesFromText(p.color || '', namedEntries, 'color', warnings, strippedTerms);
+  const size = _propStripNamesFromText(p.size || p.scale || '', namedEntries, 'size', warnings, strippedTerms);
+  const wear = _propStripNamesFromText(p.wear || p.condition || '', namedEntries, 'wear', warnings, strippedTerms);
+  const description = _propStripNamesFromText(p.description || p.notes || p.extra || '', namedEntries, 'description', warnings, strippedTerms);
+
+  const propLabel = name || '未命名道具';
+  const lockBlock = `[[PROP_LOCK: ${propLabel} | 材质:${material || '待填'} | 颜色:${color || '待填'} | 尺寸:${size || '待填'}${wear ? ` | 磨损:${wear}` : ''}]]`;
+  const prompt = [
+    lockBlock,
+    `单一无缝纯白中性棚拍背景单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${material || '待填'}，颜色${color || '待填'}，尺寸${size || '待填'}${wear ? `，磨损${wear}` : ''}${description ? `，特征：${description}` : ''}。No text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
+  ].join('\n');
+
+  return {
+    prompt,
+    lock: { name: propLabel, material, color, size, wear, block: lockBlock },
+    warnings,
+    strippedTerms,
+  };
+}
+
+function buildPropSheetPrompt(node, opts = {}) {
+  const d = (node && node.data) || {};
+  const lc = d.lockChecklist || {};
+  return buildPropSheetPromptDetailedClient({
+    name: d.propName || (node && node.title) || '未命名道具',
+    material: lc.material || d.material || '',
+    color: lc.color || d.color || '',
+    size: lc.size || d.size || '',
+    wear: lc.wear || d.wear || '',
+    description: d.lockNotes || d.description || '',
+    orgNames: typeof d.orgNames === 'string'
+      ? d.orgNames.split(/[,，、;；]/).map((s) => s.trim()).filter(Boolean)
+      : (Array.isArray(d.orgNames) ? d.orgNames : []),
+  }, opts);
+}
+
 function buildSceneSheetPrompt(node) {
   const title = (node && node.title) || '场景';
   const d = (node && node.data) || {};
@@ -250,6 +394,15 @@ function getReferenceDescription(node) {
       d.lockNotes,
     ].filter(Boolean).join('；');
   }
+  if (node.type === 'prop_card') {
+    return [
+      lc.material ? '材质：' + lc.material : '',
+      lc.color ? '颜色：' + lc.color : '',
+      lc.size ? '尺寸：' + lc.size : '',
+      lc.wear ? '磨损：' + lc.wear : '',
+      d.lockNotes,
+    ].filter(Boolean).join('；');
+  }
   return d.lockNotes || node.title || '';
 }
 
@@ -294,6 +447,7 @@ function getReferenceImageUrl(refNode, mediaMap) {
   if (refNode.data && refNode.data.imageUrl) return refNode.data.imageUrl;
   if (refNode.type === 'character_card') return buildCharacterSheetSvgDataUri(refNode.title || '角色卡');
   if (refNode.type === 'scene_card') return buildSceneSheetSvgDataUri(refNode.title || '场景卡');
+  if (refNode.type === 'prop_card') return buildPropSheetSvgDataUri(refNode.title || '道具卡');
   if (refNode.type === 'image') {
     if (refNode.data && refNode.data.generated && typeof generateDemoFrame === 'function') {
       return generateDemoFrame(refNode.data.seed || refNode.id, refNode.title || '图像节点', refNode.data.ratio || '16:9');
@@ -447,6 +601,25 @@ function createReferenceNodeData(type, overrides = {}) {
         stale: false,
       };
     }
+    if (type === 'prop_card') {
+      return {
+        slotTag: DEFAULT_SLOT_TAGS.prop_card,
+        locked: true,
+        sheetLayout: 'prop_white_model',
+        imageUrl: '',
+        passportId: '',
+        seed: `prop_${Date.now().toString(36)}`,
+        orgNames: '',
+        lockChecklist: {
+          material: '',
+          color: '',
+          size: '',
+          wear: '',
+        },
+        lockNotes: '',
+        stale: false,
+      };
+    }
     if (type === 'turnaround_4') {
       return {
         slotTag: DEFAULT_SLOT_TAGS.turnaround_4,
@@ -591,7 +764,19 @@ function buildReferenceMetaForSave() {
 function markReferenceUpdated(node, reason = 'reference_updated', rerender = false) {
   const res = propagateStaleFromReference(node.id, reason);
   if (rerender || res.updatedCount > 0) {
-    renderNodes();
+    if (typeof updateNodePatch === 'function') {
+      const ids = [node.id, ...(res.staleNodeIds || [])];
+      let missed = false;
+      ids.forEach((nid) => {
+        if (!updateNodePatch(nid)) missed = true;
+      });
+      if (missed) {
+        if (typeof rerenderSingleNode === 'function') rerenderSingleNode(node.id);
+        else renderNodes({ external: true, reason: 'stale' });
+      }
+    } else {
+      renderNodes();
+    }
     renderInspector();
   }
 }
@@ -604,7 +789,11 @@ function connectRefToTarget(refNode) {
     return;
   }
   connectNodes(refNode.id, target.id);
-  renderNodes();
+  if (typeof rerenderSingleNode === 'function') {
+    if (!rerenderSingleNode(target.id)) renderNodes();
+  } else {
+    renderNodes();
+  }
   renderInspector();
 }
 
@@ -656,15 +845,15 @@ function buildCharacterCardBody(body, node) {
     </div>
     <div class="ref-field">
       <div class="field-label">外观 / 五官</div>
-      <input class="input" data-lc="appearance" value="${escapeAttr(lc.appearance || '')}" placeholder="脸型、瞳色、特征疤痕...">
+      <input class="input nodrag nowheel" data-lc="appearance" data-field-key="lc:appearance" value="${escapeAttr(lc.appearance || '')}" placeholder="脸型、瞳色、特征疤痕...">
     </div>
     <div class="ref-field">
       <div class="field-label">服装 / 配色</div>
-      <input class="input" data-lc="outfit" value="${escapeAttr(lc.outfit || '')}" placeholder="外套、内搭、主色调...">
+      <input class="input nodrag nowheel" data-lc="outfit" data-field-key="lc:outfit" value="${escapeAttr(lc.outfit || '')}" placeholder="外套、内搭、主色调...">
     </div>
     <div class="ref-field">
       <div class="field-label">发型</div>
-      <input class="input" data-lc="hair" value="${escapeAttr(lc.hair || '')}" placeholder="发色、长度、刘海...">
+      <input class="input nodrag nowheel" data-lc="hair" data-field-key="lc:hair" value="${escapeAttr(lc.hair || '')}" placeholder="发色、长度、刘海...">
     </div>
     <div class="ref-voice-box">
       <div class="field-label" style="margin:0;">
@@ -672,7 +861,7 @@ function buildCharacterCardBody(body, node) {
         <span class="voice-state-badge ${node.data.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${node.data.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>
       </div>
       ${node.data.voiceSampleUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(node.data.voiceSampleUrl)}"></audio></div>` : ''}
-      <input class="input" data-voice="dubbingInstruction" value="${escapeAttr(node.data.dubbingInstruction || '')}" placeholder="配音指令 / 声线说明（留空表示待填）">
+      <input class="input nodrag nowheel" data-voice="dubbingInstruction" data-field-key="dubbingInstruction" value="${escapeAttr(node.data.dubbingInstruction || '')}" placeholder="配音指令 / 声线说明（留空表示待填）">
     </div>
     <div class="row">
       <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
@@ -728,23 +917,23 @@ function buildSceneCardBody(body, node) {
     </div>
     <div class="ref-field">
       <div class="field-label">空间布局</div>
-      <input class="input" data-lc="layout" value="${escapeAttr(lc.layout || '')}" placeholder="景深、建筑结构、门窗位置...">
+      <input class="input nodrag nowheel" data-lc="layout" data-field-key="lc:layout" value="${escapeAttr(lc.layout || '')}" placeholder="景深、建筑结构、门窗位置...">
     </div>
     <div class="ref-field">
       <div class="field-label">光影方向</div>
-      <input class="input" data-lc="lighting" value="${escapeAttr(lc.lighting || '')}" placeholder="主光方向、时段、反射...">
+      <input class="input nodrag nowheel" data-lc="lighting" data-field-key="lc:lighting" value="${escapeAttr(lc.lighting || '')}" placeholder="主光方向、时段、反射...">
     </div>
     <div class="ref-field">
       <div class="field-label">材质色板 / 色调</div>
-      <input class="input" data-lc="colorTone" value="${escapeAttr(lc.colorTone || '')}" placeholder="材质与主辅色板...">
+      <input class="input nodrag nowheel" data-lc="colorTone" data-field-key="lc:colorTone" value="${escapeAttr(lc.colorTone || '')}" placeholder="材质与主辅色板...">
     </div>
     <div class="ref-field">
       <div class="field-label">时段 (timeOfDay)</div>
-      <input class="input" data-lc="timeOfDay" value="${escapeAttr(lc.timeOfDay || '')}" placeholder="雨夜 / 黄昏 / 清晨 / 正午...">
+      <input class="input nodrag nowheel" data-lc="timeOfDay" data-field-key="lc:timeOfDay" value="${escapeAttr(lc.timeOfDay || '')}" placeholder="雨夜 / 黄昏 / 清晨 / 正午...">
     </div>
     <div class="ref-field">
       <div class="field-label">锚点物 (3-5个)</div>
-      <input class="input" data-lc="anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="铁楼梯、灯牌墙、井盖、卷帘门...">
+      <input class="input nodrag nowheel" data-lc="anchors" data-field-key="lc:anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="铁楼梯、灯牌墙、井盖、卷帘门...">
     </div>
     <div class="row">
       <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
@@ -761,6 +950,90 @@ function buildSceneCardBody(body, node) {
       markReferenceUpdated(node, `scene_${inp.dataset.lc}_changed`, false);
     });
   });
+  body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
+}
+
+function buildPropCardBody(body, node) {
+  if (!node.data.lockChecklist) node.data.lockChecklist = { material: '', color: '', size: '', wear: '' };
+  const lc = node.data.lockChecklist;
+  const locked = node.data.locked !== false;
+  const slot = getReferenceSlotBadge(node);
+  const cachedImg = (typeof mediaCache !== 'undefined' && mediaCache[node.id] && mediaCache[node.id].imgUrl)
+    || node.data.imageUrl
+    || buildPropSheetSvgDataUri(node.title);
+  const compiled = buildPropSheetPrompt(node);
+  const warnHtml = compiled.warnings.length
+    ? `<div class="warn-banner" data-prop-strip-warn="${compiled.warnings.length}" style="font-size:9.5px;margin-top:4px;">⚠ ${escapeHtml(compiled.warnings.map((w) => w.message).join('；'))}</div>`
+    : '';
+
+  body.innerHTML = `
+    <div class="media-box r-16-9 ref-card-preview" title="道具白模设定图（点击或拖拽替换）">
+      <img src="${cachedImg}" alt="${escapeAttr(node.title)}">
+      <span class="media-overlay-tag">${escapeHtml(slot)} · 道具白模图</span>
+      <input type="file" accept="image/*" style="display:none">
+    </div>
+    <div class="ref-lock-row">
+      <label class="ref-lock-toggle">
+        <input type="checkbox" data-k="locked" ${locked ? 'checked' : ''}>
+        <span>${locked ? '🔒 道具特征已锁定' : '🔓 未锁定'}</span>
+      </label>
+      <span class="ref-slot-tag prop">${escapeHtml(slot)}</span>
+    </div>
+    <div class="ref-field">
+      <div class="field-label">材质</div>
+      <input class="input nodrag nowheel" data-lc="material" data-field-key="lc:material" value="${escapeAttr(lc.material || '')}" placeholder="拉丝金属 / 旧皮革 / 透明亚克力...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">颜色</div>
+      <input class="input nodrag nowheel" data-lc="color" data-field-key="lc:color" value="${escapeAttr(lc.color || '')}" placeholder="主辅色与表面光泽...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">尺寸 / 比例</div>
+      <input class="input nodrag nowheel" data-lc="size" data-field-key="lc:size" value="${escapeAttr(lc.size || '')}" placeholder="约 12×8×3cm（手掌大小）...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">磨损 / 状态</div>
+      <input class="input nodrag nowheel" data-lc="wear" data-field-key="lc:wear" value="${escapeAttr(lc.wear || '')}" placeholder="边缘轻微划痕、全新...">
+    </div>
+    <div class="ref-field">
+      <div class="field-label">补充特征（自动剥离角色/场景名）</div>
+      <input class="input nodrag nowheel" data-k="lockNotes" data-field-key="lockNotes" value="${escapeAttr(node.data.lockNotes || '')}" placeholder="刻纹、发光点等...">
+    </div>
+    ${warnHtml}
+    <div class="row" style="margin-top:4px;">
+      <button class="btn btn-sm" data-act="copy-prop-prompt">复制白模提示词</button>
+      <button class="btn btn-sm" data-act="link-shot">连至分镜节点</button>
+    </div>
+  `;
+  attachRefImageHandlers(body.querySelector('.media-box'), node);
+  body.querySelector('[data-k=locked]').addEventListener('change', (e) => {
+    node.data.locked = e.target.checked;
+    markReferenceUpdated(node, 'prop_lock_toggled', true);
+  });
+  body.querySelectorAll('[data-lc]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      node.data.lockChecklist[inp.dataset.lc] = inp.value;
+      markReferenceUpdated(node, `prop_${inp.dataset.lc}_changed`, true);
+    });
+  });
+  const notesInp = body.querySelector('[data-k=lockNotes]');
+  if (notesInp) {
+    notesInp.addEventListener('change', () => {
+      node.data.lockNotes = notesInp.value;
+      markReferenceUpdated(node, 'prop_notes_changed', true);
+    });
+  }
+  const copyBtn = body.querySelector('[data-act="copy-prop-prompt"]');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', () => {
+      const latest = buildPropSheetPrompt(node);
+      if (typeof window !== 'undefined') window.__lastCopiedSheetPrompt = latest.prompt;
+      if (typeof copyText === 'function') copyText(latest.prompt);
+      toast(latest.warnings.length
+        ? `已复制道具白模提示词（已自动剥离 ${latest.warnings.length} 处专有名词）`
+        : '已复制道具白模提示词');
+    });
+  }
   body.querySelector('[data-act=link-shot]').addEventListener('click', () => connectRefToTarget(node));
 }
 
@@ -898,6 +1171,24 @@ function renderReferenceInspectorSection(body, sel) {
         <div class="field-label">锚点物 (3-5个)</div>
         <input class="input" data-insp-lc="anchors" value="${escapeAttr(Array.isArray(lc.anchors) ? lc.anchors.join('、') : (lc.anchors || ''))}" placeholder="用顿号或逗号分隔 3-5 个锚点物">
       `;
+    } else if (sel.type === 'prop_card') {
+      const lc = sel.data.lockChecklist || {};
+      const propCompiled = buildPropSheetPrompt(sel);
+      extraFields = `
+        <div class="field-label">材质</div>
+        <input class="input nodrag nowheel" data-insp-lc="material" data-field-key="lc:material" value="${escapeAttr(lc.material || '')}">
+        <div class="field-label">颜色</div>
+        <input class="input nodrag nowheel" data-insp-lc="color" data-field-key="lc:color" value="${escapeAttr(lc.color || '')}">
+        <div class="field-label">尺寸 / 比例</div>
+        <input class="input nodrag nowheel" data-insp-lc="size" data-field-key="lc:size" value="${escapeAttr(lc.size || '')}">
+        <div class="field-label">磨损 / 状态</div>
+        <input class="input nodrag nowheel" data-insp-lc="wear" data-field-key="lc:wear" value="${escapeAttr(lc.wear || '')}">
+        <div class="field-label">额外剥离组织名（逗号分隔）</div>
+        <input class="input nodrag nowheel" id="inspPropOrgNames" data-field-key="orgNames" value="${escapeAttr(Array.isArray(sel.data.orgNames) ? sel.data.orgNames.join('、') : (sel.data.orgNames || ''))}">
+        ${propCompiled.warnings.length ? `<div class="warn-banner">⚠ ${escapeHtml(propCompiled.warnings.map((w) => w.message).join('；'))}</div>` : ''}
+        <div class="field-label">白模提示词预览</div>
+        <pre style="font-size:9.5px;white-space:pre-wrap;color:var(--text-secondary);background:rgba(15,23,42,0.55);padding:6px;border-radius:5px;">${escapeHtml(propCompiled.prompt)}</pre>
+      `;
     } else if (sel.type === 'turnaround_4') {
       const pk = sel.data.preset || 'turnaround4';
       extraFields = `
@@ -948,8 +1239,19 @@ function renderReferenceInspectorSection(body, sel) {
     });
     card.querySelector('#inspSlotTag').addEventListener('change', (e) => {
       sel.data.slotTag = e.target.value.trim().replace(/^@+/, '') || DEFAULT_SLOT_TAGS[sel.type];
-      saveLocal(); renderNodes(); renderInspector();
+      saveLocal();
+      if (typeof rerenderSingleNode === 'function') {
+        if (!rerenderSingleNode(sel.id)) renderNodes();
+      } else renderNodes();
+      renderInspector();
     });
+    const propOrgInp = card.querySelector('#inspPropOrgNames');
+    if (propOrgInp) {
+      propOrgInp.addEventListener('change', () => {
+        sel.data.orgNames = propOrgInp.value.trim();
+        markReferenceUpdated(sel, 'prop_org_names_edited', true);
+      });
+    }
     card.querySelectorAll('[data-insp-lc]').forEach((inp) => {
       inp.addEventListener('change', () => {
         if (!sel.data.lockChecklist) sel.data.lockChecklist = {};
@@ -987,16 +1289,24 @@ function renderReferenceInspectorSection(body, sel) {
     });
     card.querySelector('#inspMarkStale').addEventListener('click', () => {
       const r = propagateStaleFromReference(sel.id, 'manual_reference_update');
-      renderNodes(); renderInspector();
+      if (typeof updateNodePatch === 'function') {
+        (r.staleNodeIds || []).forEach((nid) => updateNodePatch(nid));
+      } else {
+        renderNodes();
+      }
+      renderInspector();
       toast(`已标记 ${r.updatedCount} 个下游节点为 STALE`);
     });
     const copyPromptBtn = card.querySelector('#inspCopySheetPrompt');
     if (copyPromptBtn) copyPromptBtn.addEventListener('click', () => {
-      const txt = sel.type === 'character_card' ? buildCharacterSheetPrompt(sel) : (sel.type === 'scene_card' ? buildSceneSheetPrompt(sel) : sel.title);
+      let txt = sel.title;
+      if (sel.type === 'character_card') txt = buildCharacterSheetPrompt(sel);
+      else if (sel.type === 'scene_card') txt = buildSceneSheetPrompt(sel);
+      else if (sel.type === 'prop_card') txt = buildPropSheetPrompt(sel).prompt;
       copyPromptBtn.dataset.lastPrompt = txt;
       window.__lastCopiedSheetPrompt = txt;
       if (typeof copyText === 'function') copyText(txt);
-      toast('已复制单图设定表生成提示词');
+      toast(sel.type === 'prop_card' ? '已复制道具白模图提示词' : '已复制单图设定表生成提示词');
     });
     card.querySelector('#inspSyncBackend').addEventListener('click', () => syncReferenceNodesToBackend(sel.id));
     return;
@@ -1007,17 +1317,26 @@ function renderReferenceInspectorSection(body, sel) {
   const isStale = Boolean(sel.data && sel.data.stale);
   if (orderedRefs.length === 0 && !isStale) return;
 
-  const refItemsHtml = orderedRefs.map((r) => {
-    const tagCls = r.type === 'scene_card' ? 'scene' : (r.type === 'turnaround_4' ? 'turnaround' : (r.type === 'anchor_grid' ? 'anchor' : (r.type === 'image' ? 'image' : '')));
+  const maxSlots = (typeof MAX_OMNI_REFS === 'number' && MAX_OMNI_REFS > 0) ? MAX_OMNI_REFS : 5;
+  const activeCount = Math.min(orderedRefs.length, maxSlots);
+  const overflowCount = Math.max(0, orderedRefs.length - maxSlots);
+  const countBadgeText = overflowCount > 0
+    ? `已生效前 ${activeCount} 槽 · 溢出 ${overflowCount} 张未计入`
+    : `${activeCount} 图已装配（上限 ${maxSlots}）`;
+
+  const refItemsHtml = orderedRefs.map((r, idx) => {
+    const isOverflow = idx >= maxSlots;
+    const tagCls = r.type === 'scene_card' ? 'scene' : (r.type === 'prop_card' ? 'prop' : (r.type === 'turnaround_4' ? 'turnaround' : (r.type === 'anchor_grid' ? 'anchor' : (r.type === 'image' ? 'image' : ''))));
     const srcLabel = r.sourceLabel || getRefSourceDisplayLabel(r.source);
     return `
-    <div class="ordered-ref-item" data-ref-node="${escapeAttr(r.nodeId)}">
+    <div class="ordered-ref-item${isOverflow ? ' is-overflow' : ''}" data-ref-node="${escapeAttr(r.nodeId)}" data-ref-overflow="${isOverflow ? '1' : '0'}" style="${isOverflow ? 'opacity:0.58;border:1px dashed rgba(251,113,133,0.45);' : ''}">
       ${r.imageUrl ? `<img class="ordered-ref-thumb" src="${escapeAttr(r.imageUrl)}" alt="${escapeAttr(r.title)}">` : ''}
       <div class="ordered-ref-meta">
         <div class="ordered-ref-head">
           <span class="ordered-ref-idx">${escapeHtml(r.tag)}</span>
           <span class="ref-slot-tag ${tagCls}">${escapeHtml(r.kindLabel)} ${escapeHtml(r.slot)}</span>
           <span class="ref-thumb-src src-${escapeAttr(r.source === 'mention+edge' ? 'both' : (r.source === 'mention' ? 'mention' : 'edge'))}">${escapeHtml(srcLabel)}</span>
+          ${isOverflow ? '<span class="stale-badge" style="background:rgba(244,63,94,0.25);color:#fda4af;">未计入</span>' : ''}
         </div>
         <div class="ordered-ref-desc">${escapeHtml(r.description || r.title)}</div>
         ${r.type === 'character_card' ? `<div class="ordered-ref-voice"><span class="voice-state-badge ${r.voiceSampleUrl ? 'has-audio' : 'no-audio'}">${r.voiceSampleUrl ? '● 有音频' : '○ 无音频'}</span>${r.dubbingInstruction ? `<span class="voice-dub-chip">配音：${escapeHtml(r.dubbingInstruction)}</span>` : ''}</div>` : ''}
@@ -1027,7 +1346,8 @@ function renderReferenceInspectorSection(body, sel) {
   }).join('');
 
   card.innerHTML = `
-    <div class="insp-title"><span>有序 @引用列表（与模型载荷一致）</span>${isStale ? '<span class="stale-badge">STALE</span>' : '<span class="node-badge">' + orderedRefs.length + ' 图已装配</span>'}</div>
+    <div class="insp-title"><span>有序 @引用列表（与模型载荷一致）</span>${isStale ? '<span class="stale-badge">STALE</span>' : `<span class="node-badge" data-insp-ref-summary="1" style="${overflowCount > 0 ? 'background:rgba(244,63,94,0.22);color:#fda4af;' : ''}">${escapeHtml(countBadgeText)}</span>`}</div>
+    ${overflowCount > 0 ? `<div class="stale-banner" data-insp-ref-overflow="${overflowCount}" style="border-color:rgba(244,63,94,0.45);color:#fda4af;">⚠ 共 ${orderedRefs.length} 张参考，已生效前 ${activeCount} 槽，溢出 ${overflowCount} 张未计入模型载荷（请断开旧连线或删除多余 @提及）</div>` : ''}
     ${isStale ? `<div class="stale-banner">⚠ 上游参考已变更（${escapeHtml(sel.data.staleReason || 'reference_updated')}），建议重新生成</div>` : ''}
     <div class="ordered-ref-list">${refItemsHtml || '<span style="font-size:10.5px;color:var(--text-muted);">无直接引用槽位</span>'}</div>
     ${isStale ? '<button class="btn btn-sm" id="inspClearStale">清除 STALE 标记</button>' : ''}
@@ -1116,4 +1436,34 @@ function closeMobileInspectorDrawer() {
   const backdrop = document.getElementById('inspBackdrop');
   if (panel) panel.classList.remove('mobile-open');
   if (backdrop) backdrop.classList.remove('open');
+}
+
+function ensurePropCardPaletteButton() {
+  if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+  const existing = document.querySelector('.palette-btn[data-add="prop_card"]');
+  if (existing) return existing;
+  const anchor = document.querySelector('.palette-btn[data-add="scene_card"]') || document.querySelector('.palette');
+  if (!anchor || typeof document.createElement !== 'function') return null;
+  const parent = anchor.classList && anchor.classList.contains('palette') ? anchor : anchor.parentNode;
+  if (!parent) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'palette-btn';
+  btn.dataset.add = 'prop_card';
+  btn.title = '添加道具卡（道具白模图 / 剥离专有名词）';
+  btn.innerHTML = '<span class="palette-dot" style="background:#fbbf24"></span><span>道具卡</span>';
+  btn.addEventListener('click', () => {
+    if (typeof addNode === 'function') addNode('prop_card');
+  });
+  if (anchor !== parent && anchor.nextSibling) parent.insertBefore(btn, anchor.nextSibling);
+  else parent.appendChild(btn);
+  return btn;
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', ensurePropCardPaletteButton);
+  } else {
+    ensurePropCardPaletteButton();
+  }
 }

@@ -33,6 +33,10 @@ import {
   formatFirstToLastMotionRule,
   getPromptContractLines,
   validatePromptContracts,
+  stripUnlistedCharacterClauses,
+  stripOrphanPositionClauses,
+  stripSceneAppearanceFragments,
+  sanitizeFramePrompt,
 } from './imagePromptLock.js';
 import { inferPhotographyParams } from './lightingPresets.js';
 import { evaluateSensitiveGate } from './sensitiveRewrite.js';
@@ -55,6 +59,10 @@ export {
   formatFirstToLastMotionRule,
   getPromptContractLines,
   validatePromptContracts,
+  stripUnlistedCharacterClauses,
+  stripOrphanPositionClauses,
+  stripSceneAppearanceFragments,
+  sanitizeFramePrompt,
   inferPhotographyParams,
 };
 
@@ -222,8 +230,17 @@ export function normalizeShotFields(shot = {}, index = 0) {
     characterObjects: Array.isArray(shot.characters) ? shot.characters.filter((c) => c && typeof c === 'object') : [],
     camera: cleanStr(shot.camera || shot.shotType || '中景固定镜头'),
     shotSize: cleanStr(shot.shotSize || ''),
+    shot_type: cleanStr(shot.shot_type || shot.shotType || ''),
+    angle: cleanStr(shot.angle || ''),
+    angle_s: cleanStr(shot.angle_s || ''),
+    movement: cleanStr(shot.movement || ''),
+    endFrameCamera: cleanStr(shot.endFrameCamera || shot.tailFrameCamera || ''),
+    cameraEvolution: cleanStr(shot.cameraEvolution || ''),
     composition: cleanStr(shot.composition || ''),
-    lighting: cleanStr(shot.lighting || ''),
+    depth_of_field: cleanStr(shot.depth_of_field || shot.depthOfField || ''),
+    lighting: cleanStr(shot.lighting || shot.lighting_style || ''),
+    era: cleanStr(shot.era || ''),
+    description: cleanStr(shot.description || ''),
     styling: cleanStr(shot.styling || ''),
     sceneAnchor: cleanStr(shot.sceneAnchor || ''),
     action: cleanStr(shot.action || shot.visualPrompt || ''),
@@ -722,6 +739,8 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
   const inferredPhoto = inferPhotographyParams({
     ...sh,
     lighting: manualOrCardLighting,
+    depth_of_field: cleanStr(opts.depth_of_field || opts.depthOfField || sh.depth_of_field || ''),
+    movement: cleanStr(opts.movement || shotOrBlock.movement || sh.movement || ''),
     atmosphere: sh.atmosphere || shotOrBlock.atmosphere || '',
     timeOfDay: sceneTimeOfDay,
     scene: scene || '',
@@ -732,6 +751,11 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
     || sh.atmosphere
     || shotOrBlock.atmosphere
     || '自然环境光，明暗层次清晰';
+  const baseComposition = sh.composition || `${sh.shotSize ? `${sh.shotSize} ` : ''}${sh.camera}，静态定格首帧构图`;
+  const dofText = inferredPhoto.depth_of_field;
+  const compositionLine = dofText && !baseComposition.includes(dofText) && !/景深/.test(baseComposition)
+    ? `${baseComposition}，${dofText}`
+    : baseComposition;
   // First-frame body: static source action/posture/props, sanitized of
   // dynamic process clauses. This is the picture, not just lock metadata.
   const firstFrame = sanitizeFirstFrameAction(sh.firstFrameAction || sh.action)
@@ -775,7 +799,7 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
     contextText: [scene, sh.action, firstFrame].filter(Boolean).join(' '),
   };
 
-  const basePrompt = sh.image_prompt && !opts.forceRebuild
+  const rawBasePrompt = sh.image_prompt && !opts.forceRebuild
     ? sh.image_prompt
     : [
       `[首帧静态画面 / image_prompt]`,
@@ -784,11 +808,28 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       ...(firstFrame ? [`首帧画面：${firstFrame}${sh.expression && !firstFrame.includes(sh.expression) ? `，${sh.expression}` : ''}`] : []),
       ...(sh.blocking && chars.length > 1 ? [`站位视线：${sh.blocking}${sh.eyeline ? `，视线${sh.eyeline}` : ''}`] : []),
       ...(extrasText ? [`群演背景：${extrasText}`] : []),
-      `构图景别：${sh.composition || `${sh.shotSize ? `${sh.shotSize} ` : ''}${sh.camera}，静态定格首帧构图`}`,
+      `构图景别：${compositionLine}`,
       `光影影调：${lighting}`,
       `画面约束：静止首帧，人物姿态与道具位置清晰稳定，无动态残影与过程动作描述`,
       ...getPromptContractLines('image', contractCtx),
     ].join('\n');
+
+  const knownCharacters = uniqueStrings([
+    ...(Array.isArray(opts.knownCharacters) ? opts.knownCharacters : []),
+    ...(Array.isArray(opts.allCharacters) ? opts.allCharacters : []),
+    ...(Array.isArray(opts.characterCards) ? opts.characterCards.map((c) => c?.data?.slotTag || c?.title || c?.name || '') : []),
+    ...(Array.isArray(opts.manifest?.characters) ? opts.manifest.characters.map((c) => c?.name || c?.id || '') : []),
+  ].map((n) => cleanStr(typeof n === 'string' ? n : (n?.name || '')).replace(/^@+/, '')).filter(Boolean));
+  const listedCharacters = chars.map((c) => cleanStr(c).replace(/^@+/, '')).filter(Boolean);
+  const sanitizeReport = sanitizeFramePrompt(rawBasePrompt, {
+    era,
+    contextText: contractCtx.contextText,
+    stripModernProps: opts.stripModernProps,
+    knownCharacters: opts.disableUnlistedStrip ? [] : knownCharacters,
+    listedCharacters: opts.disableUnlistedStrip ? undefined : listedCharacters,
+    stripSceneAppearance: opts.stripSceneAppearance,
+  });
+  const basePrompt = sanitizeReport.text;
 
   const shouldLock = opts.enforceLocks !== false && (
     opts.enforceLocks === true
@@ -811,9 +852,10 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       sceneLock: null,
       propLocks: [],
       lockHash: '',
-      warnings: [],
+      warnings: [...sanitizeReport.warnings],
       validation: validateImagePromptLocks(basePrompt, { characters: [], scene: null, ...contractCtx }),
       photographyParams: inferredPhoto,
+      sanitizeReport,
     };
   }
 
@@ -832,7 +874,9 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
   });
   return {
     ...composed,
+    warnings: [...(composed.warnings || []), ...sanitizeReport.warnings],
     photographyParams: inferredPhoto,
+    sanitizeReport,
   };
 }
 
@@ -889,11 +933,19 @@ export function buildVideoPrompt(block = {}, built = null, opts = {}) {
   const refCount = explicitRefCount !== null
     ? explicitRefCount
     : (headerChars.length + (scenesUsed.length > 0 ? 1 : 0) + shotProps.length);
-  const firstCam = data.shots[0]?.camera || '';
+  const firstShot = data.shots[0] || {};
+  const firstCam = firstShot.camera || '';
   const lastCam = data.shots[data.shots.length - 1]?.camera || firstCam;
-  const endCam = cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || lastCam);
-  const movement = cleanStr(opts.movement || block.movement || '');
-  const evolution = cleanStr(opts.cameraEvolution || block.cameraEvolution || '');
+  const endCam = cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || firstShot.endFrameCamera || lastCam);
+  const manualMovement = cleanStr(opts.movement || block.movement || firstShot.movement || '');
+  const inferredVidPhoto = inferPhotographyParams({
+    ...firstShot,
+    movement: manualMovement,
+    atmosphere: firstShot.atmosphere || block.atmosphere || '',
+    scene: primaryScene,
+  });
+  const movement = manualMovement || inferredVidPhoto.movement || '';
+  const evolution = cleanStr(opts.cameraEvolution || block.cameraEvolution || firstShot.cameraEvolution || '');
   const isGridSheet = isGridSheetContext({
     isGridSheet: opts.isGridSheet ?? block.isGridSheet,
     sheetType: opts.sheetType ?? block.sheetType,
@@ -981,15 +1033,18 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
   const vidRefCount = explicitRefCount !== null
     ? explicitRefCount
     : (headerCharsForGate.length + (blockValidation.scenesUsed.length > 0 ? 1 : 0) + allVideoProps.length);
-  const firstCam = built.shots[0]?.camera || '';
+  const firstShot = built.shots[0] || {};
+  const firstCam = firstShot.camera || '';
   const lastCam = built.shots[built.shots.length - 1]?.camera || firstCam;
-  const endCam = cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || lastCam);
+  const endCam = cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || firstShot.endFrameCamera || lastCam);
+  const manualMovement = cleanStr(opts.movement || block.movement || firstShot.movement || '');
+  const effectiveMovement = manualMovement || lockResult.photographyParams?.movement || '';
   const isGridSheet = isGridSheetContext({
     isGridSheet: opts.isGridSheet ?? block.isGridSheet,
     sheetType: opts.sheetType ?? block.sheetType,
     camera: firstCam,
-    composition: built.shots[0]?.composition || '',
-    prompt: built.shots[0]?.image_prompt || '',
+    composition: firstShot.composition || '',
+    prompt: firstShot.image_prompt || '',
   });
   const era = cleanStr(opts.era || block.era || '')
     || detectEraFromText([blockValidation.scenesUsed[0] || '', ...built.shots.map((s) => s.action)].filter(Boolean).join(' '));
@@ -1009,8 +1064,8 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     isGridSheet,
     startCamera: firstCam,
     endCamera: endCam,
-    evolution: cleanStr(opts.cameraEvolution || block.cameraEvolution || ''),
-    movement: cleanStr(opts.movement || block.movement || ''),
+    evolution: cleanStr(opts.cameraEvolution || block.cameraEvolution || firstShot.cameraEvolution || ''),
+    movement: effectiveMovement,
     isStatic: opts.isStatic,
     era,
     checkModernProps: opts.checkModernProps,
@@ -1042,7 +1097,9 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     || Boolean(opts.manifest)
     || Array.isArray(opts.props)
   );
-  const lockWarnings = emitLockWarnings ? lockResult.warnings : [];
+  const lockWarnings = emitLockWarnings
+    ? lockResult.warnings
+    : (lockResult.sanitizeReport?.warnings || []);
   const allWarnings = [
     ...blockValidation.warnings,
     ...shotDurationResults.flatMap((r) => r.warnings.map((w) => ({ ...w, shotId: r.shotId, shotIndex: r.shotIndex }))),
@@ -1069,6 +1126,8 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     image_prompt,
     imagePromptLocks: lockResult,
     video_prompt,
+    photographyParams: lockResult.photographyParams,
+    sanitizeReport: lockResult.sanitizeReport,
     contractValidation: {
       ok: contractWarnings.length === 0,
       image: imageContractValidation,

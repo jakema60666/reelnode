@@ -115,7 +115,11 @@ function renderInspector() {
         } else if (sel.type === 'video') {
           sel.data.refinePrompt = `@${ent.tag} ` + (sel.data.refinePrompt || '');
         }
-        saveLocal(); renderNodes(); renderInspector();
+        saveLocal();
+        if (typeof rerenderSingleNode === 'function') {
+          if (!rerenderSingleNode(sel.id)) renderNodes();
+        } else renderNodes();
+        renderInspector();
         logActivity(`已将 @${ent.tag} 挂载至「${sel.title}」`);
       });
     });
@@ -243,6 +247,23 @@ function renderInspector() {
         <button class="btn btn-sm" id="btnWbSimIngest">模拟收片入轨</button>
       </div>
     </div>` : ''}
+    ${sel.type === 'video' ? `
+    <div class="insp-card" style="border-color:rgba(56,189,248,0.4);">
+      <div class="insp-title"><span>尾帧提示词（同镜首帧→尾帧）</span><span class="node-badge">与跨段接力独立</span></div>
+      <div class="row">
+        <button class="btn btn-sm btn-primary" id="btnInspGenLastFrame">生成尾帧提示词</button>
+        ${sel.data.lastFramePrompt ? `<button class="btn btn-sm" id="btnInspCopyLastFrame">复制</button>` : ''}
+      </div>
+      ${sel.data.lastFramePrompt ? `<pre style="font-size:9.5px;white-space:pre-wrap;color:var(--text-secondary);background:rgba(15,23,42,0.55);padding:6px;border-radius:5px;max-height:110px;overflow:auto;">${escapeHtml(sel.data.lastFramePrompt)}</pre>` : '<div style="font-size:10px;color:var(--text-muted);">用于生成同一镜头从首帧到落点尾帧的静态提示词；跨段尾帧接力请在 R18 Studio「提取尾帧 / 确认」中操作。</div>'}
+    </div>` : ''}
+    ${(typeof getNodeDeleteProtection === 'function' && getNodeDeleteProtection(sel).protected) ? `
+    <div class="insp-card" style="border-color:rgba(244,63,94,0.45);">
+      <div class="insp-title"><span>删除保护</span><span class="stale-badge">${escapeHtml(getNodeDeleteProtection(sel).label || '受保护')}</span></div>
+      <div style="font-size:10px;color:#fda4af;line-height:1.4;">${escapeHtml(getNodeDeleteProtection(sel).reason)}</div>
+      <div class="row" style="margin-top:6px;">
+        <button class="btn btn-sm btn-danger" id="btnForceDeleteProtected" type="button">强制删除（二次确认）</button>
+      </div>
+    </div>` : ''}
   `;
   if (typeof renderReferenceInspectorSection === 'function') renderReferenceInspectorSection(body, sel);
   if (typeof renderHuobaoInspectorSection === 'function') renderHuobaoInspectorSection(body, sel);
@@ -251,19 +272,31 @@ function renderInspector() {
   body.querySelector('#btnTakePrev').addEventListener('click', () => {
     const next = (takeIdx - 1 + sel.data.takes.length) % sel.data.takes.length;
     sel.data.activeTakeId = sel.data.takes[next].id; sel.data.seed = sel.data.takes[next].seed;
-    saveLocal(); renderNodes(); renderInspector();
+    saveLocal();
+    if (typeof rerenderSingleNode === 'function') {
+      if (!rerenderSingleNode(sel.id)) renderNodes();
+    } else renderNodes();
+    renderInspector();
   });
   body.querySelector('#btnTakeNext').addEventListener('click', () => {
     const next = (takeIdx + 1) % sel.data.takes.length;
     sel.data.activeTakeId = sel.data.takes[next].id; sel.data.seed = sel.data.takes[next].seed;
-    saveLocal(); renderNodes(); renderInspector();
+    saveLocal();
+    if (typeof rerenderSingleNode === 'function') {
+      if (!rerenderSingleNode(sel.id)) renderNodes();
+    } else renderNodes();
+    renderInspector();
   });
   body.querySelector('#btnTakeAdd').addEventListener('click', () => {
     const tid = 'take_' + (sel.data.takes.length + 1);
     const nseed = `${sel.id}_${Date.now()}`;
     sel.data.takes.push({ id: tid, label: `Take ${sel.data.takes.length + 1}`, seed: nseed });
     sel.data.activeTakeId = tid; sel.data.seed = nseed;
-    saveLocal(); renderNodes(); renderInspector();
+    saveLocal();
+    if (typeof rerenderSingleNode === 'function') {
+      if (!rerenderSingleNode(sel.id)) renderNodes();
+    } else renderNodes();
+    renderInspector();
     logActivity(`为「${sel.title}」生成新版本 ${tid}`);
   });
   body.querySelector('#btnTakeBranch').addEventListener('click', () => duplicateSelected());
@@ -288,9 +321,28 @@ function renderInspector() {
     sel.data.engineOverride = nextOv;
     sel.data.webProvider = nextOv === 'gpt-image' ? 'gpt-image' : 'nano-banana-3-web';
     saveLocal();
-    renderNodes();
+    if (typeof rerenderSingleNode === 'function') {
+      if (!rerenderSingleNode(sel.id)) renderNodes();
+    } else renderNodes();
     renderInspector();
     logActivity(`「${sel.title}」生图引擎已切换为：${nextOv === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini'}`);
+  });
+  const genLfBtn = body.querySelector('#btnInspGenLastFrame');
+  if (genLfBtn) genLfBtn.addEventListener('click', async () => {
+    if (typeof generateLastFramePromptForNode === 'function') {
+      await generateLastFramePromptForNode(sel);
+      renderInspector();
+    }
+  });
+  const copyLfBtn = body.querySelector('#btnInspCopyLastFrame');
+  if (copyLfBtn) copyLfBtn.addEventListener('click', () => {
+    if (typeof copyText === 'function') copyText(sel.data.lastFramePrompt || '');
+  });
+  const forceDelBtn = body.querySelector('#btnForceDeleteProtected');
+  if (forceDelBtn) forceDelBtn.addEventListener('click', () => {
+    if (typeof deleteNode === 'function') {
+      deleteNode(sel.id, { force: true });
+    }
   });
   const enqImgBtn = body.querySelector('#btnEnqueueImageNode');
   if (enqImgBtn) enqImgBtn.addEventListener('click', async () => {

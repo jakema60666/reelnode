@@ -457,6 +457,45 @@ export const DEFAULT_CONCURRENCY_CAP = 3;
 const VALID_MODALITIES = new Set(QUEUE_MODALITIES.map((m) => m.id));
 const VALID_STATUSES = new Set(QUEUE_STATUSES);
 
+const TOPO_META_LIMITS = {
+  groupId: 120,
+  source: 80,
+  reason: 500,
+  maxTopoLayer: 10_000,
+};
+
+const CTRL_CHARS_RE = /[\x00-\x1f\x7f]/;
+
+export function sanitizeQueueMetaString(value, maxLen = 120) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen || CTRL_CHARS_RE.test(trimmed)) return '';
+  return trimmed;
+}
+
+export function sanitizeQueueTopoLayer(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'boolean') return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isInteger(n) && n >= 0 && n <= TOPO_META_LIMITS.maxTopoLayer ? n : null;
+  }
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 0 && value <= TOPO_META_LIMITS.maxTopoLayer ? value : null;
+  }
+  return null;
+}
+
+export function extractQueueTopologyMeta(raw = {}) {
+  const groupId = sanitizeQueueMetaString(raw?.groupId, TOPO_META_LIMITS.groupId);
+  const topoLayer = sanitizeQueueTopoLayer(raw?.topoLayer);
+  const source = sanitizeQueueMetaString(raw?.source, TOPO_META_LIMITS.source);
+  const reason = sanitizeQueueMetaString(raw?.reason, TOPO_META_LIMITS.reason);
+  return { groupId, topoLayer, source, reason };
+}
+
 export function createQueueTask(raw = {}) {
   const modality = VALID_MODALITIES.has(String(raw?.modality || '').toLowerCase())
     ? String(raw.modality).toLowerCase()
@@ -466,6 +505,7 @@ export function createQueueTask(raw = {}) {
     : 'queued';
   const now = new Date().toISOString();
   const progress = Math.max(0, Math.min(100, Number.isFinite(Number(raw?.progress)) ? Number(raw.progress) : (status === 'succeeded' ? 100 : 0)));
+  const topoMeta = extractQueueTopologyMeta(raw);
   return {
     id: String(raw?.id || `q_${modality}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
     modality,
@@ -477,6 +517,10 @@ export function createQueueTask(raw = {}) {
     progress,
     error: String(raw?.error || '').trim(),
     attempts: Math.max(0, Number(raw?.attempts) || 0),
+    ...(topoMeta.groupId ? { groupId: topoMeta.groupId } : {}),
+    ...(topoMeta.topoLayer !== null ? { topoLayer: topoMeta.topoLayer } : {}),
+    ...(topoMeta.source ? { source: topoMeta.source } : {}),
+    ...(topoMeta.reason ? { reason: topoMeta.reason } : {}),
     createdAt: raw?.createdAt || now,
     updatedAt: now,
   };
