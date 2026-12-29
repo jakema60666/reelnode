@@ -21,7 +21,10 @@ import {
   ASPECT_PRESETS,
   buildEpisodeStitchArgs,
   extractApprovedActiveTakeClips,
+  hasFtypHeader,
+  resolveSafeProjectInput,
 } from './episodeRenderer.mjs';
+import { assertSafeSegment } from './securityR2.mjs';
 import {
   buildSingleSlotAudioAlignment,
   probeAudioDurationSync,
@@ -47,6 +50,199 @@ import { FLOW_CLIP_SEC } from '../src/core/huobaoRules.js';
 export { FLOW_CLIP_SEC };
 
 const exportJobs = new Map();
+const activeExportProcs = new Map();
+const TERMINAL_EXPORT_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+
+function resolveTrustedMediaBinary(candidate, kind = 'ffmpeg') {
+  const isProbe = kind === 'ffprobe';
+  const envRaw = isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH;
+  const envBin = typeof envRaw === 'string' ? envRaw.trim() : '';
+  const defaultName = isProbe ? 'ffprobe' : 'ffmpeg';
+  const fallback = envBin || defaultName;
+  if (candidate === undefined || candidate === null || candidate === '') {
+    return fallback;
+  }
+  const raw = String(candidate).trim();
+  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) {
+    return fallback;
+  }
+  if (envBin && raw === envBin) {
+    return envBin;
+  }
+  if (raw === defaultName || raw === `${defaultName}.exe`) {
+    return raw;
+  }
+  // Defense-in-depth: never trust arbitrary caller-supplied binary paths or executables.
+  return fallback;
+}
+
+function isInsideRootDir(candidate, root) {
+  const normRoot = path.resolve(root);
+  const normCand = path.resolve(candidate);
+  const rel = path.relative(normRoot, normCand);
+  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isVirtualTimelineRef(ref) {
+  const s = String(ref || '').trim();
+  return s.startsWith('shot:') || s.startsWith('bgm:') || s.startsWith('voice:');
+}
+
+function checkSymlinkEscape(candidate, root) {
+  const normRoot = path.resolve(root);
+  const realRoot = fs.existsSync(normRoot) ? fs.realpathSync(normRoot) : normRoot;
+  let probe = path.resolve(candidate);
+  // Check deepest existing ancestor if file doesn't exist yet (for output paths)
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (fs.existsSync(probe)) {
+    const realProbe = fs.realpathSync(probe);
+    if (realProbe !== realRoot && !isInsideRootDir(realProbe, realRoot)) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+    }
+  }
+  return { ok: true, realRoot };
+}
+
+function resolveSafeTimelineInputPath(rawPath, { dataDir, projectId, strictSandbox = false, allowPresetExportRoot = false, field = 'path' } = {}) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    return { ok: false, status: 400, error: 'INVALID_INPUT_PATH', field };
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.includes('\0') || /[\r\n]/.test(trimmed)) {
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+  }
+  if (!dataDir) {
+    if (strictSandbox) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+    }
+    return { ok: true, path: trimmed, exists: fs.existsSync(trimmed) };
+  }
+  const pCheck = assertSafeSegment(String(projectId || 'default'));
+  if (!pCheck.ok) {
+    return { ok: false, status: 400, error: pCheck.error, field };
+  }
+  const safePid = pCheck.value;
+  const dataRoot = path.resolve(dataDir);
+  const projectRoot = path.resolve(dataRoot, 'projects', safePid);
+  const exportRoot = path.resolve(dataRoot, 'timeline', 'exports', safePid);
+
+  // Guard against cross-project access even in non-strict mode
+  const projectsDir = path.resolve(dataRoot, 'projects');
+  if (path.isAbsolute(trimmed)) {
+    const abs = path.resolve(trimmed);
+    if (isInsideRootDir(abs, projectsDir) && !isInsideRootDir(abs, projectRoot)) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+    }
+  }
+
+  if (strictSandbox) {
+    const isPresetFile = allowPresetExportRoot && /^bgm_preset_[a-zA-Z0-9_-]+\.wav$/i.test(path.basename(trimmed));
+    // Try existing file check via shared resolveSafeProjectInput first
+    if (fs.existsSync(projectRoot)) {
+      const checked = resolveSafeProjectInput(dataDir, safePid, trimmed);
+      if (checked.ok) {
+        return { ok: true, path: checked.path, exists: true, relativePath: checked.relativePath };
+      }
+      if (checked.error === 'PATH_TRAVERSAL_BLOCKED') {
+        if (isPresetFile && path.isAbsolute(trimmed) && isInsideRootDir(trimmed, exportRoot)) {
+          const sym = checkSymlinkEscape(trimmed, exportRoot);
+          if (!sym.ok) return { ...sym, field };
+          const abs = path.resolve(trimmed);
+          return { ok: true, path: abs, exists: fs.existsSync(abs) };
+        }
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field, detail: `路径越界被拒绝：${field}` };
+      }
+      if (checked.error === 'INPUT_FILE_EMPTY' || checked.error === 'INPUT_NOT_A_FILE') {
+        return { ok: false, status: checked.status || 400, error: checked.error, field };
+      }
+    }
+    // File or projectRoot does not exist yet: still enforce strict boundary against projectRoot
+    if (path.isAbsolute(trimmed)) {
+      const abs = path.resolve(trimmed);
+      if (isPresetFile && isInsideRootDir(abs, exportRoot)) {
+        const sym = checkSymlinkEscape(abs, exportRoot);
+        if (!sym.ok) return { ...sym, field };
+        return { ok: true, path: abs, exists: fs.existsSync(abs) };
+      }
+      if (!isInsideRootDir(abs, projectRoot)) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field, detail: `绝对路径越界被拒绝：${field}` };
+      }
+      const sym = checkSymlinkEscape(abs, projectRoot);
+      if (!sym.ok) return { ...sym, field };
+      return { ok: true, path: abs, exists: fs.existsSync(abs) };
+    }
+    // Relative path: reject leading drive letters or escaping '..'
+    if (/^[a-zA-Z]:/.test(trimmed)) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+    }
+    const candidate = path.resolve(projectRoot, trimmed);
+    if (!isInsideRootDir(candidate, projectRoot)) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field, detail: `相对路径越界被拒绝：${field}` };
+    }
+    const sym = checkSymlinkEscape(candidate, projectRoot);
+    if (!sym.ok) return { ...sym, field };
+    return { ok: true, path: candidate, exists: fs.existsSync(candidate) };
+  }
+
+  // Non-strict mode (direct internal calls): allow paths inside dataDir (and non-existent preview placeholders),
+  // but still block symlink escapes and probing arbitrary existing files outside dataDir.
+  const candidate = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(projectRoot, trimmed);
+  if (fs.existsSync(candidate)) {
+    if (isInsideRootDir(candidate, projectRoot)) {
+      const sym = checkSymlinkEscape(candidate, projectRoot);
+      if (!sym.ok) return { ...sym, field };
+      return { ok: true, path: fs.realpathSync(candidate), exists: true };
+    }
+    if (isInsideRootDir(candidate, dataRoot)) {
+      const sym = checkSymlinkEscape(candidate, dataRoot);
+      if (!sym.ok) return { ...sym, field };
+      return { ok: true, path: fs.realpathSync(candidate), exists: true };
+    }
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+  }
+  return { ok: true, path: trimmed, exists: false };
+}
+
+function resolveSafeTimelineOutputPath(rawPath, { dataDir, projectId, defaultPath, field = 'outputPath' } = {}) {
+  const safeFallback = defaultPath;
+  if (rawPath === undefined || rawPath === null || String(rawPath).trim() === '') {
+    return { ok: true, path: safeFallback };
+  }
+  const trimmed = String(rawPath).trim();
+  if (trimmed.includes('\0') || /[\r\n]/.test(trimmed) || /^[a-zA-Z]:/.test(trimmed)) {
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+  }
+  if (!dataDir) {
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field };
+  }
+  const pCheck = assertSafeSegment(String(projectId || 'default'));
+  if (!pCheck.ok) {
+    return { ok: false, status: 400, error: pCheck.error, field };
+  }
+  const safePid = pCheck.value;
+  const exportRoot = path.resolve(dataDir, 'timeline', 'exports', safePid);
+  const projectExportsRoot = path.resolve(dataDir, 'projects', safePid, 'exports');
+
+  const candidate = path.isAbsolute(trimmed)
+    ? path.resolve(trimmed)
+    : path.resolve(exportRoot, trimmed);
+
+  if (isInsideRootDir(candidate, exportRoot)) {
+    const sym = checkSymlinkEscape(candidate, exportRoot);
+    if (!sym.ok) return { ...sym, field };
+    return { ok: true, path: candidate };
+  }
+  if (isInsideRootDir(candidate, projectExportsRoot)) {
+    const sym = checkSymlinkEscape(candidate, projectExportsRoot);
+    if (!sym.ok) return { ...sym, field };
+    return { ok: true, path: candidate };
+  }
+  return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED', field, detail: `输出路径越界被拒绝：${field}` };
+}
 
 function sanitizeId(id, fallback = 'default') {
   const cleaned = String(id || fallback).trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -378,7 +574,10 @@ function resolveRoughCutExportConfig(timelineInput, plan, opts = {}) {
 }
 
 function resolveSlotAudioEntry(videoClip, idx, plan, opts = {}) {
-  const ffprobeBin = String(opts.ffprobeBin || process.env.FFPROBE_PATH || 'ffprobe');
+  const ffprobeBin = resolveTrustedMediaBinary(opts.ffprobeBin, 'ffprobe');
+  const strictSandbox = opts.strictSandbox === true;
+  const dataDir = opts.dataDir || null;
+  const projectId = plan?.projectId || opts.projectId || 'default';
   const explicitList = Array.isArray(opts.slotAudios) ? opts.slotAudios : [];
   const explicitMap = opts.slotAudios && typeof opts.slotAudios === 'object' && !Array.isArray(opts.slotAudios)
     ? opts.slotAudios
@@ -401,7 +600,7 @@ function resolveSlotAudioEntry(videoClip, idx, plan, opts = {}) {
     });
     if (overlap) {
       const ref = String(overlap.sourceRef || '').trim();
-      const isLocalPath = Boolean(ref && !ref.startsWith('voice:') && !ref.startsWith('shot:') && !ref.startsWith('bgm:'));
+      const isLocalPath = Boolean(ref && !isVirtualTimelineRef(ref));
       slotSpec = {
         audioPath: isLocalPath ? ref : undefined,
         audioDurationSec: isLocalPath && fs.existsSync(ref) ? undefined : (Number(overlap.durationSec) || undefined),
@@ -410,7 +609,34 @@ function resolveSlotAudioEntry(videoClip, idx, plan, opts = {}) {
       };
     }
   }
-  const rawAudioPath = slotSpec?.audioPath ? String(slotSpec.audioPath).trim() : '';
+  const hasExplicitAudioPath = Boolean(slotSpec && slotSpec.audioPath !== undefined && slotSpec.audioPath !== null && String(slotSpec.audioPath).trim() !== '');
+  let rawAudioPath = hasExplicitAudioPath ? String(slotSpec.audioPath).trim() : '';
+  if (hasExplicitAudioPath) {
+    const checked = resolveSafeTimelineInputPath(rawAudioPath, {
+      dataDir,
+      projectId,
+      strictSandbox,
+      field: `slotAudios[${idx}].audioPath`,
+    });
+    if (!checked.ok) {
+      return {
+        error: checked.error,
+        status: checked.status || 403,
+        field: checked.field,
+        detail: checked.detail || `单槽音频路径校验失败：${rawAudioPath}`,
+      };
+    }
+    rawAudioPath = checked.path;
+    // P1-9: explicit slotAudios[].audioPath that does not exist must fail loudly (never silent anullsrc)
+    if (!checked.exists) {
+      return {
+        error: 'MISSING_SLOT_AUDIO_INPUT',
+        status: 400,
+        field: `slotAudios[${idx}].audioPath`,
+        detail: `单槽音频文件不存在：${slotSpec.audioPath}`,
+      };
+    }
+  }
   const hasExplicitDur = slotSpec && slotSpec.audioDurationSec !== undefined && slotSpec.audioDurationSec !== null && slotSpec.audioDurationSec !== '';
   let audioDurationSec = hasExplicitDur ? Number(slotSpec.audioDurationSec) : undefined;
   let hasAudio = slotSpec ? (slotSpec.hasAudio !== false) : Boolean(opts.includeClipAudio);
@@ -420,12 +646,20 @@ function resolveSlotAudioEntry(videoClip, idx, plan, opts = {}) {
       : probeAudioDurationSync(rawAudioPath, { ffprobeBin });
     hasAudio = Boolean(probed?.hasAudio);
     audioDurationSec = probed?.durationSec ?? null;
-  } else if (!rawAudioPath && !hasExplicitDur && opts.includeClipAudio && videoClip.sourceRef && !videoClip.sourceRef.startsWith('shot:') && fs.existsSync(videoClip.sourceRef)) {
-    const probed = typeof opts.probeFn === 'function'
-      ? opts.probeFn(videoClip.sourceRef)
-      : probeAudioDurationSync(videoClip.sourceRef, { ffprobeBin });
-    hasAudio = Boolean(probed?.hasAudio);
-    audioDurationSec = probed?.durationSec ?? null;
+  } else if (!rawAudioPath && !hasExplicitDur && opts.includeClipAudio && videoClip.sourceRef && !isVirtualTimelineRef(videoClip.sourceRef)) {
+    const checkedVid = resolveSafeTimelineInputPath(videoClip.sourceRef, {
+      dataDir,
+      projectId,
+      strictSandbox,
+      field: `timeline.clips[${idx}].sourceRef`,
+    });
+    if (checkedVid.ok && checkedVid.exists) {
+      const probed = typeof opts.probeFn === 'function'
+        ? opts.probeFn(checkedVid.path)
+        : probeAudioDurationSync(checkedVid.path, { ffprobeBin });
+      hasAudio = Boolean(probed?.hasAudio);
+      audioDurationSec = probed?.durationSec ?? null;
+    }
   }
   return {
     audioPath: rawAudioPath || undefined,
@@ -673,19 +907,101 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
   }
 
   const plan = buildTimelineExportPlan(timelineInput, opts);
-  const projectDir = opts.projectDir || path.resolve(opts.dataDir || '.', 'timeline', 'exports', sanitizeId(plan.projectId));
-  const outputPath = opts.outputPath || path.join(projectDir, `${sanitizeId(plan.projectId)}_timeline.mp4`);
-  const srtPath = opts.srtPath || path.join(projectDir, `${sanitizeId(plan.projectId)}_timeline.srt`);
+  const safeProjectId = sanitizeId(plan.projectId);
+  const strictSandbox = opts.strictSandbox === true;
+  const safeProbeBin = resolveTrustedMediaBinary(opts.ffprobeBin, 'ffprobe');
+  const projectDir = (!strictSandbox && opts.projectDir)
+    ? opts.projectDir
+    : path.resolve(opts.dataDir || '.', 'timeline', 'exports', safeProjectId);
+  const defaultOutputPath = path.join(projectDir, `${safeProjectId}_timeline.mp4`);
+  const defaultSrtPath = path.join(projectDir, `${safeProjectId}_timeline.srt`);
 
-  const firstBgm = plan.bgmClips[0];
+  let outputPath = defaultOutputPath;
+  let srtPath = defaultSrtPath;
+  if (opts.outputPath !== undefined && opts.outputPath !== null && String(opts.outputPath).trim() !== '') {
+    const outCheck = resolveSafeTimelineOutputPath(opts.outputPath, {
+      dataDir: opts.dataDir,
+      projectId: plan.projectId,
+      defaultPath: defaultOutputPath,
+      field: 'outputPath',
+    });
+    if (!outCheck.ok) return outCheck;
+    outputPath = outCheck.path;
+  }
+  if (opts.srtPath !== undefined && opts.srtPath !== null && String(opts.srtPath).trim() !== '') {
+    const srtCheck = resolveSafeTimelineOutputPath(opts.srtPath, {
+      dataDir: opts.dataDir,
+      projectId: plan.projectId,
+      defaultPath: defaultSrtPath,
+      field: 'srtPath',
+    });
+    if (!srtCheck.ok) return srtCheck;
+    srtPath = srtCheck.path;
+  }
+
+  // Validate timeline video clip sourceRef paths
+  const resolvedVideoRefs = [];
+  for (let i = 0; i < plan.videoClips.length; i += 1) {
+    const c = plan.videoClips[i];
+    const ref = c.sourceRef ? String(c.sourceRef).trim() : '';
+    if (!ref || isVirtualTimelineRef(ref)) {
+      resolvedVideoRefs.push(ref);
+      continue;
+    }
+    const checked = resolveSafeTimelineInputPath(ref, {
+      dataDir: opts.dataDir,
+      projectId: plan.projectId,
+      strictSandbox,
+      field: `timeline.clips[${i}].sourceRef`,
+    });
+    if (!checked.ok) return checked;
+    resolvedVideoRefs.push(checked.path);
+  }
+  // Mutate plan.videoClips copies with resolved safe paths
+  const safePlan = {
+    ...plan,
+    videoClips: plan.videoClips.map((c, idx) => ({ ...c, sourceRef: resolvedVideoRefs[idx] || c.sourceRef })),
+  };
+
+  // Validate any non-virtual voice clip sourceRefs in strict mode
+  if (strictSandbox && Array.isArray(safePlan.voiceClips)) {
+    for (let i = 0; i < safePlan.voiceClips.length; i += 1) {
+      const vc = safePlan.voiceClips[i];
+      const ref = vc?.sourceRef ? String(vc.sourceRef).trim() : '';
+      if (!ref || isVirtualTimelineRef(ref)) continue;
+      const checked = resolveSafeTimelineInputPath(ref, {
+        dataDir: opts.dataDir,
+        projectId: plan.projectId,
+        strictSandbox,
+        field: `timeline.voiceClips[${i}].sourceRef`,
+      });
+      if (!checked.ok) return checked;
+    }
+  }
+
+  const firstBgm = safePlan.bgmClips[0];
   const resolvedPreset = opts.bgmPreset
     ? getBgmPresetById(opts.bgmPreset)
     : (firstBgm ? (getBgmPresetById(firstBgm.roughCutBgm?.bgmPreset) || resolveBgmPresetFromRef(firstBgm.sourceRef)) : null);
-  const bgmPath = opts.bgmPath
+  let bgmPath = opts.bgmPath
     ? String(opts.bgmPath).trim()
     : (firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:')
-        ? firstBgm.sourceRef
+        ? String(firstBgm.sourceRef).trim()
         : (resolvedPreset ? path.join(projectDir, `bgm_preset_${resolvedPreset.id}.wav`) : undefined));
+  if (bgmPath && !isVirtualTimelineRef(bgmPath)) {
+    const isAutoPreset = !opts.bgmPath && !(firstBgm && firstBgm.sourceRef && !firstBgm.sourceRef.startsWith('bgm:')) && Boolean(resolvedPreset);
+    if (!isAutoPreset) {
+      const checkedBgm = resolveSafeTimelineInputPath(bgmPath, {
+        dataDir: opts.dataDir,
+        projectId: plan.projectId,
+        strictSandbox,
+        allowPresetExportRoot: true,
+        field: opts.bgmPath ? 'bgmPath' : 'timeline.bgmClips[0].sourceRef',
+      });
+      if (!checkedBgm.ok) return checkedBgm;
+      bgmPath = checkedBgm.path;
+    }
+  }
 
   const alignAudioSlots = Boolean(
     opts.alignAudioSlots === true
@@ -693,31 +1009,59 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     || (Array.isArray(opts.slotAudios) && opts.slotAudios.length > 0)
     || (opts.slotAudios && typeof opts.slotAudios === 'object' && Object.keys(opts.slotAudios).length > 0)
   );
+  // Even if alignAudioSlots wasn't set, validate any explicitly passed slotAudios entries
+  if (!alignAudioSlots && Array.isArray(opts.slotAudios)) {
+    for (let i = 0; i < opts.slotAudios.length; i += 1) {
+      const s = opts.slotAudios[i];
+      if (s && s.audioPath) {
+        const chk = resolveSafeTimelineInputPath(String(s.audioPath), {
+          dataDir: opts.dataDir,
+          projectId: plan.projectId,
+          strictSandbox,
+          field: `slotAudios[${i}].audioPath`,
+        });
+        if (!chk.ok) return chk;
+        if (!chk.exists) {
+          return { ok: false, status: 400, error: 'MISSING_SLOT_AUDIO_INPUT', field: `slotAudios[${i}].audioPath`, detail: `单槽音频文件不存在：${s.audioPath}` };
+        }
+      }
+    }
+  }
   const slotEntries = alignAudioSlots
-    ? plan.videoClips.map((c, idx) => resolveSlotAudioEntry(c, idx, plan, opts))
+    ? safePlan.videoClips.map((c, idx) => resolveSlotAudioEntry(c, idx, safePlan, { ...opts, ffprobeBin: safeProbeBin }))
     : [];
+  const slotError = slotEntries.find((s) => s && s.error);
+  if (slotError) {
+    return {
+      ok: false,
+      status: slotError.status || 400,
+      error: slotError.error,
+      field: slotError.field,
+      detail: slotError.detail,
+    };
+  }
 
-  const rc = resolveRoughCutExportConfig(timelineInput, plan, opts);
+  const rc = resolveRoughCutExportConfig(timelineInput, safePlan, opts);
   if (rc.ok === false) return rc;
 
   if (rc.enabled) {
-    const builtRc = buildRoughCutFfmpegArgs(plan, rc, {
+    const builtRc = buildRoughCutFfmpegArgs(safePlan, rc, {
       outputPath,
       srtPath,
       bgmPath,
       includeClipAudio: Boolean(opts.includeClipAudio),
       alignAudioSlots,
       slotEntries,
-      ffprobeBin: opts.ffprobeBin,
+      ffprobeBin: safeProbeBin,
     });
     if (!builtRc.ok) return builtRc;
     return {
       ok: true,
       status: 200,
-      plan,
+      plan: safePlan,
       roughCutConfig: rc,
       outputPath,
-      srtPath: plan.hasSubtitles ? srtPath : null,
+      srtPath: safePlan.hasSubtitles ? srtPath : null,
       subtitleMode: builtRc.subtitleMode,
       args: builtRc.args,
       command: `ffmpeg ${builtRc.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
@@ -732,8 +1076,8 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
     };
   }
 
-  const clipsForStitch = plan.videoClips.length
-    ? plan.videoClips.map((c, idx) => {
+  const clipsForStitch = safePlan.videoClips.length
+    ? safePlan.videoClips.map((c, idx) => {
         const slot = slotEntries[idx] || {};
         return {
           path: c.sourceRef && !c.sourceRef.startsWith('shot:') ? c.sourceRef : `clip_${idx + 1}.mp4`,
@@ -751,22 +1095,22 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
           } : {}),
         };
       })
-    : [{ path: 'placeholder.mp4', startSec: 0, durationSec: Math.max(1, plan.totalDurationSec || 4), hasAudio: false }];
+    : [{ path: 'placeholder.mp4', startSec: 0, durationSec: Math.max(1, safePlan.totalDurationSec || 4), hasAudio: false }];
 
   const stitch = buildEpisodeStitchArgs({
     clips: clipsForStitch,
     outputPath,
-    aspectRatio: plan.aspectRatio,
-    fps: plan.fps,
-    subtitlePath: plan.hasSubtitles ? srtPath : '',
-    subtitleMode: plan.subtitleMode,
+    aspectRatio: safePlan.aspectRatio,
+    fps: safePlan.fps,
+    subtitlePath: safePlan.hasSubtitles ? srtPath : '',
+    subtitleMode: safePlan.subtitleMode,
     bgmPath,
     bgmVolume: 0.35,
-    durationSec: (alignAudioSlots || plan.totalDurationSec <= 0) ? undefined : plan.totalDurationSec,
+    durationSec: (alignAudioSlots || safePlan.totalDurationSec <= 0) ? undefined : safePlan.totalDurationSec,
     trimMode: 'none',
     alignToSpec: false,
     audioSlotAlign: alignAudioSlots,
-    ffprobeBin: opts.ffprobeBin,
+    ffprobeBin: safeProbeBin,
     maxAtempo: opts.maxAtempo,
     minAtempo: opts.minAtempo,
     allowSlowdown: opts.allowSlowdown,
@@ -784,9 +1128,9 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
   return {
     ok: true,
     status: 200,
-    plan,
+    plan: safePlan,
     outputPath,
-    srtPath: plan.hasSubtitles ? srtPath : null,
+    srtPath: safePlan.hasSubtitles ? srtPath : null,
     subtitleMode: stitch.subtitleMode,
     args: stitch.args,
     command: `ffmpeg ${stitch.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
@@ -862,7 +1206,7 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
 
     // Strict check for missing explicit BGM file OR synthesize built-in preset WAV via FFmpeg lavfi
     const firstBgm = built.plan.bgmClips[0];
-    const ffmpegBin = String(opts.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+    const ffmpegBin = resolveTrustedMediaBinary(opts.ffmpegBin, 'ffmpeg');
     const explicitBgmPath = opts.bgmPath ? String(opts.bgmPath).trim() : '';
     const bgmSourceRef = firstBgm ? String(firstBgm.sourceRef || '').trim() : '';
     const presetObj = opts.bgmPreset
@@ -873,7 +1217,23 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
     let needSynthPreset = false;
 
     if (explicitBgmPath) {
-      if (!fs.existsSync(explicitBgmPath)) {
+      const bgmSandbox = resolveSafeTimelineInputPath(explicitBgmPath, {
+        dataDir,
+        projectId: safeId,
+        strictSandbox: opts.strictSandbox === true,
+        allowPresetExportRoot: true,
+        field: 'bgmPath',
+      });
+      if (!bgmSandbox.ok) {
+        job.status = 'failed';
+        job.progress = 0;
+        job.error = bgmSandbox.error;
+        job.retryHint = 'BGM 路径越界或无效。';
+        persistExportJob(dataDir, job);
+        return { ok: false, status: bgmSandbox.status || 403, error: bgmSandbox.error, job };
+      }
+      bgmCheckPath = bgmSandbox.path;
+      if (!bgmSandbox.exists) {
         job.status = 'failed';
         job.progress = 0;
         job.error = `MISSING_BGM_INPUT: ${explicitBgmPath}`;
@@ -906,16 +1266,43 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
     job.progress = 15;
     persistExportJob(dataDir, job);
 
+    const outDir = path.dirname(built.outputPath);
+    const tmpOutputPath = path.join(
+      outDir,
+      `.tmp_${process.pid}_${Date.now()}_${path.basename(built.outputPath)}`
+    );
+    const procState = { proc: null, tmpOutputPath, cancelled: false, dataDir, job };
+    activeExportProcs.set(jobId, procState);
+
+    const cleanupTmp = () => {
+      try {
+        if (tmpOutputPath && fs.existsSync(tmpOutputPath)) {
+          fs.unlinkSync(tmpOutputPath);
+        }
+      } catch { /* ignore */ }
+    };
+
     const launchMux = () => {
-      fs.mkdirSync(path.dirname(built.outputPath), { recursive: true });
-      const proc = spawn(ffmpegBin, built.args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      if (procState.cancelled) {
+        cleanupTmp();
+        activeExportProcs.delete(jobId);
+        return;
+      }
+      fs.mkdirSync(outDir, { recursive: true });
+      const execArgs = built.args.slice(0, -1).concat(tmpOutputPath);
+      const proc = spawn(ffmpegBin, execArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+      procState.proc = proc;
       let stderrBuf = '';
       proc.stderr.on('data', (chunk) => {
+        if (procState.cancelled) return;
         stderrBuf += String(chunk);
         job.progress = Math.min(90, job.progress + 10);
         job.updatedAt = new Date().toISOString();
       });
       proc.on('error', (err) => {
+        cleanupTmp();
+        activeExportProcs.delete(jobId);
+        if (procState.cancelled) return;
         job.status = 'failed';
         job.error = `FFMPEG_SPAWN_ERROR: ${err.message}`;
         job.retryHint = '请确认本机已安装 ffmpeg 并位于 PATH 中，或运行 node server/doctor.mjs 检查环境。';
@@ -923,10 +1310,44 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
         persistExportJob(dataDir, job);
       });
       proc.on('close', (code) => {
+        activeExportProcs.delete(jobId);
+        if (procState.cancelled) {
+          cleanupTmp();
+          return;
+        }
         if (code === 0) {
-          job.status = 'completed';
-          job.progress = 100;
+          try {
+            if (!fs.existsSync(tmpOutputPath)) {
+              job.status = 'failed';
+              job.error = 'OUTPUT_MISSING';
+              job.retryHint = 'FFmpeg 未生成输出文件，请重试。';
+            } else {
+              const stat = fs.statSync(tmpOutputPath);
+              if (stat.size === 0) {
+                cleanupTmp();
+                job.status = 'failed';
+                job.error = 'OUTPUT_EMPTY';
+                job.retryHint = '输出文件为空，请检查输入片段后重试。';
+              } else if (!hasFtypHeader(tmpOutputPath)) {
+                cleanupTmp();
+                job.status = 'failed';
+                job.error = 'OUTPUT_INVALID_MP4_HEADER';
+                job.retryHint = '输出 MP4 缺少 ftyp 文件头，已丢弃残文件，请检查编码后重试。';
+              } else {
+                fs.renameSync(tmpOutputPath, built.outputPath);
+                job.status = 'completed';
+                job.progress = 100;
+                job.bytes = stat.size;
+              }
+            }
+          } catch (promoteErr) {
+            cleanupTmp();
+            job.status = 'failed';
+            job.error = `OUTPUT_PROMOTE_FAILED: ${promoteErr.message}`;
+            job.retryHint = '输出文件原子提升失败，请检查磁盘空间与权限。';
+          }
         } else {
+          cleanupTmp();
           job.status = 'failed';
           job.error = `FFMPEG_EXIT_${code}: ${stderrBuf.trim().slice(-400) || '导出失败'}`;
           job.retryHint = '请检查输入片段编码与时长是否一致，修复后可重新点击导出。';
@@ -943,7 +1364,14 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
         outputPath: bgmCheckPath,
         ffmpegBin,
       }).then((syn) => {
+        if (procState.cancelled) {
+          cleanupTmp();
+          activeExportProcs.delete(jobId);
+          return;
+        }
         if (!syn.ok) {
+          cleanupTmp();
+          activeExportProcs.delete(jobId);
           job.status = 'failed';
           job.progress = 0;
           job.error = syn.error;
@@ -987,6 +1415,44 @@ export function getTimelineExportJob(jobId, dataDir = null) {
     return { ok: false, status: 404, error: 'EXPORT_JOB_NOT_FOUND' };
   }
   return { ok: true, status: 200, job };
+}
+
+export function cancelTimelineExportJob(jobId, dataDir = null, options = {}) {
+  const id = String(jobId || '').trim();
+  if (!id) {
+    return { ok: false, status: 404, error: 'EXPORT_JOB_NOT_FOUND' };
+  }
+  const found = getTimelineExportJob(id, dataDir);
+  if (!found.ok) return found;
+  const job = { ...found.job };
+  if (TERMINAL_EXPORT_STATUSES.has(job.status)) {
+    return { ok: true, status: 200, idempotent: true, job };
+  }
+  const ts = new Date().toISOString();
+  job.status = 'cancelled';
+  job.cancelledAt = ts;
+  job.updatedAt = ts;
+  job.error = String(options.reason || 'EXPORT_CANCELLED_BY_USER');
+
+  const procState = activeExportProcs.get(id);
+  if (procState) {
+    procState.cancelled = true;
+    activeExportProcs.delete(id);
+    if (procState.proc) {
+      try { procState.proc.kill('SIGTERM'); } catch { /* ignore */ }
+      const p = procState.proc;
+      const killTimer = setTimeout(() => {
+        try { if (p.exitCode === null && !p.killed) p.kill('SIGKILL'); } catch { /* ignore */ }
+      }, 1000);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+    }
+    if (procState.tmpOutputPath) {
+      try { if (fs.existsSync(procState.tmpOutputPath)) fs.unlinkSync(procState.tmpOutputPath); } catch { /* ignore */ }
+    }
+  }
+
+  persistExportJob(dataDir, job);
+  return { ok: true, status: 200, idempotent: false, job };
 }
 
 export function listTimelineExportJobs(projectId = null, dataDir = null) {

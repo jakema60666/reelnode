@@ -133,15 +133,26 @@ function isActiveEditingComposing() {
   return Boolean(activeEditing.isFocused && activeEditing.composing && activeEditing.nodeId && activeEditing.fieldKey);
 }
 
+function isActiveEditingFocused() {
+  return Boolean(activeEditing.isFocused && activeEditing.nodeId && activeEditing.fieldKey);
+}
+
 function shouldDeferFullRender(editingState, options) {
   if (options && options.force === true) return false;
-  return Boolean(
-    editingState
-    && editingState.isFocused
-    && editingState.composing
-    && editingState.nodeId
-    && editingState.fieldKey
-  );
+  if (!editingState || !editingState.isFocused || !editingState.nodeId || !editingState.fieldKey) {
+    return false;
+  }
+  if (editingState.composing) return true;
+  if (options && (
+    options.external === true
+    || options.preserveFocus === true
+    || options.reason === 'sse'
+    || options.reason === 'poll'
+    || options.reason === 'virtualize'
+  )) {
+    return true;
+  }
+  return false;
 }
 
 function decideRenderFocusAction(editingState, nodeIdsInRender) {
@@ -363,6 +374,53 @@ function scheduleDeferredFullRender() {
     _deferredFullRender = false;
     renderNodes();
   }, 0);
+}
+
+function rerenderSingleNode(nodeId, options) {
+  const node = state.nodes.find((x) => x && x.id === nodeId);
+  if (!node) return false;
+  const el = typeof document !== 'undefined' ? document.getElementById(`node-${nodeId}`) : null;
+  if (!el || (el.dataset && el.dataset.virtualized === 'true')) {
+    return updateNodePatch(nodeId, options);
+  }
+  const isEditingThis = Boolean(
+    activeEditing
+    && activeEditing.isFocused
+    && activeEditing.nodeId === nodeId
+  );
+  if (isEditingThis && shouldDeferFullRender(activeEditing, options)) {
+    _deferredFullRender = true;
+    return updateNodePatch(nodeId, options);
+  }
+  const focusDecision = isEditingThis
+    ? decideRenderFocusAction(activeEditing, [nodeId])
+    : { mode: 'none' };
+  let scrollSnap = null;
+  if (focusDecision.mode === 'restore_focus') {
+    const prevFieldEl = findNodeFieldElement(el, focusDecision.fieldKey);
+    if (prevFieldEl) {
+      scrollSnap = { scrollTop: prevFieldEl.scrollTop, scrollLeft: prevFieldEl.scrollLeft };
+    }
+  }
+  const parent = el.parentNode;
+  if (!parent) return updateNodePatch(nodeId, options);
+  const nextEl = buildCanvasNodeEl(node);
+  _isRestoringFocus = true;
+  try {
+    if (typeof parent.replaceChild === 'function') {
+      parent.replaceChild(nextEl, el);
+    } else if (typeof el.replaceWith === 'function') {
+      el.replaceWith(nextEl);
+    } else {
+      return updateNodePatch(nodeId, options);
+    }
+    if (focusDecision.mode === 'restore_focus') restoreEditingFocus(focusDecision, scrollSnap);
+  } finally {
+    _isRestoringFocus = false;
+  }
+  if (typeof renderEdges === 'function') renderEdges();
+  if (typeof renderGroups === 'function') renderGroups();
+  return true;
 }
 
 function getEventNodeContext(target) {
@@ -1071,14 +1129,27 @@ async function confirmAndRerunGroup(groupId, options) {
       source: 'group_rerun',
       reason: plan.onlyStaleOrFailed ? 'group_rerun_stale_failed' : 'group_rerun',
     });
+    const serverLayer = (task && task.topoLayer !== undefined && task.topoLayer !== null && Number.isFinite(Number(task.topoLayer)))
+      ? Number(task.topoLayer)
+      : item.layerIndex;
+    const taskStatus = task && task.status ? String(task.status).toLowerCase() : '';
+    const waitingPrevLayer = Boolean(
+      (task && task.waitingForLayer)
+      || (serverLayer > 0 && taskStatus !== 'running' && taskStatus !== 'succeeded')
+    );
     liveNode.data.agentStatus = 'pending';
     liveNode.data.agentPercent = 0;
-    liveNode.data.agentMessage = `整组重跑已入队（第 ${item.layerIndex + 1} 层）`;
+    liveNode.data.topoLayer = serverLayer;
+    liveNode.data.agentMessage = waitingPrevLayer
+      ? `等待前驱层完成（第 ${serverLayer + 1} 层）`
+      : `整组重跑已入队（第 ${serverLayer + 1} 层）`;
     enqueued.push({
       nodeId: item.nodeId,
       modality: item.modality,
-      layerIndex: item.layerIndex,
+      layerIndex: serverLayer,
       taskId: task && task.id ? String(task.id) : '',
+      status: taskStatus || 'queued',
+      waitingForLayer: waitingPrevLayer,
       engineOverride: liveNode.data.engineOverride || '',
     });
     updateNodePatch(item.nodeId);
@@ -1302,8 +1373,20 @@ function buildVirtualPlaceholderEl(node, width, height) {
   el.textContent = String(node.title || node.id);
   el.addEventListener('mousedown', (e) => {
     e.stopPropagation();
-    selectedIds = new Set([node.id]);
-    renderNodes();
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      if (selectedIds.has(node.id)) selectedIds.delete(node.id);
+      else selectedIds.add(node.id);
+    } else {
+      selectedIds = new Set([node.id]);
+    }
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('.node, .node-virtual-placeholder').forEach((dom) => {
+        const nid = (dom.dataset && dom.dataset.nodeId) || String(dom.id || '').replace(/^node-/, '');
+        if (dom.classList && typeof dom.classList.toggle === 'function') {
+          dom.classList.toggle('selected', selectedIds.has(nid));
+        }
+      });
+    }
     if (typeof renderInspector === 'function') renderInspector();
   });
   return el;
@@ -1347,7 +1430,7 @@ function applyIncrementalVirtualization(options) {
 
   // Initial empty layer falls back cleanly to full renderNodes
   if (existingMap.size === 0 && state.nodes.length > 0) {
-    renderNodes(options);
+    renderNodes(Object.assign({ external: true, reason: 'virtualize' }, options || {}));
     return true;
   }
 
@@ -1371,7 +1454,9 @@ function applyIncrementalVirtualization(options) {
     const shouldPlaceholder = virtPlan.placeholderIds.has(id);
 
     if (shouldPlaceholder) {
-      if (existing && existing.dataset && existing.dataset.virtualized === 'true') {
+      if (isActiveEditingFocused() && activeEditing.nodeId === id) {
+        updateNodePatch(node.id, { skipRefs: true });
+      } else if (existing && existing.dataset && existing.dataset.virtualized === 'true') {
         existing.style.left = `${node.x}px`;
         existing.style.top = `${node.y}px`;
         existing.classList.toggle('selected', selectedIds.has(node.id));
@@ -1399,7 +1484,7 @@ function applyIncrementalVirtualization(options) {
   });
 
   if (needsFallback) {
-    renderNodes(options);
+    renderNodes(Object.assign({ external: true, reason: 'virtualize' }, options || {}));
   }
   return true;
 }
@@ -1461,16 +1546,24 @@ function renderAll() {
 function renderGroups() {
   const layer = document.getElementById('groupsLayer');
   if (!layer) return;
-  layer.innerHTML = '';
   const groups = Array.isArray(state.groups) ? state.groups : [];
+  const existingMap = new Map();
+  Array.from(layer.children || []).forEach((child) => {
+    const gid = child && child.dataset ? child.dataset.groupId : '';
+    if (gid) existingMap.set(String(gid), child);
+  });
+  const liveIds = new Set();
+
   groups.forEach(g => {
     const members = getGroupLiveMembers(g);
     if (members.length === 0) return;
+    const gid = String(g.id);
+    liveIds.add(gid);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     members.forEach(n => {
       const el = document.getElementById(`node-${n.id}`);
       const isVirt = Boolean(el && el.dataset && el.dataset.virtualized === 'true');
-      const w = !isVirt && el && el.offsetWidth > 0 ? el.offsetWidth : NODE_META[n.type].width;
+      const w = !isVirt && el && el.offsetWidth > 0 ? el.offsetWidth : (NODE_META[n.type] ? NODE_META[n.type].width : 280);
       const h = !isVirt && el && el.offsetHeight > 0 ? el.offsetHeight : getFallbackNodeHeight(n);
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
@@ -1479,69 +1572,100 @@ function renderGroups() {
     });
     const pad = 18;
     const isSel = selectedGroupId === g.id || isGroupFullySelected(g, selectedIds);
-    const box = document.createElement('div');
-    box.className = `group-frame${isSel ? ' selected' : ''}`;
-    box.dataset.groupId = g.id;
-    box.style.left = `${minX - pad}px`;
-    box.style.top = `${minY - pad}px`;
-    box.style.width = `${(maxX - minX) + pad * 2}px`;
-    box.style.height = `${(maxY - minY) + pad * 2}px`;
-    if (isSel) {
-      box.style.borderColor = 'rgba(167,139,250,0.9)';
-      box.style.background = 'rgba(139,92,246,0.1)';
-    }
-
     const fullPlan = getCachedGroupRerunPlan({ group: g, nodes: state.nodes, edges: state.edges, groups, onlyStaleOrFailed: false, skipApproved: true });
     const stalePlan = getCachedGroupRerunPlan({ group: g, nodes: state.nodes, edges: state.edges, groups, onlyStaleOrFailed: true, skipApproved: true });
     const canRunFull = fullPlan.ok && fullPlan.orderedNodes.length > 0;
     const canRunStale = stalePlan.ok && stalePlan.orderedNodes.length > 0;
-
-    const lbl = document.createElement('div');
-    lbl.className = 'group-label';
-    lbl.title = '点击选中编组及其全部节点';
     const fullTitle = canRunFull
       ? `按拓扑序重跑编组内 ${fullPlan.orderedNodes.length} 个节点（默认跳过已批准 ${fullPlan.skippedApproved.length} 个）`
       : (fullPlan.ok ? `无可重跑节点（已跳过已批准 ${fullPlan.skippedApproved.length} 个）` : (fullPlan.message || '编组不可重跑'));
     const staleTitle = canRunStale
       ? `仅重跑编组内 ${stalePlan.orderedNodes.length} 个 STALE/失败节点`
       : '编组内暂无 STALE/失败节点';
-    lbl.innerHTML = `<span class="group-label-text">${escapeHtml(g.label)}</span>`
-      + `<button type="button" class="group-rerun-btn nodrag" data-act="rerun-group" title="${escapeAttr(fullTitle)}" ${canRunFull ? '' : 'disabled'} style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(167,139,250,0.45);background:rgba(139,92,246,0.28);color:#ede9fe;opacity:${canRunFull ? '1' : '0.45'};cursor:${canRunFull ? 'pointer' : 'not-allowed'};">重跑组</button>`
-      + `<button type="button" class="group-rerun-stale-btn nodrag" data-act="rerun-group-stale" title="${escapeAttr(staleTitle)}" ${canRunStale ? '' : 'disabled'} style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(251,191,36,0.45);background:rgba(245,158,11,0.22);color:#fde68a;opacity:${canRunStale ? '1' : '0.45'};cursor:${canRunStale ? 'pointer' : 'not-allowed'};">仅STALE/失败</button>`
-      + `<button type="button" class="group-disband-btn nodrag" data-act="disband-group" title="解散编组">✕</button>`;
 
-    lbl.addEventListener('click', (e) => {
-      if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
-      e.stopPropagation();
-      selectGroup(g.id);
-    });
-    const btnRunAll = lbl.querySelector('[data-act="rerun-group"]');
-    if (btnRunAll) {
-      btnRunAll.addEventListener('click', (e) => {
+    let box = existingMap.get(gid);
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'group-frame';
+      box.dataset.groupId = gid;
+      const lbl = document.createElement('div');
+      lbl.className = 'group-label';
+      lbl.title = '点击选中编组及其全部节点';
+      lbl.innerHTML = `<span class="group-label-text">${escapeHtml(g.label)}</span>`
+        + `<button type="button" class="group-rerun-btn nodrag" data-act="rerun-group" title="${escapeAttr(fullTitle)}" ${canRunFull ? '' : 'disabled'} style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(167,139,250,0.45);background:rgba(139,92,246,0.28);color:#ede9fe;opacity:${canRunFull ? '1' : '0.45'};cursor:${canRunFull ? 'pointer' : 'not-allowed'};">重跑组</button>`
+        + `<button type="button" class="group-rerun-stale-btn nodrag" data-act="rerun-group-stale" title="${escapeAttr(staleTitle)}" ${canRunStale ? '' : 'disabled'} style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(251,191,36,0.45);background:rgba(245,158,11,0.22);color:#fde68a;opacity:${canRunStale ? '1' : '0.45'};cursor:${canRunStale ? 'pointer' : 'not-allowed'};">仅STALE/失败</button>`
+        + `<button type="button" class="group-disband-btn nodrag" data-act="disband-group" title="解散编组">✕</button>`;
+
+      lbl.addEventListener('click', (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
         e.stopPropagation();
-        confirmAndRerunGroup(g.id, { onlyStaleOrFailed: false });
+        selectGroup(g.id);
       });
+      const btnRunAll = lbl.querySelector('[data-act="rerun-group"]');
+      if (btnRunAll) {
+        btnRunAll.addEventListener('click', (e) => {
+          e.stopPropagation();
+          confirmAndRerunGroup(g.id, { onlyStaleOrFailed: false });
+        });
+      }
+      const btnRunStale = lbl.querySelector('[data-act="rerun-group-stale"]');
+      if (btnRunStale) {
+        btnRunStale.addEventListener('click', (e) => {
+          e.stopPropagation();
+          confirmAndRerunGroup(g.id, { onlyStaleOrFailed: true });
+        });
+      }
+      const btnDisband = lbl.querySelector('[data-act="disband-group"]');
+      if (btnDisband) {
+        btnDisband.addEventListener('click', (e) => {
+          e.stopPropagation();
+          pushHistory();
+          if (selectedGroupId === g.id) selectedGroupId = null;
+          state.groups = state.groups.filter(x => x.id !== g.id);
+          renderGroups();
+          toast('已解散编组');
+        });
+      }
+      box.appendChild(lbl);
+      layer.appendChild(box);
+    } else {
+      const txtEl = box.querySelector('.group-label-text');
+      if (txtEl && txtEl.textContent !== g.label) txtEl.textContent = g.label;
+      const btnRunAll = box.querySelector('[data-act="rerun-group"]');
+      if (btnRunAll) {
+        btnRunAll.disabled = !canRunFull;
+        btnRunAll.title = fullTitle;
+        if (btnRunAll.style) {
+          btnRunAll.style.opacity = canRunFull ? '1' : '0.45';
+          btnRunAll.style.cursor = canRunFull ? 'pointer' : 'not-allowed';
+        }
+      }
+      const btnRunStale = box.querySelector('[data-act="rerun-group-stale"]');
+      if (btnRunStale) {
+        btnRunStale.disabled = !canRunStale;
+        btnRunStale.title = staleTitle;
+        if (btnRunStale.style) {
+          btnRunStale.style.opacity = canRunStale ? '1' : '0.45';
+          btnRunStale.style.cursor = canRunStale ? 'pointer' : 'not-allowed';
+        }
+      }
     }
-    const btnRunStale = lbl.querySelector('[data-act="rerun-group-stale"]');
-    if (btnRunStale) {
-      btnRunStale.addEventListener('click', (e) => {
-        e.stopPropagation();
-        confirmAndRerunGroup(g.id, { onlyStaleOrFailed: true });
-      });
+
+    box.classList.toggle('selected', isSel);
+    box.style.left = '0px';
+    box.style.top = '0px';
+    box.style.transform = `translate(${minX - pad}px, ${minY - pad}px)`;
+    box.style.width = `${(maxX - minX) + pad * 2}px`;
+    box.style.height = `${(maxY - minY) + pad * 2}px`;
+    box.style.borderColor = isSel ? 'rgba(167,139,250,0.9)' : '';
+    box.style.background = isSel ? 'rgba(139,92,246,0.1)' : '';
+  });
+
+  existingMap.forEach((el, gid) => {
+    if (!liveIds.has(gid)) {
+      if (typeof layer.removeChild === 'function') layer.removeChild(el);
+      else if (typeof el.remove === 'function') el.remove();
     }
-    const btnDisband = lbl.querySelector('[data-act="disband-group"]');
-    if (btnDisband) {
-      btnDisband.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pushHistory();
-        if (selectedGroupId === g.id) selectedGroupId = null;
-        state.groups = state.groups.filter(x => x.id !== g.id);
-        renderGroups();
-        toast('已解散编组');
-      });
-    }
-    box.appendChild(lbl);
-    layer.appendChild(box);
   });
   if (typeof syncGroupRerunToolbarState === 'function') syncGroupRerunToolbarState();
 }
@@ -1551,68 +1675,112 @@ function getPortPosition(nodeId, side) {
   if (!n) return { x: 0, y: 0 };
   const el = document.getElementById(`node-${nodeId}`);
   const isVirt = Boolean(el && el.dataset && el.dataset.virtualized === 'true');
-  const w = !isVirt && el && el.offsetWidth > 0 ? el.offsetWidth : NODE_META[n.type].width;
+  const w = !isVirt && el && el.offsetWidth > 0 ? el.offsetWidth : (NODE_META[n.type] ? NODE_META[n.type].width : 280);
   const h = !isVirt && el && el.offsetHeight > 0 ? el.offsetHeight : getFallbackNodeHeight(n);
   return { x: side === 'out' ? n.x + w : n.x, y: n.y + h / 2 };
 }
 
 function renderEdges() {
   const svg = document.getElementById('edgesLayer');
-  svg.innerHTML = '';
+  if (!svg) return;
   const ns = 'http://www.w3.org/2000/svg';
-  const defs = document.createElementNS(ns, 'defs');
-  const marker = document.createElementNS(ns, 'marker');
-  marker.setAttribute('id', 'edge-arrow-end');
-  marker.setAttribute('viewBox', '0 0 10 10');
-  marker.setAttribute('refX', '8.5');
-  marker.setAttribute('refY', '5');
-  marker.setAttribute('markerWidth', '6');
-  marker.setAttribute('markerHeight', '6');
-  marker.setAttribute('orient', 'auto-start-reverse');
-  const arrowPath = document.createElementNS(ns, 'path');
-  arrowPath.setAttribute('d', 'M 1 2 L 8.5 5 L 1 8 z');
-  arrowPath.setAttribute('fill', 'context-stroke');
-  arrowPath.setAttribute('fill-opacity', '0.85');
-  marker.appendChild(arrowPath);
-  defs.appendChild(marker);
-  svg.appendChild(defs);
+  const children = Array.from(svg.children || []);
+  let defs = children.find((el) => el && String(el.tagName || '').toLowerCase() === 'defs') || null;
+  if (!defs) {
+    defs = document.createElementNS(ns, 'defs');
+    const marker = document.createElementNS(ns, 'marker');
+    marker.setAttribute('id', 'edge-arrow-end');
+    marker.setAttribute('viewBox', '0 0 10 10');
+    marker.setAttribute('refX', '8.5');
+    marker.setAttribute('refY', '5');
+    marker.setAttribute('markerWidth', '6');
+    marker.setAttribute('markerHeight', '6');
+    marker.setAttribute('orient', 'auto-start-reverse');
+    const arrowPath = document.createElementNS(ns, 'path');
+    arrowPath.setAttribute('d', 'M 1 2 L 8.5 5 L 1 8 z');
+    arrowPath.setAttribute('fill', 'context-stroke');
+    arrowPath.setAttribute('fill-opacity', '0.85');
+    marker.appendChild(arrowPath);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+  }
 
-  state.edges.forEach(e => {
+  const existingEdgeMap = new Map();
+  let tempPath = null;
+  children.forEach((el) => {
+    if (!el || String(el.tagName || '').toLowerCase() !== 'path') return;
+    if (el.dataset && el.dataset.tempWire === '1') {
+      tempPath = el;
+      return;
+    }
+    const eid = el.dataset && el.dataset.edgeId ? String(el.dataset.edgeId) : '';
+    if (eid) existingEdgeMap.set(eid, el);
+  });
+
+  const nodeMap = new Map();
+  (Array.isArray(state.nodes) ? state.nodes : []).forEach((n) => {
+    if (n && n.id != null) nodeMap.set(n.id, n);
+  });
+
+  const liveEdgeIds = new Set();
+  state.edges.forEach((e) => {
+    if (!e) return;
+    const eid = String(e.id || `${e.from}->${e.to}`);
+    liveEdgeIds.add(eid);
     const p1 = getPortPosition(e.from, 'out');
     const p2 = getPortPosition(e.to, 'in');
-    const fromNode = state.nodes.find(n => n.id === e.from);
-    const color = fromNode ? NODE_META[fromNode.type].color : '#5b7cfa';
+    const fromNode = nodeMap.get(e.from);
+    const color = (fromNode && NODE_META[fromNode.type]) ? NODE_META[fromNode.type].color : '#5b7cfa';
     const d = typeof buildBezierEdgePath === 'function'
       ? buildBezierEdgePath(p1, p2)
       : `M ${p1.x} ${p1.y} C ${p1.x + Math.max(64, Math.abs(p2.x - p1.x) * 0.5)} ${p1.y}, ${p2.x - Math.max(64, Math.abs(p2.x - p1.x) * 0.5)} ${p2.y}, ${p2.x} ${p2.y}`;
 
-    const path = document.createElementNS(ns, 'path');
+    let path = existingEdgeMap.get(eid);
+    if (!path) {
+      path = document.createElementNS(ns, 'path');
+      path.dataset.edgeId = eid;
+      path.setAttribute('data-edge-id', eid);
+      path.setAttribute('marker-end', 'url(#edge-arrow-end)');
+      path.setAttribute('class', 'edge-path edge-animated');
+      path.setAttribute('title', '点击断开连线');
+      path.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        pushHistory();
+        state.edges = state.edges.filter(x => x.id !== e.id);
+        renderEdges();
+        syncTimelineFromGraph(true);
+        toast('已断开连线');
+      });
+      svg.appendChild(path);
+    }
     path.setAttribute('d', d);
     path.setAttribute('stroke', color);
-    path.setAttribute('marker-end', 'url(#edge-arrow-end)');
-    path.setAttribute('class', 'edge-path edge-animated');
-    path.setAttribute('title', '点击断开连线');
-    path.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      pushHistory();
-      state.edges = state.edges.filter(x => x.id !== e.id);
-      renderEdges();
-      syncTimelineFromGraph(true);
-      toast('已断开连线');
-    });
-    svg.appendChild(path);
+  });
+
+  existingEdgeMap.forEach((el, eid) => {
+    if (!liveEdgeIds.has(eid)) {
+      if (typeof svg.removeChild === 'function') svg.removeChild(el);
+      else if (typeof el.remove === 'function') el.remove();
+    }
   });
 
   if (tempWire) {
     const p1 = getPortPosition(tempWire.fromId, 'out');
     const dx = Math.max(50, Math.abs(tempWire.x2 - p1.x) * 0.5);
     const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${tempWire.x2 - dx} ${tempWire.y2}, ${tempWire.x2} ${tempWire.y2}`;
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', d);
-    path.setAttribute('stroke', '#38bdf8');
-    path.setAttribute('stroke-dasharray', '5 5');
-    path.setAttribute('class', 'edge-path');
-    svg.appendChild(path);
+    if (!tempPath) {
+      tempPath = document.createElementNS(ns, 'path');
+      tempPath.dataset.tempWire = '1';
+      tempPath.setAttribute('data-temp-wire', '1');
+      tempPath.setAttribute('stroke', '#38bdf8');
+      tempPath.setAttribute('stroke-dasharray', '5 5');
+      tempPath.setAttribute('class', 'edge-path');
+      svg.appendChild(tempPath);
+    }
+    tempPath.setAttribute('d', d);
+  } else if (tempPath) {
+    if (typeof svg.removeChild === 'function') svg.removeChild(tempPath);
+    else if (typeof tempPath.remove === 'function') tempPath.remove();
   }
 }
 
@@ -1800,6 +1968,7 @@ function buildCanvasNodeEl(node) {
   else if (node.type === 'compose') buildComposeBody(body, node);
   else if (node.type === 'character_card' && typeof buildCharacterCardBody === 'function') buildCharacterCardBody(body, node);
   else if (node.type === 'scene_card' && typeof buildSceneCardBody === 'function') buildSceneCardBody(body, node);
+  else if (node.type === 'prop_card' && typeof buildPropCardBody === 'function') buildPropCardBody(body, node);
   else if (node.type === 'turnaround_4' && typeof buildTurnaround4Body === 'function') buildTurnaround4Body(body, node);
   else if (node.type === 'anchor_grid' && typeof buildAnchorGridBody === 'function') buildAnchorGridBody(body, node);
 
@@ -1889,25 +2058,41 @@ function buildScriptBody(body, node) {
   shots.forEach((s, idx) => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td><input value="${escapeAttr(s.num)}" data-k="num"></td>
-      <td><select data-k="size">${SHOT_SIZES.map(sz => `<option value="${sz}" ${s.size === sz ? 'selected' : ''}>${sz}</option>`).join('')}</select></td>
-      <td><select data-k="move">${CAMERA_MOVES.map(m => `<option value="${m.id}" ${s.move === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}</select></td>
-      <td><input type="number" min="1" max="15" value="${s.duration}" data-k="duration"></td>
-      <td><input value="${escapeAttr(s.imgPrompt)}" data-k="imgPrompt"></td>
-      <td><input value="${escapeAttr(s.sfx || s.vidPrompt || '')}" data-k="sfx"></td>
+      <td><input value="${escapeAttr(s.num)}" data-k="num" data-field-key="shot:${idx}:num"></td>
+      <td><select data-k="size" data-field-key="shot:${idx}:size">${SHOT_SIZES.map(sz => `<option value="${sz}" ${s.size === sz ? 'selected' : ''}>${sz}</option>`).join('')}</select></td>
+      <td><select data-k="move" data-field-key="shot:${idx}:move">${CAMERA_MOVES.map(m => `<option value="${m.id}" ${s.move === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}</select></td>
+      <td><input type="number" min="1" max="15" value="${s.duration}" data-k="duration" data-field-key="shot:${idx}:duration"></td>
+      <td><input value="${escapeAttr(s.imgPrompt)}" data-k="imgPrompt" data-field-key="shot:${idx}:imgPrompt"></td>
+      <td><input value="${escapeAttr(s.sfx || s.vidPrompt || '')}" data-k="sfx" data-field-key="shot:${idx}:sfx"></td>
       <td><button class="node-icon-btn del" title="删除镜头">×</button></td>
     `;
+    let _shotDebounceTimer = null;
+    const commitShotField = (inp) => {
+      const k = inp.dataset.k;
+      s[k] = k === 'duration' ? (Math.max(1, Number(inp.value) || 3)) : inp.value;
+      saveLocal();
+    };
     tr.querySelectorAll('input, select').forEach(inp => {
+      inp.addEventListener('input', () => {
+        if (_shotDebounceTimer) clearTimeout(_shotDebounceTimer);
+        _shotDebounceTimer = setTimeout(() => {
+          _shotDebounceTimer = null;
+          commitShotField(inp);
+        }, 200);
+      });
       inp.addEventListener('change', () => {
-        const k = inp.dataset.k;
-        s[k] = k === 'duration' ? (Math.max(1, Number(inp.value) || 3)) : inp.value;
-        saveLocal();
+        if (_shotDebounceTimer) { clearTimeout(_shotDebounceTimer); _shotDebounceTimer = null; }
+        commitShotField(inp);
       });
     });
     tr.querySelector('.del').addEventListener('click', () => {
+      const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+        ? window.confirm.bind(window)
+        : null;
+      if (confirmFn && !confirmFn(`确认删除镜号「${s.num || idx + 1}」？`)) return;
       pushHistory();
       node.data.shots.splice(idx, 1);
-      renderNodes();
+      if (!rerenderSingleNode(node.id)) renderNodes();
     });
     tbody.appendChild(tr);
   });
@@ -1930,7 +2115,7 @@ function buildScriptBody(body, node) {
     node.data.shots.push(
       { num: String(node.data.shots.length + 1).padStart(2, '0'), size: 'ECU', move: 'push', duration: 3, imgPrompt: `${pText} · 眼神特写与霓虹倒影`, vidPrompt: '慢推聚焦瞳孔', sfx: '心跳声渐强' }
     );
-    renderNodes();
+    if (!rerenderSingleNode(node.id)) renderNodes();
     toast(settings.geminiKey ? '已触发 Gemini 分镜生成（演示预览已追加镜头）' : '已根据梗概演示扩写 1 个分镜');
   });
   body.appendChild(storyBar);
@@ -1942,7 +2127,7 @@ function buildScriptBody(body, node) {
     pushHistory();
     const nextN = String(node.data.shots.length + 1).padStart(2, '0');
     node.data.shots.push({ num: nextN, size: 'MS', move: 'push', duration: 3, imgPrompt: '新镜头画面描述...', vidPrompt: '', sfx: '环境音' });
-    renderNodes();
+    if (!rerenderSingleNode(node.id)) renderNodes();
   });
   actions.children[1].addEventListener('click', () => spawnFromScript(node));
   body.appendChild(actions);
@@ -2070,7 +2255,7 @@ function buildImageBody(body, node) {
     if (fileInp.files[0]) loadLocalImage(node, fileInp.files[0]);
   });
   body.querySelector('[data-k=ratio]').addEventListener('change', (e) => {
-    node.data.ratio = e.target.value; saveLocal(); renderNodes();
+    node.data.ratio = e.target.value; saveLocal(); if (!rerenderSingleNode(node.id)) renderNodes();
   });
   body.querySelector('[data-k=lens]').addEventListener('input', (e) => {
     node.data.lens = e.target.value; saveLocal();
@@ -2080,7 +2265,7 @@ function buildImageBody(body, node) {
     node.data.generated = true;
     delete (mediaCache[node.id] || {}).imgUrl;
     saveLocal();
-    renderNodes();
+    if (!rerenderSingleNode(node.id)) renderNodes();
     toast(isApiConfigured() && settings.imgKey ? '已触发 API 图像适配器（预览中以本地帧占位）' : '已生成本地演示关键帧');
   });
 }
@@ -2090,7 +2275,7 @@ function loadLocalImage(node, file) {
   reader.onload = () => {
     mediaCache[node.id] = Object.assign(mediaCache[node.id] || {}, { imgUrl: reader.result, fileName: file.name });
     node.data.generated = true;
-    renderNodes();
+    if (!rerenderSingleNode(node.id)) renderNodes();
     toast(`已导入图片：${file.name}`);
   };
   reader.readAsDataURL(file);

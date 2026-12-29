@@ -364,6 +364,7 @@
                   <option value="none">无字幕</option>
                 </select>
                 <button type="button" class="rn-tl-btn primary" id="tlBtnExport">导出成片（FFmpeg）</button>
+                <button type="button" class="rn-tl-btn" id="tlBtnCancelExport" disabled>取消导出</button>
               </div>
             </div>
             <div class="rn-tl-progress-wrap"><div class="rn-tl-progress-bar" id="tlProgressBar"></div></div>
@@ -696,14 +697,84 @@
       setStatus('已更新片段起止时间与文本。', 'ok');
     });
 
+    let activeExportJobId = null;
+    let exportPollTimer = null;
+    const stopExportPolling = () => {
+      if (exportPollTimer) { clearInterval(exportPollTimer); exportPollTimer = null; }
+    };
+    const cancelBtn = modal.querySelector('#tlBtnCancelExport');
+    const setCancelEnabled = (on) => {
+      if (cancelBtn) cancelBtn.disabled = !on;
+    };
+    const renderExportJob = (job, bar, st, cmdEl) => {
+      const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      bar.style.width = `${pct}%`;
+      const status = String(job.status || '').toLowerCase();
+      if (status === 'failed' || status === 'error' || status === 'interrupted') {
+        st.className = 'rn-tl-status err';
+        st.textContent = `导出失败：${job.error || job.interruptedReason || status}（${job.retryHint || '可重试'}）`;
+        setCancelEnabled(false);
+        stopExportPolling();
+      } else if (status === 'cancelled' || status === 'canceled') {
+        st.className = 'rn-tl-status err';
+        st.textContent = `导出已取消（jobId: ${job.id || activeExportJobId || ''}）`;
+        setCancelEnabled(false);
+        stopExportPolling();
+      } else if (status === 'succeeded' || status === 'completed' || status === 'done') {
+        st.className = 'rn-tl-status ok';
+        st.textContent = `导出完成 (${pct}%) · 字幕模式：${job.subtitleMode || ''}${job.outputPath ? ` · ${job.outputPath}` : ''}`;
+        setCancelEnabled(false);
+        stopExportPolling();
+      } else {
+        st.className = 'rn-tl-status';
+        st.textContent = `正在导出 (${pct}%) · 状态：${status || 'running'} · jobId: ${job.id || activeExportJobId || ''}`;
+        setCancelEnabled(true);
+      }
+      cmdEl.textContent = `${job.command || ''}${job.srtPreview ? `\n\n--- .srt 预览 ---\n${job.srtPreview}` : ''}`;
+    };
+
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', async () => {
+        if (!activeExportJobId) return;
+        const bar = modal.querySelector('#tlProgressBar');
+        const st = modal.querySelector('#tlExportStatus');
+        const cmdEl = modal.querySelector('#tlCmdPreview');
+        cancelBtn.disabled = true;
+        try {
+          const resp = await fetch(`/api/timeline/export/${encodeURIComponent(activeExportJobId)}/cancel`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ projectId: state.projectId || 'default', role: 'user' }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) {
+            throw new Error(data.error || `HTTP ${resp.status}`);
+          }
+          if (data.job) renderExportJob(data.job, bar, st, cmdEl);
+          else {
+            stopExportPolling();
+            st.className = 'rn-tl-status err';
+            st.textContent = `导出已请求取消（jobId: ${activeExportJobId}）`;
+          }
+        } catch (err) {
+          st.className = 'rn-tl-status err';
+          st.textContent = `取消导出失败：${err && err.message ? err.message : '网络错误'}`;
+          setCancelEnabled(true);
+        }
+      });
+    }
+
     modal.querySelector('#tlBtnExport').addEventListener('click', async () => {
       const mode = modal.querySelector('#tlSubtitleMode').value;
       const bar = modal.querySelector('#tlProgressBar');
       const st = modal.querySelector('#tlExportStatus');
       const cmdEl = modal.querySelector('#tlCmdPreview');
-      bar.style.width = '20%';
+      stopExportPolling();
+      activeExportJobId = null;
+      setCancelEnabled(false);
+      bar.style.width = '10%';
       st.className = 'rn-tl-status';
-      st.textContent = '正在构建 FFmpeg 导出计划与字幕文件…';
+      st.textContent = '正在提交 FFmpeg 真实导出任务…';
 
       if (isBackendAvailable()) {
         try {
@@ -714,35 +785,52 @@
               projectId: state.projectId || 'default',
               timeline: state,
               subtitleMode: mode,
-              execute: false,
+              execute: true,
             }),
           });
-          const data = await resp.json();
-          if (data.ok && data.job) {
-            bar.style.width = `${data.job.progress}%`;
-            st.className = data.job.status === 'failed' ? 'rn-tl-status err' : 'rn-tl-status ok';
-            st.textContent = data.job.status === 'failed'
-              ? `导出失败：${data.job.error}（${data.job.retryHint || '可重试'}）`
-              : `导出计划完成 (${data.job.progress}%) · 字幕模式：${data.job.subtitleMode}`;
-            cmdEl.textContent = `${data.job.command}${data.job.srtPreview ? `\n\n--- .srt 预览 ---\n${data.job.srtPreview}` : ''}`;
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok || !data.job) {
+            st.className = 'rn-tl-status err';
+            st.textContent = `导出失败：${data.error || `HTTP ${resp.status}`}`;
+            bar.style.width = '0%';
             return;
           }
-          st.className = 'rn-tl-status err';
-          st.textContent = `导出失败：${data.error || '未知错误'}`;
+          activeExportJobId = data.job.id || data.job.jobId || null;
+          renderExportJob(data.job, bar, st, cmdEl);
+          const status = String(data.job.status || '').toLowerCase();
+          if (activeExportJobId && status !== 'succeeded' && status !== 'completed' && status !== 'done' && status !== 'failed' && status !== 'error' && status !== 'cancelled' && status !== 'canceled' && status !== 'interrupted') {
+            setCancelEnabled(true);
+            exportPollTimer = setInterval(async () => {
+              if (!activeExportJobId) { stopExportPolling(); return; }
+              try {
+                const pr = await fetch(`/api/timeline/export/${encodeURIComponent(activeExportJobId)}`);
+                const pd = await pr.json().catch(() => ({}));
+                if (!pr.ok || pd.ok === false || !pd.job) {
+                  throw new Error(pd.error || `HTTP ${pr.status}`);
+                }
+                renderExportJob(pd.job, bar, st, cmdEl);
+              } catch (pollErr) {
+                stopExportPolling();
+                setCancelEnabled(false);
+                st.className = 'rn-tl-status err';
+                st.textContent = `导出进度查询失败：${pollErr && pollErr.message ? pollErr.message : '网络错误'}`;
+              }
+            }, 1000);
+          }
           return;
-        } catch {
-          // fallback to offline preview
+        } catch (err) {
+          st.className = 'rn-tl-status err';
+          st.textContent = `导出请求失败：${err && err.message ? err.message : '后端不可达'}`;
+          bar.style.width = '0%';
+          return;
         }
       }
 
       const preview = buildOfflineFfmpegPreview(state, mode);
-      setTimeout(() => { bar.style.width = '65%'; }, 80);
-      setTimeout(() => {
-        bar.style.width = '100%';
-        st.className = 'rn-tl-status ok';
-        st.textContent = `离线命令与 .srt 字幕已就绪 (100%) · 模式：${preview.mode}`;
-        cmdEl.textContent = `${preview.cmd}${preview.srt ? `\n\n--- .srt 预览 ---\n${preview.srt}` : ''}`;
-      }, 220);
+      bar.style.width = '0%';
+      st.className = 'rn-tl-status err';
+      st.textContent = `离线模式无法执行 FFmpeg 渲染（已生成命令与 .srt 预览，模式：${preview.mode}）`;
+      cmdEl.textContent = `${preview.cmd}${preview.srt ? `\n\n--- .srt 预览 ---\n${preview.srt}` : ''}`;
     });
 
     modal.querySelector('#tlTrackHeaders').addEventListener('click', (e) => {

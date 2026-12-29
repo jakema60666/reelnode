@@ -51,7 +51,11 @@
         prompt: 'LOCKED_ANCHOR: hero_lin, neon_store | ACTION: turns under clear umbrella | ASPECT: 9:16 | (no subtitles)',
         slots: ['@Image1 -> hero_lin (master)', '@Image2 -> neon_store (master)'],
       },
-      lastFrameInfo: { outputPath: 'frames/shot1_last_sharp.png', status: 'ready_demo' },
+      lastFrameInfo: { outputPath: '', status: 'idle' },
+      relayConfirmedBy: 'user',
+      relayCandidates: [],
+      relayError: '',
+      relayVideoPath: '',
       qaResult: { verdict: 'PASS', reworkFeedback: '', checkedAgainst: 'master_anchor' },
       production: {
         aspectRatioLock: '9:16',
@@ -163,10 +167,48 @@
       renderTab();
     }
 
+    function resolveSelectedVideoMeta() {
+      const selNode = (typeof state === 'object' && state && Array.isArray(state.nodes))
+        ? state.nodes.find((n) => n && n.type === 'video' && (typeof selectedIds !== 'undefined' && selectedIds && typeof selectedIds.has === 'function' ? selectedIds.has(n.id) : false))
+          || state.nodes.find((n) => n && n.type === 'video' && n.data && (n.data.videoRelPath || n.data.mediaPath || n.data.filename))
+        : null;
+      const d = (selNode && selNode.data) || {};
+      const videoRelPath = String(
+        r18.relayVideoPath
+        || d.videoRelPath
+        || d.mediaPath
+        || d.outputRelPath
+        || d.filename
+        || (d.takes && Array.isArray(d.takes) && d.takes.length ? (d.takes.find((t) => t && t.id === d.activeTakeId) || d.takes[d.takes.length - 1]).filename : '')
+        || ''
+      ).trim();
+      return {
+        nodeId: selNode ? String(selNode.id) : '',
+        videoRelPath,
+        sourceSegmentId: String(d.segmentId || d.shotId || (selNode && selNode.id) || ''),
+        sceneId: String(d.sceneId || ''),
+        shotSize: String(d.shotSize || ''),
+        aspectRatio: String(d.aspectRatio || r18.production.aspectRatioLock || '9:16'),
+      };
+    }
+
     function renderConsistency() {
       const chars = Object.values(r18.passports.characters || {});
       const scenes = Object.values(r18.passports.scenes || {});
       const slotsText = (r18.compiledPreview.slots || []).map((s) => esc(s)).join('\n');
+      const vidMeta = resolveSelectedVideoMeta();
+      const relayListHtml = (r18.relayCandidates || []).length
+        ? r18.relayCandidates.map((c) => {
+          const cid = String(c.candidateId || c.id || '');
+          const isActive = Boolean(c.active || c.status === 'confirmed' || c.status === 'active');
+          return `<div class="r18-row" data-relay-candidate="${esc(cid)}" style="justify-content:space-between;gap:6px;padding:4px 0;border-top:1px solid rgba(148,163,184,0.12);">
+            <span style="font-size:10.5px;"><code>${esc(cid)}</code> · ${esc(c.fromSegmentId || '')} → ${esc(c.toSegmentId || c.nextNodeId || '')} · ${esc(c.status || (isActive ? 'confirmed' : 'candidate'))}</span>
+            ${isActive
+              ? '<span class="r18-badge locked">已确认</span>'
+              : `<button class="btn btn-sm btn-primary" data-r18-confirm-relay="${esc(cid)}" type="button">用户确认接力</button>`}
+          </div>`;
+        }).join('')
+        : '<div class="r18-muted">暂无尾帧接力候选（提取尾帧或点击「刷新候选」拉取）</div>';
       return `
         <div class="r18-card">
           <h4>角色与场景护照 <span class="r18-badge locked">LOCKED · ${chars.length}角色 / ${scenes.length}场景</span></h4>
@@ -180,14 +222,26 @@
         <div class="r18-card">
           <h4>SCAM 提示词与参考槽位 (@Image1..@Image5)</h4>
           <div class="r18-row">
+            <input class="r18-input" id="r18RelayVideoPath" value="${esc(vidMeta.videoRelPath)}" placeholder="真实视频相对路径（来自当前选中视频节点）" />
+          </div>
+          <div class="r18-row" style="margin-top:4px;">
             <button class="btn btn-sm" id="r18CompileShot" type="button">编译镜头</button>
             <button class="btn btn-sm" id="r18ExtractFrame" type="button">提取尾帧</button>
             <button class="btn btn-sm" id="r18RunQa" type="button">连贯性 QA</button>
           </div>
           <pre class="r18-pre">${esc(r18.compiledPreview.prompt || '')}</pre>
           <pre class="r18-pre">${slotsText || '暂无参考槽位'}</pre>
-          <div class="r18-muted">尾帧状态：${esc(r18.lastFrameInfo.outputPath || '')} (${esc(r18.lastFrameInfo.status || '')})</div>
+          <div class="r18-muted">尾帧状态：${esc(r18.lastFrameInfo.outputPath || '未提取')} (${esc(r18.lastFrameInfo.status || '')})</div>
           <div class="r18-muted">QA 判定：<span class="r18-badge ${r18.qaResult.verdict === 'PASS' ? 'locked' : 'stale'}">${esc(r18.qaResult.verdict || 'PENDING')}</span> ${esc(r18.qaResult.reworkFeedback || '')}</div>
+        </div>
+        <div class="r18-card">
+          <h4>跨段尾帧接力候选（需用户本人确认）</h4>
+          <div class="r18-row">
+            <input class="r18-input" id="r18RelayConfirmedBy" value="${esc(r18.relayConfirmedBy || 'user')}" placeholder="确认人（必填）" />
+            <button class="btn btn-sm" id="r18LoadRelayCandidates" type="button">刷新候选</button>
+          </div>
+          ${r18.relayError ? `<div class="r18-muted" style="color:#fda4af;">${esc(r18.relayError)}</div>` : ''}
+          ${relayListHtml}
         </div>
       `;
     }
@@ -334,14 +388,105 @@
           renderTab();
         };
       }
+      const relayPathInp = document.getElementById('r18RelayVideoPath');
+      if (relayPathInp) {
+        relayPathInp.addEventListener('input', () => {
+          r18.relayVideoPath = relayPathInp.value.trim();
+        });
+      }
+      const confirmedByInp = document.getElementById('r18RelayConfirmedBy');
+      if (confirmedByInp) {
+        confirmedByInp.addEventListener('input', () => {
+          r18.relayConfirmedBy = confirmedByInp.value.trim();
+        });
+      }
       const extractBtn = document.getElementById('r18ExtractFrame');
       if (extractBtn) {
         extractBtn.onclick = async () => {
-          const res = await r18Fetch('/api/media/extract-last-frame', { method: 'POST', body: { projectId: r18.projectId, videoRelPath: 'clips/shot_01.mp4' } });
-          r18.lastFrameInfo = res.ok ? { outputPath: res.data.outputRelPath || 'frames/last.png', status: 'extracted' } : { outputPath: 'frames/shot1_last_sharp.png', status: 'demo_offline' };
+          const inpVal = (document.getElementById('r18RelayVideoPath') || {}).value;
+          if (inpVal !== undefined) r18.relayVideoPath = String(inpVal).trim();
+          const meta = resolveSelectedVideoMeta();
+          if (!meta.videoRelPath) {
+            r18.lastFrameInfo = { outputPath: '', status: 'missing_video_path' };
+            notify('⚠ 请先选中含真实视频路径的视频节点，或填写视频相对路径');
+            renderTab();
+            return;
+          }
+          const payload = {
+            projectId: r18.projectId,
+            videoRelPath: meta.videoRelPath,
+            sourceSegmentId: meta.sourceSegmentId || undefined,
+            sceneId: meta.sceneId || undefined,
+            shotSize: meta.shotSize || undefined,
+            aspectRatio: meta.aspectRatio || undefined,
+            nextNodeId: meta.nodeId || undefined,
+            persistCandidate: true,
+          };
+          const res = await r18Fetch('/api/media/extract-last-frame', { method: 'POST', body: payload });
+          if (res.ok) {
+            r18.lastFrameInfo = { outputPath: res.data.outputRelPath || res.data.frameRelPath || '', status: 'extracted' };
+            if (res.data.candidate) {
+              r18.relayCandidates = [res.data.candidate, ...r18.relayCandidates.filter((c) => (c.candidateId || c.id) !== (res.data.candidate.candidateId || res.data.candidate.id))];
+            }
+            notify('已提取尾帧并写入待确认候选');
+          } else {
+            r18.lastFrameInfo = { outputPath: '', status: `error:${res.error || 'failed'}` };
+            notify(`⚠ 提取尾帧失败：${res.error || '后端不可达'}`);
+          }
           renderTab();
         };
       }
+      const loadRelayBtn = document.getElementById('r18LoadRelayCandidates');
+      if (loadRelayBtn) {
+        loadRelayBtn.onclick = async () => {
+          const pid = encodeURIComponent(r18.projectId);
+          const res = await r18Fetch(`/api/media/relay-tail-frame?projectId=${pid}`, { method: 'GET' });
+          if (res.ok && res.data) {
+            const list = Array.isArray(res.data.candidates)
+              ? res.data.candidates
+              : (res.data.candidates && typeof res.data.candidates === 'object' ? Object.values(res.data.candidates) : []);
+            r18.relayCandidates = list;
+            r18.relayError = '';
+            notify(`已加载 ${list.length} 条尾帧接力候选`);
+          } else {
+            r18.relayError = `加载尾帧候选失败：${res.error || '后端不可达'}`;
+          }
+          renderTab();
+        };
+      }
+      bodyEl.querySelectorAll('[data-r18-confirm-relay]').forEach((btn) => {
+        btn.onclick = async () => {
+          const candidateId = String(btn.getAttribute('data-r18-confirm-relay') || '').trim();
+          const confirmedBy = String((document.getElementById('r18RelayConfirmedBy') || {}).value || r18.relayConfirmedBy || '').trim();
+          if (!confirmedBy) {
+            notify('⚠ 请先填写确认人（confirmedBy）再确认尾帧接力');
+            return;
+          }
+          const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+            ? window.confirm.bind(window)
+            : null;
+          if (confirmFn && !confirmFn(`确认以用户身份「${confirmedBy}」激活尾帧接力候选 ${candidateId}？`)) return;
+          const res = await r18Fetch('/api/media/relay-tail-frame/confirm', {
+            method: 'POST',
+            body: {
+              projectId: r18.projectId,
+              candidateId,
+              role: 'user',
+              confirmedBy,
+            },
+          });
+          if (res.ok) {
+            r18.relayError = '';
+            const target = r18.relayCandidates.find((c) => String(c.candidateId || c.id || '') === candidateId);
+            if (target) { target.status = 'confirmed'; target.active = true; }
+            notify(`已确认尾帧接力候选：${candidateId}`);
+          } else {
+            r18.relayError = `确认失败：${res.error || '拒绝或后端不可达'}`;
+            notify(`⚠ 尾帧确认失败：${res.error || '拒绝或后端不可达'}`);
+          }
+          renderTab();
+        };
+      });
       const qaBtn = document.getElementById('r18RunQa');
       if (qaBtn) {
         qaBtn.onclick = async () => {

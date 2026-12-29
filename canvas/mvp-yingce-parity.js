@@ -463,6 +463,73 @@
     return `${Math.ceil(diffMs / 1000)}s 后可重试`;
   }
 
+  let bridgeReceipts = [];
+  let bridgeReceiptsError = '';
+
+  function getRunningQueueTaskForNode(nodeId) {
+    if (!nodeId) return null;
+    const id = String(nodeId);
+    return queueTasks.find((t) => t && String(t.nodeId || '') === id && (t.status === 'running' || t.phase === 'claimed')) || null;
+  }
+
+  async function refreshBridgeReceipts() {
+    const base = getBackendBaseUrl();
+    if (!base || location.protocol === 'file:') {
+      bridgeReceipts = [];
+      bridgeReceiptsError = '离线模式（连接后端后可查看回执）';
+      return bridgeReceipts;
+    }
+    try {
+      const pid = encodeURIComponent((typeof state === 'object' && state && state.projectId) || 'default');
+      const r = await fetch(`${base}/api/bridge/receipts?projectId=${pid}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || data.ok === false) {
+        throw new Error(data.message || data.error || `HTTP ${r.status}`);
+      }
+      bridgeReceipts = Array.isArray(data.receipts) ? data.receipts : (Array.isArray(data.items) ? data.items : []);
+      bridgeReceiptsError = '';
+      renderQueuePanel();
+      return bridgeReceipts;
+    } catch (err) {
+      bridgeReceiptsError = `读取回执失败：${err && err.message ? err.message : '后端不可达'}`;
+      renderQueuePanel();
+      return [];
+    }
+  }
+
+  async function settleBridgeReceiptItem(receiptId, status = 'cancelled') {
+    const rid = String(receiptId || '').trim();
+    if (!rid) return { ok: false, error: 'MISSING_RECEIPT_ID' };
+    const base = getBackendBaseUrl();
+    if (!base || location.protocol === 'file:') {
+      toast('⚠ 离线模式无法释放后端回执');
+      return { ok: false, error: 'OFFLINE' };
+    }
+    try {
+      const pid = (typeof state === 'object' && state && state.projectId) || 'default';
+      const r = await fetch(`${base}/api/bridge/receipts/${encodeURIComponent(rid)}/settle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: pid,
+          status,
+          reason: `user_manual_${status}`,
+          role: 'user',
+        }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || data.ok === false) {
+        throw new Error(data.message || data.error || `HTTP ${r.status}`);
+      }
+      toast(`已释放回执 ${rid}（状态：${status}）`);
+      await refreshBridgeReceipts();
+      return { ok: true, data };
+    } catch (err) {
+      toast(`⚠ 释放回执失败：${err && err.message ? err.message : '请求失败'}`);
+      return { ok: false, error: err && err.message ? err.message : 'ERROR' };
+    }
+  }
+
   async function refreshQueue() {
     const base = getBackendBaseUrl();
     if (base && location.protocol !== 'file:') {
@@ -943,6 +1010,8 @@
                 <span>引擎 <code>${safeHtml(t.engineId)}</code></span>
                 <span>检查点 ${cpStep}/${cpTotal}${t.lastCompletedStep ? ` (${safeHtml(t.lastCompletedStep)})` : ''}</span>
                 <span>尝试 ${Number(t.attempts) || 0}/${Number(t.maxAttempts) || DEFAULT_MAX_ATTEMPTS}</span>
+                ${t.groupId ? `<span class="exec-engine-chip" data-q-group="${safeAttr(t.groupId)}">编组 ${safeHtml(t.groupId)}${t.topoLayer !== undefined ? ` · 第 ${Number(t.topoLayer) + 1} 层` : ''}</span>` : ''}
+                ${(t.status === 'queued' && (t.waitingForLayer || (t.topoLayer !== undefined && Number(t.topoLayer) > 0))) ? `<span class="exec-fail-chip transient" data-q-wait-layer="${safeAttr(t.id)}">等待前驱层</span>` : ''}
                 ${t.failureKind ? `<span class="exec-fail-chip ${safeAttr(t.failureKind)}">${safeHtml(t.failureLabel || t.failureKind)}</span>` : ''}
                 ${t.needsHuman ? `<span class="exec-human-tag">需人工</span>` : ''}
                 ${countdown ? `<span style="color:#fcd34d;">${safeHtml(countdown)}</span>` : ''}
@@ -966,7 +1035,41 @@
           </div>`;
         }).join('') : `<div class="yp-empty">当前筛选下暂无排队任务</div>`}
       </div>
+      <div class="yp-card" id="bridgeReceiptsSection" style="margin-top:8px;">
+        <div class="yp-card-meta">
+          <div class="yp-card-title" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>桥接回执（在途锁释放）</span>
+            <button type="button" class="btn btn-sm" id="btnRefreshBridgeReceipts">刷新回执</button>
+          </div>
+          ${bridgeReceiptsError ? `<div class="yp-card-sub" style="color:#fcd34d;">${safeHtml(bridgeReceiptsError)}</div>` : ''}
+          ${bridgeReceipts.length ? bridgeReceipts.map((rec) => {
+            const rid = String(rec.receiptId || rec.id || '');
+            const rStatus = String(rec.status || rec.settledStatus || 'in_flight');
+            const isActive = rStatus === 'in_flight' || rStatus === 'dispatched' || rStatus === 'pending' || (!rec.settled && !rec.settledStatus && rStatus !== 'succeeded' && rStatus !== 'failed' && rStatus !== 'cancelled' && rStatus !== 'canceled');
+            return `<div class="exec-meta-row" data-receipt-row="${safeAttr(rid)}" style="justify-content:space-between;padding:4px 0;border-top:1px solid rgba(148,163,184,0.12);">
+              <span><code>${safeHtml(rid)}</code> · ${safeHtml(rec.targetId || rec.jobId || '')} · ${safeHtml(rStatus)}</span>
+              ${isActive ? `<span style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-sm btn-danger" data-receipt-settle="${safeAttr(rid)}" data-settle-status="failed">标记失败并释放</button>
+                <button type="button" class="btn btn-sm" data-receipt-settle="${safeAttr(rid)}" data-settle-status="cancelled">取消并释放</button>
+              </span>` : '<span style="color:#94a3b8;">已结算</span>'}
+            </div>`;
+          }).join('') : `<div class="yp-card-sub">暂无回执记录（点击「刷新回执」拉取）</div>`}
+        </div>
+      </div>
     `;
+    const btnRefRec = body.querySelector('#btnRefreshBridgeReceipts');
+    if (btnRefRec) btnRefRec.addEventListener('click', () => refreshBridgeReceipts());
+    body.querySelectorAll('[data-receipt-settle]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const rid = b.dataset.receiptSettle;
+        const st = b.dataset.settleStatus || 'cancelled';
+        const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+          ? window.confirm.bind(window)
+          : null;
+        if (confirmFn && !confirmFn(`确认手动将回执「${rid}」结算为 ${st} 并释放在途锁？`)) return;
+        settleBridgeReceiptItem(rid, st);
+      });
+    });
     body.querySelectorAll('[data-q-mod]').forEach((b) => {
       b.addEventListener('click', () => { activeQueueMod = b.dataset.qMod; renderQueuePanel(); });
     });
@@ -1196,7 +1299,12 @@
           if (overlap) hits.push(n.id);
         });
         selectedIds = new Set(hits);
-        renderNodes();
+        document.querySelectorAll('.node, .node-virtual-placeholder').forEach((dom) => {
+          const nid = (dom.dataset && dom.dataset.nodeId) || String(dom.id || '').replace(/^node-/, '');
+          if (dom.classList && typeof dom.classList.toggle === 'function') {
+            dom.classList.toggle('selected', selectedIds.has(nid));
+          }
+        });
         renderInspector();
         toast(hits.length ? `已框选 ${hits.length} 个节点（拖动任意选中节点可整体移动）` : '框选范围内无节点');
       });
@@ -1209,14 +1317,22 @@
       const vpEl = document.getElementById('viewport');
       if (!minimap || !vpEl || !tr) return;
       const rect = minimap.getBoundingClientRect();
+      if (!rect || !(rect.width > 0) || !(rect.height > 0) || !(tr.scale > 0)) return;
       const vpRect = vpEl.getBoundingClientRect();
       const px = ((clientX - rect.left) / rect.width) * tr.canvasW;
       const py = ((clientY - rect.top) / rect.height) * tr.canvasH;
       const worldX = (px - tr.offX) / tr.scale + tr.minX;
       const worldY = (py - tr.offY) / tr.scale + tr.minY;
-      state.viewport.x = Math.round(vpRect.width / 2 - worldX * state.viewport.zoom);
-      state.viewport.y = Math.round(vpRect.height / 2 - worldY * state.viewport.zoom);
-      applyViewport();
+      const nextX = Math.round(vpRect.width / 2 - worldX * state.viewport.zoom);
+      const nextY = Math.round(vpRect.height / 2 - worldY * state.viewport.zoom);
+      if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) return;
+      state.viewport.x = nextX;
+      state.viewport.y = nextY;
+      if (typeof scheduleCanvasFrame === 'function') {
+        scheduleCanvasFrame({ viewport: true });
+      } else {
+        applyViewport();
+      }
     };
     if (minimap) {
       minimap.addEventListener('mousedown', (e) => {
@@ -1254,6 +1370,9 @@
           if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes)) {
             toast('JSON 导入失败：缺少有效 nodes 数组');
             return;
+          }
+          if (typeof window !== 'undefined' && typeof window.confirmReplaceCanvasState === 'function') {
+            if (!window.confirmReplaceCanvasState('导入 JSON')) return;
           }
           pushHistory();
           const ids = new Set();
@@ -1346,6 +1465,9 @@
   window.runAiAction = runAiAction;
   window.refreshUnifiedQueue = refreshQueue;
   window.enqueueUnifiedQueueTask = enqueueLocalTask;
+  window.getRunningQueueTaskForNode = getRunningQueueTaskForNode;
+  window.refreshBridgeReceipts = refreshBridgeReceipts;
+  window.settleBridgeReceiptItem = settleBridgeReceiptItem;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bindParityControls);

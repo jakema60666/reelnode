@@ -41,6 +41,45 @@ function formatSecArg(n) {
   return String(round3(n));
 }
 
+function resolveTrustedMediaBinary(candidate, kind = 'ffmpeg') {
+  const isProbe = kind === 'ffprobe';
+  const envRaw = isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH;
+  const envBin = typeof envRaw === 'string' ? envRaw.trim() : '';
+  const defaultName = isProbe ? 'ffprobe' : 'ffmpeg';
+  const fallback = envBin || defaultName;
+  if (candidate === undefined || candidate === null || candidate === '') {
+    return fallback;
+  }
+  const raw = String(candidate).trim();
+  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) {
+    return fallback;
+  }
+  if (envBin && raw === envBin) {
+    return envBin;
+  }
+  if (raw === defaultName || raw === `${defaultName}.exe`) {
+    return raw;
+  }
+  // Defense-in-depth: never trust arbitrary caller-supplied binary paths or executables.
+  return fallback;
+}
+
+// An explicitly requested binary that is not the trusted env/default one is
+// rejected fail-closed (503) rather than silently swapped for the default:
+// silently substituting would mask a genuinely missing ffmpeg and change
+// the long-standing FFMPEG_NOT_AVAILABLE contract.
+function hasUntrustedExplicitBinary(candidate, kind = 'ffmpeg') {
+  if (candidate === undefined || candidate === null || candidate === '') return false;
+  const raw = String(candidate).trim();
+  if (!raw) return false;
+  const isProbe = kind === 'ffprobe';
+  const envBin = typeof (isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH) === 'string'
+    ? (isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH).trim()
+    : '';
+  const defaultName = isProbe ? 'ffprobe' : 'ffmpeg';
+  return !(envBin && raw === envBin) && raw !== defaultName && raw !== `${defaultName}.exe`;
+}
+
 function normalizeTrimMode(raw) {
   if (raw === undefined || raw === null || raw === '') return { ok: true, value: 'head' };
   const mode = String(raw).trim().toLowerCase();
@@ -398,7 +437,8 @@ function extractClipSpecsFromTimeline(timeline) {
 
 export function probeClipMediaSync(filePath, ffprobeBin = process.env.FFPROBE_PATH || 'ffprobe') {
   try {
-    const out = execFileSync(String(ffprobeBin || 'ffprobe'), [
+    const safeProbeBin = resolveTrustedMediaBinary(ffprobeBin, 'ffprobe');
+    const out = execFileSync(safeProbeBin, [
       '-v', 'error',
       '-show_entries', 'stream=codec_type:format=duration',
       '-of', 'json',
@@ -1013,7 +1053,7 @@ function resolveValidatedRenderSpec(dataDir, projectId, opts = {}) {
   const clipSource = loadClipsFromOptsOrTimeline(dataDir, rootInfo.projectId, opts, spec);
   if (!clipSource.ok) return clipSource;
 
-  const ffprobeBin = String(opts.ffprobeBin || process.env.FFPROBE_PATH || 'ffprobe');
+  const ffprobeBin = resolveTrustedMediaBinary(opts.ffprobeBin, 'ffprobe');
   const resolvedClips = [];
   const clipReports = [];
   const totalClips = clipSource.clips.length;
@@ -1244,7 +1284,15 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
   );
 
   const execArgs = prep.plan.args.slice(0, -1).concat(tmpOutputPath);
-  const ffmpegBin = String(opts.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+  if (hasUntrustedExplicitBinary(opts.ffmpegBin, 'ffmpeg')) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'FFMPEG_NOT_AVAILABLE',
+      ffmpegArgs: prep.plan.args,
+    };
+  }
+  const ffmpegBin = resolveTrustedMediaBinary(opts.ffmpegBin, 'ffmpeg');
   const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) ? Math.max(1000, Number(opts.timeoutMs)) : 120000;
 
   try {
@@ -1393,7 +1441,17 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
 
 export function createEpisodeRenderMcpHandlers(dataDir) {
   return {
-    render_episode_mp4: (params = {}) => renderEpisodeMp4(dataDir, String(params.projectId || 'default'), params),
-    render_plan_preview: (params = {}) => previewRenderPlan(dataDir, String(params.projectId || 'default'), params),
+    render_episode_mp4: (params = {}) => {
+      const safeParams = { ...params };
+      delete safeParams.ffmpegBin;
+      delete safeParams.ffprobeBin;
+      return renderEpisodeMp4(dataDir, String(safeParams.projectId || 'default'), safeParams);
+    },
+    render_plan_preview: (params = {}) => {
+      const safeParams = { ...params };
+      delete safeParams.ffmpegBin;
+      delete safeParams.ffprobeBin;
+      return previewRenderPlan(dataDir, String(safeParams.projectId || 'default'), safeParams);
+    },
   };
 }

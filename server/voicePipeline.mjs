@@ -57,7 +57,10 @@ export function saveVoicePipelineState(dataDir, projectId = 'default', payload =
     shots,
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(getStorePath(dataDir, pid), JSON.stringify(record, null, 2), 'utf8');
+  const target = getStorePath(dataDir, pid);
+  const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), 'utf8');
+  fs.renameSync(tmp, target);
   return { ...record, qc };
 }
 

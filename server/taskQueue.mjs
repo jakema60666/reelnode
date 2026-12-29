@@ -5,6 +5,7 @@ import {
   QUEUE_MODALITIES,
   DEFAULT_CONCURRENCY_CAP,
   createQueueTask,
+  extractQueueTopologyMeta,
   canStartNextTask,
   transitionQueueTask,
   summarizeQueue,
@@ -80,16 +81,41 @@ function writeQueueStateAtomic(dataDir, state) {
   fs.renameSync(tmp, file);
 }
 
+const TERMINAL_QUEUE_STATUSES = new Set(['succeeded', 'completed', 'failed', 'cancelled']);
+
+function isTopoLayerReady(tasks, candidate) {
+  if (!candidate || !candidate.groupId || !Number.isInteger(candidate.topoLayer)) {
+    return true;
+  }
+  const gid = candidate.groupId;
+  const myLayer = candidate.topoLayer;
+  if (myLayer <= 0) return true;
+  for (const other of tasks) {
+    if (!other || other.id === candidate.id) continue;
+    if (other.groupId !== gid) continue;
+    if (!Number.isInteger(other.topoLayer)) continue;
+    if (other.topoLayer < myLayer && !TERMINAL_QUEUE_STATUSES.has(other.status)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function promoteQueuedTasks(tasks, caps = {}, nowInput) {
   const ts = nowMs(nowInput);
+  const tsIso = new Date(ts).toISOString();
+  const leaseExpiresAt = new Date(ts + DEFAULT_LEASE_MS).toISOString();
   for (const t of tasks) {
     if (t.status !== 'queued') continue;
     if (t.phase === 'retry_wait' && t.nextRetryAt && Date.parse(t.nextRetryAt) > ts) continue;
+    if (!isTopoLayerReady(tasks, t)) continue;
     if (canStartNextTask(tasks, t.modality, caps)) {
       const tr = transitionQueueTask(t, 'running', {
         progress: Math.max(10, Number(t.progress) || 0),
         phase: 'running',
         nextRetryAt: '',
+        heartbeatAt: tsIso,
+        leaseExpiresAt,
       });
       if (tr.ok) {
         Object.assign(t, hydrateTask({
@@ -212,6 +238,7 @@ export function enqueueQueueTask(dataDir, rawTask = {}, options = {}) {
       error: resolved.error,
     };
   }
+  const topoMeta = extractQueueTopologyMeta(rawTask);
   const task = hydrateTask({
     ...baseTask,
     provider: resolved.provider,
@@ -223,6 +250,10 @@ export function enqueueQueueTask(dataDir, rawTask = {}, options = {}) {
     overrideApplied: resolved.overrideApplied,
     mode: resolved.mode,
     nodeId: rawTask.nodeId ? String(rawTask.nodeId).trim() : (baseTask.nodeId || ''),
+    ...(topoMeta.groupId ? { groupId: topoMeta.groupId } : {}),
+    ...(topoMeta.topoLayer !== null ? { topoLayer: topoMeta.topoLayer } : {}),
+    ...(topoMeta.source ? { source: topoMeta.source } : {}),
+    ...(topoMeta.reason ? { reason: topoMeta.reason } : {}),
     maxAttempts: Math.max(1, Number(rawTask.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) || DEFAULT_MAX_ATTEMPTS),
     phase: 'queued',
     checkpoint: rawTask.checkpoint || { step: 0, totalSteps: Number(rawTask.totalSteps) || 3, lastCompletedStep: '', data: {} },
@@ -275,11 +306,25 @@ export function claimQueueTask(dataDir, options = {}) {
         task: state.tasks[idx],
       };
     }
+    if (!isTopoLayerReady(state.tasks, state.tasks[idx])) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'TOPO_LAYER_BLOCKED',
+        groupId: state.tasks[idx].groupId,
+        topoLayer: state.tasks[idx].topoLayer,
+        task: state.tasks[idx],
+      };
+    }
   } else {
     for (let i = 0; i < state.tasks.length; i += 1) {
       const candidate = state.tasks[i];
       if (filterModality && candidate.modality !== filterModality) continue;
       if (allowedMods && !allowedMods.has(candidate.modality)) continue;
+      if (!isTopoLayerReady(state.tasks, candidate)) {
+        lastDenied = { ok: false, reason: 'TOPO_LAYER_BLOCKED' };
+        continue;
+      }
       const check = canClaimTask(candidate, executorId, ts);
       if (check.ok) {
         idx = i;
@@ -499,6 +544,9 @@ export function completeQueueTask(dataDir, taskId, options = {}) {
   });
 
   state.tasks[idx] = updated;
+  if (options.autoStart !== false) {
+    promoteQueuedTasks(state.tasks, options.caps, options.now);
+  }
   writeQueueStateAtomic(dataDir, state);
 
   return {
@@ -582,6 +630,9 @@ export function failQueueTask(dataDir, taskId, options = {}) {
   });
 
   state.tasks[idx] = updated;
+  if (decision.nextStatus === 'failed' && options.autoStart !== false) {
+    promoteQueuedTasks(state.tasks, options.caps, options.now);
+  }
   writeQueueStateAtomic(dataDir, state);
 
   return {
@@ -710,12 +761,15 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
 export function reclaimExpiredLeases(dataDir, options = {}) {
   const tsIso = nowIso(options.now);
   const ts = nowMs(options.now);
+  const reclaimUnleased = options.reclaimUnleased !== false;
   const state = readQueueState(dataDir);
   const reclaimedIds = [];
 
   for (let i = 0; i < state.tasks.length; i += 1) {
     const t = state.tasks[i];
-    if ((t.status === 'running' || t.phase === 'claimed') && isLeaseExpired(t, ts)) {
+    const isRunningOrClaimed = t.status === 'running' || t.phase === 'claimed';
+    const missingLease = reclaimUnleased && !t.leaseExpiresAt;
+    if (isRunningOrClaimed && (isLeaseExpired(t, ts) || missingLease)) {
       state.tasks[i] = hydrateTask({
         ...t,
         status: 'queued',
@@ -723,7 +777,9 @@ export function reclaimExpiredLeases(dataDir, options = {}) {
         executorId: '',
         leaseToken: '',
         leaseExpiresAt: '',
-        error: '租约超时，已自动回收等待续跑',
+        error: missingLease
+          ? '缺少租约的遗留运行中任务，已自动回收等待续跑'
+          : '租约超时，已自动回收等待续跑',
         updatedAt: tsIso,
       });
       reclaimedIds.push(t.id);

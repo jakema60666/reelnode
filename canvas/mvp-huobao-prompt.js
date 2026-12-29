@@ -102,6 +102,169 @@
     return PROMPT_CONTRACTS.firstToLastMotion.text;
   }
 
+  const ANCIENT_ERA_RE = /(?:古代|古装|古风|仙侠|武侠|修仙|玄幻|宫廷|江湖|宗门|汉服|长衫|长袍|短打|客栈|大殿|驿站|案几|书卷|竹简|衙门|朝堂|前朝|ancient|period|wuxia|xianxia|dynasty|historical)/i;
+  const MODERN_ERA_RE = /(?:现代|当代|都市|写字楼|电梯|地铁|高铁|办公室|公寓|商场|咖啡馆|学校|医院|街道|汽车|赛博|未来|科幻|modern|contemporary|urban|cyberpunk|sci[- ]?fi)/i;
+
+  function detectEraFromText(text) {
+    const src = cleanStr(text);
+    if (!src) return 'unknown';
+    const isAncient = ANCIENT_ERA_RE.test(src);
+    const isModern = MODERN_ERA_RE.test(src);
+    if (isAncient && !isModern) return 'ancient';
+    if (isModern && !isAncient) return 'modern';
+    if (/^(?:ancient|period|wuxia|xianxia|historical|古装|古代|古风)$/i.test(src)) return 'ancient';
+    if (/^(?:modern|contemporary|urban|sci[- ]?fi|现代|都市|当代)$/i.test(src)) return 'modern';
+    return 'unknown';
+  }
+
+  const MODERN_PROP_BOILERPLATE_PATTERNS = [
+    { id: 'inch_on_coffee_table', label: '英寸平放于茶几上', regex: /\d*\s*英寸(?:的)?[^，。；\n]{0,12}(?:平放|摆放|置于|放在)(?:于|在)?茶几上/gi },
+    { id: 'remote_control', label: '遥控器', regex: /遥控器/g },
+    { id: 'lcd_tv', label: '液晶电视', regex: /(?:液晶电视|智能电视|电视机)/g },
+    { id: 'coffee_table', label: '茶几', regex: /现代茶几|玻璃茶几|茶几上/g },
+    { id: 'smartphone', label: '智能手机', regex: /(?:智能手机|iPhone|手机屏幕|充电器|数据线)/gi },
+    { id: 'appliance_misc', label: '现代家电', regex: /(?:微波炉|电饭煲|空调遥控|路由器|Wi[- ]?Fi|蓝牙音箱)/gi },
+  ];
+
+  function detectModernPropBoilerplate(text) {
+    const src = cleanStr(text);
+    if (!src) return { hasHits: false, hits: [], matches: [] };
+    const matches = [];
+    for (const pat of MODERN_PROP_BOILERPLATE_PATTERNS) {
+      const found = src.match(pat.regex);
+      if (found && found.length > 0) {
+        for (const m of found) matches.push({ id: pat.id, label: pat.label, text: m });
+      }
+    }
+    return { hasHits: matches.length > 0, hits: uniqueList(matches.map((m) => m.text)), matches };
+  }
+
+  function stripModernPropBoilerplate(text) {
+    let out = cleanStr(text);
+    const removed = [];
+    if (!out) return { text: '', removed };
+    for (const pat of MODERN_PROP_BOILERPLATE_PATTERNS) {
+      const re = new RegExp(pat.regex.source, pat.regex.flags);
+      out = out.replace(re, (m) => { removed.push(m); return ''; });
+    }
+    out = out
+      .replace(/[，,、；;]{2,}/g, '，')
+      .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    return { text: out, removed: uniqueList(removed) };
+  }
+
+  function formatPropScaleContract(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const resolvedEra = detectEraFromText(o.era || '') !== 'unknown'
+      ? detectEraFromText(o.era)
+      : detectEraFromText(o.contextText || '');
+    const propNames = Array.isArray(o.propNames) ? uniqueList(o.propNames).slice(0, 4) : [];
+    const propHint = propNames.length > 0 ? `（${propNames.join('、')}）` : '';
+    const scaleGuide = resolvedEra === 'ancient'
+      ? '按古代案几、书卷、器皿与掌心真实物理尺度自然陈设或持握，严禁无故立起或夸大占主导'
+      : resolvedEra === 'modern'
+        ? '按现代桌面、边桌、手掌与日常物件真实物理比例自然放置或持握，严禁夸张放大占主导'
+        : '严格按真实物理尺寸比例与人物手部及身形比例呈现，严禁夸大畸变或反客为主';
+    return `道具真实比例铁律${propHint}：道具${scaleGuide}；角色为唯一首要视觉焦点，次要元素与背景物件保持克制，不抢主体视觉焦点。`;
+  }
+
+  function normalizeMovementType(raw) {
+    const s = cleanStr(raw);
+    if (!s) return 'static';
+    if (/(?:orbit|arc|环绕|弧线|绕拍|旋转镜)/i.test(s)) return 'orbit';
+    if (/(?:handheld|shake|手持|晃动|摇晃|颤动)/i.test(s)) return 'handheld';
+    if (/(?:push(?:[-_\s]*in)?|dolly[-_\s]*in|zoom[-_\s]*in|缓推|推进|推镜|急推|前推|慢推|推近|拉近)/i.test(s)) return 'push';
+    if (/(?:pull(?:[-_\s]*out)?|dolly[-_\s]*out|zoom[-_\s]*out|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉)/i.test(s)) return 'pull';
+    if (/(?:pan|tilt|track(?:ing)?|whip|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|俯仰摇|横移|跟拍|微摇)/i.test(s)) return 'pan';
+    if (_STATIC_CAM_EXACT_RE.test(s)) return 'static';
+    return 'static';
+  }
+
+  const GENERIC_LIGHTING_PLACEHOLDER_RE = /^(?:待填|自然侧光主照|侧逆暖光点亮轮廓|自然主光与层次轮廓光)$/;
+  const INFER_LIGHTING_RULES = [
+    { id: 'neon_duotone', style: '霓虹赛博双色光，冷青与洋红反光交错', regex: /(?:霓虹|赛博|cyberpunk|neon|酒吧灯|迪厅|电玩|灯箱倒影)/i },
+    { id: 'candle_oil_warm', style: '低位暖色火光主照，近亮远暗快速衰减', regex: /(?:烛光|烛火|蜡烛|油灯|煤油灯|灯笼|火光|篝火|火把|壁炉|炉火|candle|lantern|firelight)/i },
+    { id: 'moonlight_cool', style: '清冷月光高侧逆照，银蓝高光与静谧暗部', regex: /(?:月光|月色|满月|银白月|残月|月影|moonlight)/i },
+    { id: 'streetlamp_sodium', style: '街灯钠黄顶斜光，局部暖琥珀光池与深暗街影', regex: /(?:路灯|街灯|钠灯|巷灯|昏黄灯光|streetlamp|sodium)/i },
+    { id: 'overhead_fluorescent', style: '冷白顶置硬光，眼窝微暗的写实压迫感', regex: /(?:日光灯|荧光灯|冷白灯|审讯|无影灯|手术灯|电梯顶灯|医院走廊|顶灯直打|overhead|fluorescent)/i },
+    { id: 'window_slat', style: '百叶窗/格栅斜射硬光，明暗条纹切割层次', regex: /(?:百叶窗|窗格光|光栅|斑驳树影|斜射光束|破窗光束|gobo|blinds)/i },
+    { id: 'golden_hour', style: '黄金时刻低角度暖侧光，长影与琥珀色轮廓', regex: /(?:黄昏|夕阳|日落|落日|晚霞|暮色|余晖|天黑前|黄金时刻|golden\s*hour|sunset|dusk)/i },
+    { id: 'dawn_morning', style: '清晨破晓低角度柔逆光，冷暖过渡通透', regex: /(?:清晨|黎明|破晓|晨光|朝霞|朝阳|日出|拂晓|dawn|sunrise|morning\s*mist)/i },
+    { id: 'overcast_fog', style: '阴天/雨雾漫射柔光，低饱和冷灰无硬影', regex: /(?:阴天|阴雨|暴雨|大雨|细雨|雨幕|浓雾|薄雾|雾气|雾霭|雪天|大雪|灰蒙|overcast|fog|mist|rain)/i },
+    { id: 'low_key_noir', style: '低调高反差侧逆光，深邃负补光与清晰明暗交界', regex: /(?:深夜|午夜|半夜|黑夜|夜晚|夜里|入夜|天黑后|夜幕|漆黑|地牢|地下室|隧道|暗巷|惊悚|悬疑|诡异|阴森|压抑|noir|low[- ]?key|night)/i },
+    { id: 'high_key_bright', style: '高调明亮均匀光，低反差通透肤色', regex: /(?:高调|明亮|阳光明媚|晴朗|晴空|正午|烈日|艳阳|雪地|沙滩|白昼|high[- ]?key|bright\s*day)/i },
+    { id: 'natural_day_soft', style: '柔和自然侧光，明暗层次平衡过渡', regex: /(?:白天|午后|上午|下午|室内|客厅|书房|教室|办公室|走廊|庭院|院落|自然光|天光|daylight)/i },
+  ];
+  const INFER_DOF_RULES = [
+    { id: 'extreme_shallow', value: '极浅景深（f/1.4-f/2.0，背景强烈虚化）', regex: /(?:大特写|极特写|微距|眼部特写|唇部特写|手部特写|细节特写|extreme\s*close|macro|\bECU\b)/i },
+    { id: 'shallow', value: '浅景深（f/2.0-f/2.8，主体清晰背景柔化）', regex: /(?:特写|近景|中近景|背景虚化|浅景深|bokeh|shallow|close[- ]?up|\bMCU\b|\bCU\b)/i },
+    { id: 'deep', value: '深景深（f/8.0-f/11，前中后景通透）', regex: /(?:大远景|远景|全景|建立镜|广角|航拍|鸟瞰|深景深|wide\s*shot|establishing|\bEWS\b|\bELS\b|\bWS\b)/i },
+    { id: 'medium', value: '中等景深（f/4.0-f/5.6，主体与近景锚点清晰）', regex: /(?:中景|半身|双人|过肩|medium\s*shot|\bMS\b|\bOTS\b)/i },
+  ];
+  const INFER_MOVEMENT_RULES = [
+    { id: 'orbit', value: 'orbit', regex: /(?:orbit|arc\s*(?:shot|move)?|环绕|弧线移|绕拍|旋转镜)/i },
+    { id: 'handheld', value: 'handheld', regex: /(?:handheld|shake|晃动|手持|摇晃|颤动|呼吸感跟拍)/i },
+    { id: 'push', value: 'push', regex: /(?:push(?:[-_\s]*in)?|dolly[-_\s]*in|zoom[-_\s]*in|缓推|推进|推镜|急推|前推|慢推|推近|拉近)/i },
+    { id: 'pull', value: 'pull', regex: /(?:pull(?:[-_\s]*out)?|dolly[-_\s]*out|zoom[-_\s]*out|拉镜|后拉|拉远|拉出|退镜|慢拉|缓拉)/i },
+    { id: 'pan', value: 'pan', regex: /(?:pan|tilt|track(?:ing)?|whip\s*pan|横摇|摇镜|左摇|右摇|平摇|平移|纵摇|俯仰摇|横移|跟拍)/i },
+    { id: 'static', value: 'static', regex: /(?:static|fixed|locked[-_\s]*off|固定|定格|静止|机位不动|三脚架)/i },
+  ];
+
+  function inferPhotographyParams(shot, opts) {
+    const s = shot && typeof shot === 'object' ? shot : {};
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const pick = (...vals) => {
+      for (const v of vals) {
+        const str = typeof v === 'string' ? v.trim() : (v == null ? '' : String(v).trim());
+        if (str) return str;
+      }
+      return '';
+    };
+    const manualL = pick(s.lighting_style, s.lighting, o.lighting_style, o.lighting);
+    const manualD = pick(s.depth_of_field, s.depthOfField, o.depth_of_field, o.depthOfField);
+    const manualM = pick(s.movement, o.movement);
+    const hasL = Boolean(manualL) && !GENERIC_LIGHTING_PLACEHOLDER_RE.test(manualL);
+    const hasD = Boolean(manualD) && manualD !== '待填';
+    const hasM = Boolean(manualM) && manualM !== '待填';
+    const lightCorpus = [s.atmosphere, o.atmosphere, s.time, s.timeOfDay, o.time, o.timeOfDay, s.description, s.visual, s.action, s.scene, s.location].filter(Boolean).join(' ');
+    const frameCorpus = [s.shot_type, s.shotType, s.shotSize, s.camera, s.angle, s.angle_s, s.composition, s.description, s.action].filter(Boolean).join(' ');
+    const moveCorpus = [s.movement, s.camera, s.angle, s.angle_s, s.shot_type, s.shotType, s.description, s.action].filter(Boolean).join(' ');
+    let lighting_style = manualL;
+    let lightingRule = null;
+    if (!hasL) {
+      for (const rule of INFER_LIGHTING_RULES) {
+        if (rule.regex.test(lightCorpus)) { lighting_style = rule.style; lightingRule = rule.id; break; }
+      }
+      if (!lightingRule) lighting_style = '';
+    }
+    let depth_of_field = manualD;
+    let dofRule = null;
+    if (!hasD) {
+      for (const rule of INFER_DOF_RULES) {
+        if (rule.regex.test(frameCorpus)) { depth_of_field = rule.value; dofRule = rule.id; break; }
+      }
+      if (!dofRule) depth_of_field = '';
+    }
+    let movement = manualM;
+    let movementRule = null;
+    if (!hasM) {
+      for (const rule of INFER_MOVEMENT_RULES) {
+        if (rule.regex.test(moveCorpus)) { movement = rule.value; movementRule = rule.id; break; }
+      }
+      if (!movementRule) movement = '';
+    }
+    return {
+      lighting_style,
+      depth_of_field,
+      movement,
+      inferred: { lighting_style: !hasL && Boolean(lightingRule), depth_of_field: !hasD && Boolean(dofRule), movement: !hasM && Boolean(movementRule) },
+      sources: { lighting_style: hasL ? 'manual' : (lightingRule ? 'inferred' : 'none'), depth_of_field: hasD ? 'manual' : (dofRule ? 'inferred' : 'none'), movement: hasM ? 'manual' : (movementRule ? 'inferred' : 'none') },
+      matchedRules: { lighting_style: lightingRule, depth_of_field: dofRule, movement: movementRule },
+    };
+  }
+
   function getPromptContractLines(kind, ctx) {
     const c = ctx && typeof ctx === 'object' ? ctx : {};
     const lines = [];
@@ -110,7 +273,12 @@
     else if (Array.isArray(c.props)) propCount = c.props.length;
     else if (Number.isFinite(Number(c.propCount))) propCount = Number(c.propCount);
     else if (c.hasProps === true) propCount = 1;
-    if (propCount > 0) lines.push(PROMPT_CONTRACTS.propScaleSecondary.text);
+    if (propCount > 0) {
+      const useEraForm = Boolean(cleanStr(c.era || '') || (Array.isArray(c.propNames) && c.propNames.length > 0) || cleanStr(c.contextText || ''));
+      lines.push(useEraForm
+        ? formatPropScaleContract({ era: c.era || '', propNames: c.propNames || [], contextText: c.contextText || '' })
+        : PROMPT_CONTRACTS.propScaleSecondary.text);
+    }
 
     let refCount = 0;
     if (c.refCount !== undefined && Number.isFinite(Number(c.refCount))) refCount = Number(c.refCount);
@@ -123,6 +291,298 @@
       if (mLine) lines.push(mLine);
     }
     return lines;
+  }
+
+  const _LAST_FRAME_EVOLUTION_MATRIX = {
+    push: {
+      subtle: '主体在画幅中的占比小幅增大，背景透视轻微压缩，主体五官/姿态保持连贯',
+      moderate: '主体占比明显增大、景别收紧一档，背景纵深压缩并略微收窄两侧环境',
+      strong: '镜头大幅推进至更近景别，主体成为压迫性视觉中心，背景强烈压缩、边缘元素自然出画',
+    },
+    pull: {
+      subtle: '主体略微缩小，周边紧邻环境开始展露，保持空间轴线连续',
+      moderate: '主体占比明显减小、景别放宽一档，周围环境锚点与空间关系展开',
+      strong: '镜头大幅拉远至全景/远景尺度，大范围环境元素入画，突出人物与空间纵深关系',
+    },
+    handheld: {
+      subtle: '机位呈现轻微呼吸式偏移，构图中心微幅松动，保持临场自然感',
+      moderate: '机位产生自然手持偏移与微倾，主体相对画幅位置有轻微位移呼吸',
+      strong: '连续手持跟移带来明显视角偏移与景别浮动，边缘元素动态微变，强化纪实动感',
+    },
+    pan: {
+      subtle: '机位小幅摇移，一侧画幅边缘元素略微进出，视线方向自然过渡',
+      moderate: '机位平稳横摇/移镜，原侧边缘元素出画、新侧环境锚点清晰入画',
+      strong: '大幅度摇移完成空间或主体重心转移，起落画幅背景布局明显切换',
+    },
+    orbit: {
+      subtle: '机位小幅弧线环绕，主体侧脸与肩部透视轻转，前景微有视差',
+      moderate: '机位绕主体中幅弧线移动，主体受光面与前后景视差明显重组',
+      strong: '大角度弧线环绕切换至新象限视角，背景方位全面转换，保持主体形态连续',
+    },
+    static: {
+      static: '固定机位稳定取景，豁免强制景别演化；仅允许主体呼吸微动、衣袂轻摆及光影细微延续',
+    },
+  };
+
+  function buildLastFramePrompt(shot, opts) {
+    const s = shot && typeof shot === 'object' ? shot : {};
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const manualMove = cleanStr(o.movement || s.movement || '');
+    const inferred = inferPhotographyParams({
+      ...s,
+      movement: manualMove,
+      lighting: cleanStr(o.lighting || s.lighting || s.lighting_style || ''),
+      atmosphere: cleanStr(o.atmosphere || s.atmosphere || ''),
+    });
+    const rawMove = cleanStr(manualMove || inferred.movement || s.camera || s.shotType || s.shot_type || '');
+    const movement = normalizeMovementType(rawMove);
+    const durRaw = Number(o.durationSec ?? s.durationSec ?? s.duration ?? 4);
+    const durationSec = Number.isFinite(durRaw) && durRaw > 0 ? durRaw : 4;
+    const isStatic = movement === 'static';
+    const intensityTier = isStatic ? 'static' : (durationSec <= 3 ? 'subtle' : (durationSec <= 6 ? 'moderate' : 'strong'));
+    const evolutionRule = _LAST_FRAME_EVOLUTION_MATRIX[movement][intensityTier];
+    const startCamera = cleanStr(o.startCamera || s.camera || s.shotSize || '首帧机位');
+    const endCamera = cleanStr(o.endCamera || s.endFrameCamera || (isStatic ? startCamera : `${startCamera}→${movement}落点`));
+    const firstPrompt = cleanStr(o.firstFramePrompt || s.image_prompt || '');
+    const locksPreserved = firstPrompt ? uniqueList(firstPrompt.match(/\[\[(?:SCENE_LOCK|CHAR_LOCK|PROP_LOCK):[\s\S]*?\]\]/gi) || []) : [];
+    const sceneText = cleanStr(s.scene || s.location || o.scene || '');
+    const chars = Array.isArray(s.characters) ? uniqueList(s.characters.map((c) => (typeof c === 'string' ? c : c && c.name || '')).filter(Boolean)) : [];
+    const endAction = cleanStr(o.endAction || s.endAction || s.exitAction || s.action || s.firstFrameAction || '');
+    const lighting = cleanStr(o.lighting || s.lighting || s.lighting_style || inferred.lighting_style || s.atmosphere || '');
+    const propList = Array.isArray(o.propLocks) && o.propLocks.length > 0
+      ? o.propLocks
+      : (Array.isArray(o.props) ? o.props : (Array.isArray(s.props) ? s.props : []));
+    const propNames = uniqueList(propList.map((p) => (typeof p === 'string' ? stripAt(p) : stripAt(p && (p.name || p.propId || p.id) || ''))).filter(Boolean));
+    const refCount = Number.isFinite(Number(o.refCount)) ? Number(o.refCount) : (chars.length + (sceneText ? 1 : 0) + (firstPrompt ? 1 : 0));
+    const lines = [
+      '[尾帧静态画面 / last_frame_prompt]',
+      ...locksPreserved,
+      ...(sceneText ? [`场景锚点：${sceneText}`] : []),
+      ...(chars.length > 0 ? [`出场人物：${chars.join(' ')}`] : []),
+      `运镜与时长：${movement} × ${durationSec}s（强度档：${intensityTier}，起：${startCamera} → 落：${endCamera}）`,
+      `景别演化指引：${evolutionRule}`,
+      ...(endAction ? [`尾帧落点姿态：${endAction}`] : []),
+      ...(lighting ? [`光影延续：${lighting}`] : []),
+      isStatic
+        ? '尾帧约束：保持角色外貌服装与场景核心锚点连续一致，固定机位静止落点，无多余动态残影。'
+        : '尾帧约束：保持角色外貌服装、核心站位关系与场景锚点连续一致，允许随运镜自然产生景别、视差与背景元素进出变化（不做死板同构图锁死），无动态残影与过程拖影。',
+      ...getPromptContractLines('image', {
+        propCount: propList.length,
+        propNames,
+        refCount,
+        isGridSheet: isGridSheetContext({ ...o, camera: rawMove }),
+        era: o.era || s.era || '',
+        contextText: [sceneText, endAction].filter(Boolean).join(' '),
+      }),
+    ];
+    return {
+      movement,
+      durationSec,
+      intensityTier,
+      isStatic,
+      evolutionRule,
+      endFrameGuidance: evolutionRule,
+      startCamera,
+      endCamera,
+      locksPreserved,
+      propNames,
+      photographyParams: inferred,
+      prompt: lines.join('\n'),
+    };
+  }
+
+  function _escapeRegExp(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function buildPropSheetPromptDetailed(prop, opts) {
+    const p = prop && typeof prop === 'object' ? prop : { name: cleanStr(prop) };
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const bgRaw = cleanStr(o.background ?? o.bgColor ?? p.background ?? '').toLowerCase();
+    const bg = /(?:dark|charcoal|深灰|深色|黑灰)/.test(bgRaw)
+      ? { key: 'dark_gray', label: '中性深灰', zh: '单一无缝中性深灰棚拍背景（高对比纯色无渐变，突出浅色与半透明道具轮廓）', en: 'neutral dark gray seamless studio backdrop' }
+      : /(?:white|纯白|^白$)/.test(bgRaw)
+        ? { key: 'white', label: '纯白', zh: '单一无缝纯白棚拍背景', en: 'pure white seamless studio backdrop' }
+        : { key: 'neutral_light_gray', label: '中性浅灰', zh: '单一无缝中性浅灰棚拍背景（浅灰纯色无渐变，避免白色与透明道具融边）', en: 'neutral light gray seamless studio backdrop' };
+    const flatAliases = (raw) => {
+      if (!raw) return [];
+      if (Array.isArray(raw)) return uniqueList(raw.map(stripAt).filter(Boolean));
+      if (typeof raw === 'object') {
+        const out = [];
+        Object.keys(raw).forEach((k) => {
+          out.push(stripAt(k));
+          const v = raw[k];
+          if (Array.isArray(v)) v.forEach((item) => out.push(stripAt(item)));
+          else if (typeof v === 'string') out.push(stripAt(v));
+        });
+        return uniqueList(out.filter(Boolean));
+      }
+      return [];
+    };
+    const characterNames = uniqueList([...(Array.isArray(o.characterNames) ? o.characterNames : []), ...(Array.isArray(p.characterNames) ? p.characterNames : [])].map(stripAt));
+    const aliases = uniqueList([...flatAliases(o.aliases), ...flatAliases(p.aliases)]);
+    const placeNames = uniqueList([...(Array.isArray(o.placeNames) ? o.placeNames : []), ...(Array.isArray(p.placeNames) ? p.placeNames : [])].map(stripAt));
+    const orgNames = uniqueList([...(Array.isArray(o.orgNames) ? o.orgNames : []), ...(Array.isArray(p.orgNames) ? p.orgNames : [])].map(stripAt));
+    const hasExplicitList = (characterNames.length + aliases.length + placeNames.length + orgNames.length) > 0;
+    const namedEntries = [
+      ...characterNames.map((term) => ({ category: 'character', term })),
+      ...aliases.map((term) => ({ category: 'alias', term })),
+      ...placeNames.map((term) => ({ category: 'place', term })),
+      ...orgNames.map((term) => ({ category: 'org', term })),
+    ].sort((a, b) => b.term.length - a.term.length);
+    const warnings = [];
+    const strippedTerms = [];
+    if (!hasExplicitList) {
+      warnings.push({ code: 'PROP_SHEET_NO_ISOLATION_LIST', severity: 'warning', message: '未传入角色/别名/地点/组织名单；已启用基础隔离（自动剥离引号台词并检测疑似人名模式）' });
+    }
+    const labels = { character: '角色', alias: '别名', place: '地点', org: '组织' };
+    const nonPersonPrefixRe = /^(?:破旧|古老|金色|银色|黑色|白色|红色|青铜|乌黑|光滑|沉重|锋利|精致|残破|崭新|神秘|透明|玻璃|纯白|深灰|浅灰|陶瓷|木质|铁质|铜质|玉石|竹制|布制|皮质|金属|塑料|青白|暗金|黄铜|玄铁|翡翠|琉璃|水晶|白玉|青玉)$/;
+    const personPatternRes = [
+      /(?:掌门|长老|师兄|师姐|师弟|师妹|师父|师傅|公子|小姐|少爷|夫人|老爷|大人|老板|先生|女士|总管|管事|侍卫|士兵|丫鬟|少年|少女|男子|女子|老者)/g,
+      /(?:^|[，,。；;\s])([\u4e00-\u9fff]{2,3})(?:说|道|喊|笑|冷笑|低语|拿着|握着|手持|捧着|递给|交出)/g,
+    ];
+    const cleanField = (val, field) => {
+      let out = cleanStr(val);
+      out = out.replace(/[“「『"]([^”」』"\n]+)[”」』"]/g, (full, inner) => {
+        const t = cleanStr(inner) || full;
+        strippedTerms.push({ category: 'dialogue', term: t, field });
+        warnings.push({ code: 'PROP_SHEET_DIALOGUE_STRIPPED', severity: 'warning', category: 'dialogue', term: t, field, message: `道具白模图已自动剔除引号台词「${t}」` });
+        return '';
+      });
+      namedEntries.forEach(({ category, term }) => {
+        const re = new RegExp(_escapeRegExp(term), 'gi');
+        if (re.test(out)) {
+          out = out.replace(re, '');
+          strippedTerms.push({ category, term, field });
+          warnings.push({ code: 'PROP_SHEET_PROPER_NOUN_STRIPPED', severity: 'warning', category, term, field, message: `道具白模图已剥离${labels[category] || '专有'}名词「${term}」（字段：${field}）` });
+        }
+      });
+      out = out.replace(/[（(]\s*[)）]/g, '').replace(/[，,、；;]{2,}/g, '，').replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+      if (!hasExplicitList && out) {
+        const matched = new Set();
+        personPatternRes.forEach((pat) => {
+          const re = new RegExp(pat.source, pat.flags);
+          let m;
+          while ((m = re.exec(out)) !== null) {
+            const token = cleanStr(m[1] || m[0]);
+            if (token && !nonPersonPrefixRe.test(token)) matched.add(token);
+          }
+        });
+        const poss = field === 'name' ? /^([\u4e00-\u9fff]{2,3})的/.exec(out) : null;
+        if (poss && !nonPersonPrefixRe.test(poss[1])) matched.add(poss[1]);
+        matched.forEach((term) => {
+          warnings.push({ code: 'PROP_SHEET_POSSIBLE_PROPER_NOUN', severity: 'warning', category: 'heuristic_person', term, field, message: `未提供名单时检测到疑似人名/称谓「${term}」` });
+        });
+      }
+      return out;
+    };
+    const sanitized = {
+      ...p,
+      name: cleanField(p.name || p.propId || p.id || '', 'name'),
+      material: cleanField(p.material || '', 'material'),
+      color: cleanField(p.color || '', 'color'),
+      size: cleanField(p.size || p.scale || '', 'size'),
+      wear: cleanField(p.wear || p.condition || '', 'wear'),
+    };
+    const description = cleanField(p.description || p.notes || p.extra || '', 'description');
+    if (bg.key === 'white' && /(?:白|透明|玻璃|水晶|冰|瓷白|雪|白玉|羊脂|琉璃)/.test([sanitized.name, sanitized.material, sanitized.color, description].join(' '))) {
+      warnings.push({ code: 'PROP_SHEET_WHITE_BG_CONTRAST_RISK', severity: 'warning', message: '白色/浅色/透明道具使用纯白背景易融边，建议改用中性浅灰或深灰背景' });
+    }
+    const lock = resolvePropLock(sanitized, o);
+    const propLabel = lock.name || '未命名道具';
+    const lines = [
+      ...(lock.block ? [lock.block] : []),
+      `${bg.zh}单品静物，物体孤立悬浮无支撑面，无桌面、无台面、无地面、无倒影、无阴影、无景深虚化，标准产品摄影视角，边缘完整无裁切，比例准确，无手无人物，背景不承载叙事。道具：${propLabel}，材质${lock.material || '待填'}，颜色${lock.color || '待填'}，尺寸${lock.size || '待填'}${lock.wear ? `，磨损${lock.wear}` : ''}${description ? `，特征：${description}` : ''}。${bg.en}, no text, no watermark, no tabletop, no floor, no shadow, no reflection, no bokeh.`,
+    ];
+    return { prompt: lines.join('\n'), lock, background: bg.key, backgroundLabel: bg.label, baselineIsolationOnly: !hasExplicitList, warnings, strippedTerms };
+  }
+
+  function buildPropSheetPrompt(prop, opts) {
+    const detailed = buildPropSheetPromptDetailed(prop, opts);
+    if (opts && opts.detailed === true) return detailed;
+    return detailed.prompt;
+  }
+
+  const _PROP_REAL_SCALE_RE = /(?:道具.{0,16}(?:真实.{0,6}比例|真实尺寸|物理尺寸|物理尺度|尺寸比例)|真实物理尺寸比例|真实物理尺度|真实尺寸比例)/;
+  const _SECONDARY_ELEMENT_RE = /(?:次要元素|背景物件|次要物件).{0,16}(?:不抢|克制|弱化|不压过|主次分明)/;
+  const _ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)|\bno\s+(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b/i;
+  const _ANTI_SPLIT_TERMS = ['分屏', '拼贴', '多宫格', '边框'];
+  const _ANTI_SPLIT_EN_TERMS = ['split panel', 'side-by-side', 'collage', 'diptych', 'triptych', 'grid layout', 'multiple panels', 'comparison view', 'composite image', 'two images in one frame'];
+  const _REF_ONLY_RE = /(?:\[图\s*(?:N|\d+)\]|图\s*(?:N|\d+)|参考图|\{\{\s*ref\s*(?:N|\d+)\s*\}\}).{0,20}(?:只作|仅作|仅用于|不拼版|不拼贴|参考|only\s+as\s+ref|for\s+reference|no\s+collage|no\s+split)/i;
+  const _EN_NO_SPLIT_PANELS_RE = /\bno\s+split\s+panels?\b/i;
+  const _FIRST_TO_LAST_EVO_RE = /(?:首帧\s*(?:→|->|到|至)\s*尾帧|从首帧.{0,20}尾帧).{0,24}(?:运镜|演化|过渡|衔接|连续)|运镜演化/;
+  const _MOTION_CONT_RE = /(?:连续|连贯|衔接)/;
+  const _ANTI_FREEZE_CUT_RE = /(?:防定格|禁止定格|严禁定格|不定格|防跳切|禁止跳切|严禁跳切|不跳切|防冻结)/;
+
+  function validatePromptContracts(text, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const kind = cleanStr(o.kind || 'both').toLowerCase();
+    const src = cleanStr(text);
+    const hasPropSignal = o.propLocks !== undefined || o.props !== undefined || o.propCount !== undefined || o.hasProps !== undefined;
+    let propCount = 0;
+    if (Array.isArray(o.propLocks)) propCount = o.propLocks.length;
+    else if (Array.isArray(o.props)) propCount = o.props.length;
+    else if (Number.isFinite(Number(o.propCount))) propCount = Number(o.propCount);
+    else if (o.hasProps === true) propCount = 1;
+    const needPropScale = hasPropSignal ? propCount > 0 : false;
+    const hasRefSignal = o.refCount !== undefined || o.referenceImages !== undefined || o.refSlots !== undefined || o.isGridSheet !== undefined || o.gridSheet !== undefined || o.isSheet !== undefined || o.sheetType !== undefined;
+    let refCount = 0;
+    if (o.refCount !== undefined && Number.isFinite(Number(o.refCount))) refCount = Number(o.refCount);
+    else if (Array.isArray(o.referenceImages)) refCount = o.referenceImages.length;
+    else if (Array.isArray(o.refSlots)) refCount = o.refSlots.length;
+    const needAntiSplit = refCount > 1 && !isGridSheetContext(o);
+    const hasStaticSignal = o.isStatic !== undefined || o.movement !== undefined || o.camera !== undefined || o.startCamera !== undefined;
+    const evo = cleanStr(o.evolution || '');
+    const start = cleanStr(o.startCamera || o.camera || '');
+    const end = cleanStr(o.endCamera || '');
+    const isStatic = o.isStatic === true || (o.isStatic !== false && !evo && (!end || end === start) && (isStaticCamera(o.movement || '') || (!cleanStr(o.movement || '') && isStaticCamera(start))));
+    const needFirstToLast = !isStatic;
+
+    const required = [];
+    if (!hasPropSignal || needPropScale) required.push('prop_scale_secondary');
+    if (!hasRefSignal || needAntiSplit) required.push('anti_split_screen');
+    if (kind !== 'image' && (!hasStaticSignal || needFirstToLast)) required.push('first_to_last_motion');
+
+    const checks = {};
+    const warnings = [];
+    if (required.includes('prop_scale_secondary')) {
+      const hasPropScale = _PROP_REAL_SCALE_RE.test(src);
+      const hasSecondaryRule = _SECONDARY_ELEMENT_RE.test(src);
+      const missingParts = [];
+      if (!hasPropScale) missingParts.push('prop_real_scale');
+      if (!hasSecondaryRule) missingParts.push('secondary_non_competing');
+      checks.prop_scale_secondary = { ok: missingParts.length === 0, hasPropScale, hasSecondaryRule, missingParts };
+      if (missingParts.length) warnings.push({ code: 'contract_missing_prop_scale_secondary', severity: 'warning', contractId: PROMPT_CONTRACTS.propScaleSecondary.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.propScaleSecondary.label}」（缺失：${missingParts.join('、')}）` });
+    }
+    if (required.includes('anti_split_screen')) {
+      const hasNegDirective = _ANTI_SPLIT_NEG_RE.test(src);
+      const lower = src.toLowerCase();
+      const matchedTerms = [..._ANTI_SPLIT_TERMS.filter((t) => src.includes(t)), ..._ANTI_SPLIT_EN_TERMS.filter((t) => lower.includes(t))];
+      const hasRefOnly = _REF_ONLY_RE.test(src) || _EN_NO_SPLIT_PANELS_RE.test(src);
+      const missingParts = [];
+      if (!hasNegDirective || matchedTerms.length < 2) missingParts.push('anti_split_negative_terms');
+      if (!hasRefOnly) missingParts.push('ref_slot_no_collage');
+      checks.anti_split_screen = { ok: missingParts.length === 0, hasNegDirective, matchedTerms, hasRefOnly, missingParts };
+      if (missingParts.length) warnings.push({ code: 'contract_missing_anti_split_screen', severity: 'warning', contractId: PROMPT_CONTRACTS.antiSplitScreen.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.antiSplitScreen.label}」（缺失：${missingParts.join('、')}）` });
+    }
+    if (required.includes('first_to_last_motion')) {
+      const hasEvolution = _FIRST_TO_LAST_EVO_RE.test(src);
+      const hasContinuity = _MOTION_CONT_RE.test(src);
+      const hasAntiFreezeCut = _ANTI_FREEZE_CUT_RE.test(src);
+      const missingParts = [];
+      if (!hasEvolution) missingParts.push('first_to_last_evolution');
+      if (!hasContinuity) missingParts.push('continuous_action');
+      if (!hasAntiFreezeCut) missingParts.push('anti_freeze_anti_jumpcut');
+      checks.first_to_last_motion = { ok: missingParts.length === 0, hasEvolution, hasContinuity, hasAntiFreezeCut, missingParts };
+      if (missingParts.length) warnings.push({ code: 'contract_missing_first_to_last_motion', severity: 'warning', contractId: PROMPT_CONTRACTS.firstToLastMotion.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.firstToLastMotion.label}」（缺失：${missingParts.join('、')}）` });
+    }
+    const detectedEra = detectEraFromText(o.era || '') !== 'unknown' ? detectEraFromText(o.era) : detectEraFromText(`${o.contextText || ''} ${src}`);
+    if (o.checkModernProps === true || detectedEra === 'ancient') {
+      const mp = detectModernPropBoilerplate(src);
+      checks.modern_prop_boilerplate = { ok: !mp.hasHits, era: detectedEra, hits: mp.hits };
+      if (mp.hasHits) warnings.push({ code: 'modern_prop_boilerplate', severity: 'warning', era: detectedEra, hits: mp.hits, message: `检测到跨时代现代道具套话：${mp.hits.join('、')}` });
+    }
+    return { ok: warnings.length === 0, kind, required, checks, warnings, missingCodes: warnings.map((w) => w.code) };
   }
 
   function stripNonComplianceMetadata(text) {
@@ -284,7 +744,62 @@
       : '';
     return { name: label, location, timeOfDay, anchors, missing, complete: missing.length === 0, lockHash, block: blockText };
   }
-  function composeImagePromptLocks(basePrompt, chars, sceneRef, block) {
+  function resolvePropLock(refOrObj, context) {
+    const ctx = context && typeof context === 'object' ? context : {};
+    let obj = refOrObj && typeof refOrObj === 'object' ? refOrObj : { name: cleanStr(refOrObj) };
+    const lookupName = stripAt(obj.name || obj.propId || obj.id || '');
+    const propProfiles = ctx.propProfiles || {};
+    const prof = propProfiles[lookupName] || propProfiles[normKey(lookupName)] || null;
+    const cardLists = [
+      ...(Array.isArray(ctx.props) ? ctx.props : []),
+      ...(Array.isArray(ctx.propCards) ? ctx.propCards : []),
+    ];
+    let card = cardLists.find((c) => c && typeof c === 'object' && normKey(c.name || c.propId || c.id) === normKey(lookupName)) || null;
+    if (!card && typeof state !== 'undefined' && state && Array.isArray(state.nodes)) {
+      const nCard = state.nodes.find((n) => n && n.type === 'prop_card' && (
+        normKey(n.data && n.data.slotTag) === normKey(lookupName)
+        || normKey(n.data && n.data.name) === normKey(lookupName)
+        || normKey((n.title || '').replace(/\s*[·\-]\s*道具卡.*$/, '')) === normKey(lookupName)
+      ));
+      if (nCard && nCard.data) card = { name: nCard.data.name || nCard.data.slotTag || lookupName, ...nCard.data };
+    }
+    const base = { ...(prof || {}), ...(card || {}) };
+    const merged = { ...base };
+    Object.keys(obj).forEach((k) => {
+      if (cleanStr(obj[k])) merged[k] = obj[k];
+    });
+    const name = stripAt(merged.name || merged.propId || merged.id || lookupName);
+    const material = cleanStr(merged.material);
+    const color = cleanStr(merged.color);
+    const size = cleanStr(merged.size || merged.scale);
+    const wear = cleanStr(merged.wear || merged.condition);
+    const missingFields = [];
+    if (!material) missingFields.push({ code: 'missing_prop_field', field: 'material', entity: name, message: `道具「${name}」缺少 material 锁定字段` });
+    if (!color) missingFields.push({ code: 'missing_prop_field', field: 'color', entity: name, message: `道具「${name}」缺少 color 锁定字段` });
+    if (!size) missingFields.push({ code: 'missing_prop_field', field: 'size', entity: name, message: `道具「${name}」缺少 size 锁定字段` });
+    const lockHash = computeLockHash([name, material, color, size, wear].join('|'));
+    const blockText = name
+      ? `[[PROP_LOCK: ${name} | 材质:${material || '待填'} | 颜色:${color || '待填'} | 尺寸:${size || '待填'}${wear ? ` | 磨损:${wear}` : ''} | #${lockHash}]]`
+      : '';
+    return { name, material, color, size, wear, missingFields, missing: missingFields, complete: missingFields.length === 0, lockHash, block: blockText };
+  }
+
+  function normalizePropsInput(rawProps) {
+    if (!rawProps) return [];
+    if (Array.isArray(rawProps)) return rawProps.filter((p) => p != null && (typeof p === 'object' ? Boolean(cleanStr(p.name || p.propId || p.id)) : Boolean(cleanStr(p))));
+    const s = cleanStr(rawProps);
+    if (!s) return [];
+    if (s.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(s);
+        if (Array.isArray(parsed)) return normalizePropsInput(parsed);
+      } catch (_) {}
+    }
+    return uniqueList(s.split(/[,，、;；\n]+/).map(stripAt).filter(Boolean)).map((name) => ({ name }));
+  }
+
+  function composeImagePromptLocks(basePrompt, chars, sceneRef, block, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
     const cleaned = stripImagePromptLocks(basePrompt);
     const seen = new Set();
     const characterLocks = [];
@@ -295,9 +810,20 @@
       characterLocks.push(resolveCharLock(c, block));
     });
     const sceneLock = sceneRef ? resolveSceneLock(sceneRef, block) : null;
+    const propRaw = Array.isArray(o.props) ? o.props : (Array.isArray(block && block.props) ? block.props : normalizePropsInput(block && block.props));
+    const seenProps = new Set();
+    const propLocks = [];
+    propRaw.forEach((pr) => {
+      const lock = resolvePropLock(pr, { ...(block || {}), ...o });
+      const pk = normKey(lock.name);
+      if (!pk || seenProps.has(pk)) return;
+      seenProps.add(pk);
+      propLocks.push(lock);
+    });
     const lines = [
       ...(sceneLock && sceneLock.block ? [sceneLock.block] : []),
       ...characterLocks.map((c) => c.block).filter(Boolean),
+      ...propLocks.map((p) => p.block).filter(Boolean),
     ];
     let composed = cleaned;
     if (lines.length) {
@@ -307,21 +833,32 @@
         : `${lines.join('\n')}\n${cleaned}`;
     }
     const sorted = [...characterLocks].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map((c) => `${c.name}:${c.lockHash}`);
-    const lockHash = computeLockHash([sceneLock ? `S:${sceneLock.name}:${sceneLock.lockHash}` : 'S:', ...sorted.map((s) => `C:${s}`)].join('|'));
+    const sortedProps = [...propLocks].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map((p) => `${p.name}:${p.lockHash}`);
+    const lockHash = computeLockHash([
+      sceneLock ? `S:${sceneLock.name}:${sceneLock.lockHash}` : 'S:',
+      ...sorted.map((s) => `C:${s}`),
+      ...sortedProps.map((s) => `P:${s}`),
+    ].join('|'));
     const warnings = [
       ...(sceneLock ? sceneLock.missing : []),
       ...characterLocks.flatMap((c) => c.missing),
+      ...propLocks.flatMap((p) => p.missing),
     ];
-    return { image_prompt: composed, characterLocks, sceneLock, lockHash, warnings };
+    return { image_prompt: composed, characterLocks, sceneLock, propLocks, lockHash, warnings };
   }
 
   function splitDialogue(dialogue, segCount) {
     const s = cleanStr(dialogue);
     if (!s || segCount <= 1) return [s];
-    const clauses = s.split(/(?<=[，。！？；,.!?;])/).map((c) => c.trim()).filter(Boolean);
+    let clauses = s.split(/(?<=[，。！？；,.!?;])/).map((c) => c.trim()).filter(Boolean);
     if (clauses.length <= 1) {
-      const mid = Math.ceil(s.length / segCount);
-      return Array.from({ length: segCount }, (_, i) => s.slice(i * mid, (i + 1) * mid));
+      clauses = s.split(/(?<=[，,、：:])/).map((c) => c.trim()).filter(Boolean);
+    }
+    if (clauses.length <= 1) {
+      // Single unpunctuated clause: keep it whole in the first sub-beat (never hard-slice mid-phrase).
+      const out = Array.from({ length: segCount }, () => '');
+      out[0] = s;
+      return out;
     }
     const out = Array.from({ length: segCount }, () => '');
     clauses.forEach((c, idx) => {
@@ -342,11 +879,22 @@
       ),
       camera: cleanStr(sh.camera || '中景固定镜头'),
       action: cleanStr(sh.action || ''),
+      reactionAction: cleanStr(sh.reactionAction || ''),
+      exitAction: cleanStr(sh.exitAction || ''),
+      sfx: cleanStr(sh.sfx || ''),
+      soundscape: cleanStr(sh.soundscape || ''),
       dialogue: cleanStr(sh.dialogue || ''),
       atmosphere: cleanStr(sh.atmosphere || block.atmosphere || '环境光影稳定'),
       durationSec: Number(sh.durationSec) || SHOT_DEFAULT_SEC,
       composition: cleanStr(sh.composition || ''),
-      lighting: cleanStr(sh.lighting || ''),
+      depth_of_field: cleanStr(sh.depth_of_field || sh.depthOfField || ''),
+      lighting: cleanStr(sh.lighting || sh.lighting_style || ''),
+      timeOfDay: cleanStr(sh.timeOfDay || sh.time || ''),
+      props: normalizePropsInput(sh.props),
+      movement: cleanStr(sh.movement || ''),
+      endFrameCamera: cleanStr(sh.endFrameCamera || sh.tailFrameCamera || ''),
+      tailFrameCamera: cleanStr(sh.tailFrameCamera || sh.endFrameCamera || ''),
+      cameraEvolution: cleanStr(sh.cameraEvolution || ''),
     }));
 
     const segments = [];
@@ -364,8 +912,14 @@
         const range = `${start}-${end}s`;
         assigned.push(range);
         const charTxt = sh.characters.join(' ');
-        const actionTxt = k === 0 ? (sh.action || '人物姿态定格后起势') : `${sh.action || '动作推进'}（延续动作与表情收束）`;
-        const dTxt = partsD[k] ? `对白：“${partsD[k]}”` : '无对白';
+        const beatPhases = [
+          (sh.action || `${charTxt ? `${charTxt} ` : ''}迈步入镜并抬手触发动作`).trim(),
+          sh.reactionAction || '切到对方反应：转头看向说话人，手上动作不停',
+          sh.exitAction || '结果落地：迈步走向下一处，动作进行中切出',
+        ];
+        const actionTxt = beatPhases[Math.min(k, beatPhases.length - 1)];
+        const segSound = sh.sfx || sh.soundscape || cleanStr(block.sfx) || '环境底噪持续，衣物摩擦与脚步声随动作响起';
+        const dTxt = partsD[k] ? `对白：“${partsD[k]}”` : `声景：${segSound}`;
         segments.push({
           timeRange: range,
           shotLabel: `【镜头${i + 1}】`,
@@ -385,9 +939,12 @@
     const totalSec = shots.reduce((a, s) => a + s.durationSec, 0);
     const scenesUsed = uniqueList(shots.map((s) => s.scene).filter(Boolean));
     const headerChars = uniqueList(shots.flatMap((s) => s.characters).concat(defaultChars));
-    const first = shots[0] || { camera: '中景固定', scene: defaultScene, characters: defaultChars, atmosphere: '' };
+    const first = shots[0] || { camera: '中景固定', scene: defaultScene, characters: defaultChars, atmosphere: '', props: [] };
 
-    const firstProps = Array.isArray(opts.props) ? opts.props : (Array.isArray(block.props) ? block.props : (Array.isArray(first.props) ? first.props : []));
+    const blockPropsNorm = normalizePropsInput(block.props);
+    const optPropsNorm = normalizePropsInput(opts.props);
+    const firstProps = optPropsNorm.length ? optPropsNorm : (blockPropsNorm.length ? blockPropsNorm : (Array.isArray(first.props) ? first.props : []));
+    const firstPropNames = uniqueList(firstProps.map((p) => (typeof p === 'string' ? stripAt(p) : stripAt(p.name || p.propId || p.id || ''))).filter(Boolean));
     const explicitRefCount = (opts.refCount !== undefined && Number.isFinite(Number(opts.refCount)))
       ? Number(opts.refCount)
       : ((block.refCount !== undefined && Number.isFinite(Number(block.refCount))) ? Number(block.refCount) : null);
@@ -400,20 +957,42 @@
       camera: first.camera,
       composition: first.composition,
     });
+    const era = cleanStr(opts.era || block.era || '')
+      || detectEraFromText([first.scene, first.action, ...shots.map((s) => s.action)].filter(Boolean).join(' '));
+    const contextText = [first.scene, first.action].filter(Boolean).join(' ');
+    const manualMovement = cleanStr(opts.movement || block.movement || first.movement || '');
+    const inferredPhoto = inferPhotographyParams({
+      ...first,
+      movement: manualMovement,
+      lighting: cleanStr(first.lighting || ''),
+      depth_of_field: cleanStr(first.depth_of_field || ''),
+      atmosphere: cleanStr(first.atmosphere || block.atmosphere || ''),
+      timeOfDay: cleanStr(first.timeOfDay || block.timeOfDay || ''),
+      scene: first.scene || '',
+    });
+    const lightingLine = first.lighting || inferredPhoto.lighting_style || first.atmosphere || '环境光影自然清晰';
+    const baseComp = first.composition || `${first.camera}，静态首帧构图`;
+    const compLine = inferredPhoto.depth_of_field && !baseComp.includes(inferredPhoto.depth_of_field) && !/景深/.test(baseComp)
+      ? `${baseComp}，${inferredPhoto.depth_of_field}`
+      : baseComp;
+
     const raw_image_prompt = [
       '[首帧静态画面 / image_prompt]',
       `场景锚点：${first.scene || '待填'}`,
       `出场人物：${first.characters.length ? first.characters.join(' ') : '待填'}`,
-      `构图景别：${first.composition || `${first.camera}，静态首帧构图`}`,
-      `光影影调：${first.lighting || first.atmosphere || '自然主光与轮廓光，画面清晰稳定'}`,
+      `构图景别：${compLine}`,
+      `光影影调：${lightingLine}`,
       '画面约束：静止首帧，无动态残影与过程动作词',
       ...getPromptContractLines('image', {
         propCount: firstProps.length,
+        propNames: firstPropNames,
         refCount: imgRefCount,
         isGridSheet: imgIsGridSheet,
+        era,
+        contextText,
       }),
     ].join('\n');
-    const lockResult = composeImagePromptLocks(raw_image_prompt, first.characters, first.scene, block);
+    const lockResult = composeImagePromptLocks(raw_image_prompt, first.characters, first.scene, block, { props: firstProps });
     const image_prompt = lockResult.image_prompt;
     const shotLockResults = shots.map((sh) => {
       const sRaw = [
@@ -422,7 +1001,7 @@
         `出场人物：${sh.characters.length ? sh.characters.join(' ') : '待填'}`,
         `构图景别：${sh.composition || `${sh.camera}，静态首帧构图`}`,
       ].join('\n');
-      const lr = composeImagePromptLocks(sRaw, sh.characters, sh.scene, block);
+      const lr = composeImagePromptLocks(sRaw, sh.characters, sh.scene, block, { props: sh.props.length ? sh.props : firstProps });
       return { shotIndex: sh.shotIndex, ...lr };
     });
     const byEntity = {};
@@ -456,17 +1035,50 @@
       : (headerChars.length + (scenesUsed.length > 0 ? 1 : 0) + firstProps.length);
     const firstCam = (shots[0] && shots[0].camera) || '';
     const lastCam = (shots[shots.length - 1] && shots[shots.length - 1].camera) || firstCam;
+    const endCam = cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || first.endFrameCamera || lastCam);
+    const effectiveMovement = manualMovement || inferredPhoto.movement || '';
+    const effectiveStatic = opts.isStatic !== undefined ? opts.isStatic : block.isStatic;
+    const effectiveEvo = cleanStr(opts.cameraEvolution || block.cameraEvolution || first.cameraEvolution || '');
     vLines.push(...getPromptContractLines('video', {
+      propCount: firstProps.length,
+      propNames: firstPropNames,
+      refCount: vidRefCount,
+      isGridSheet: imgIsGridSheet,
+      startCamera: firstCam,
+      endCamera: endCam,
+      evolution: effectiveEvo,
+      movement: effectiveMovement,
+      isStatic: effectiveStatic,
+      era,
+      contextText,
+    }));
+    const video_prompt = vLines.join('\n');
+
+    const imageContractValidation = validatePromptContracts(image_prompt, {
+      kind: 'image',
+      propCount: firstProps.length,
+      refCount: imgRefCount,
+      isGridSheet: imgIsGridSheet,
+      era,
+      checkModernProps: opts.checkModernProps,
+    });
+    const videoContractValidation = validatePromptContracts(video_prompt, {
+      kind: 'video',
       propCount: firstProps.length,
       refCount: vidRefCount,
       isGridSheet: imgIsGridSheet,
       startCamera: firstCam,
-      endCamera: cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || lastCam),
-      evolution: cleanStr(opts.cameraEvolution || block.cameraEvolution || ''),
-      movement: cleanStr(opts.movement || block.movement || ''),
-      isStatic: opts.isStatic,
-    }));
-    const video_prompt = vLines.join('\n');
+      endCamera: endCam,
+      evolution: effectiveEvo,
+      movement: effectiveMovement,
+      isStatic: effectiveStatic,
+      era,
+      checkModernProps: opts.checkModernProps,
+    });
+    const contractWarnings = [
+      ...imageContractValidation.warnings.map((w) => ({ ...w, target: 'image_prompt' })),
+      ...videoContractValidation.warnings.map((w) => ({ ...w, target: 'video_prompt' })),
+    ];
 
     const errors = [];
     const warnings = [];
@@ -534,12 +1146,20 @@
     }
 
     lockResult.warnings.forEach((lw) => warnings.push(lw));
+    contractWarnings.forEach((cw) => warnings.push(cw));
 
     return {
       ok: errors.length === 0,
       image_prompt,
       imagePromptLocks: { ...lockResult, crossConsistent, shotLockResults },
       video_prompt,
+      photographyParams: inferredPhoto,
+      contractValidation: {
+        ok: contractWarnings.length === 0,
+        image: imageContractValidation,
+        video: videoContractValidation,
+        warnings: contractWarnings,
+      },
       segments,
       shotMappings,
       shotEstimates,
@@ -708,6 +1328,39 @@
         <div class="hb-field"><label>情绪落点 (emotionBeat)</label><input class="hb-input" id="hbMetaEmotion" value="${safeAttr(currentBlock.emotionBeat)}"></div>
       </div>
 
+      <div class="hb-grid-meta" id="hbContractControls">
+        <div class="hb-field">
+          <label>时代背景 (era)</label>
+          <select class="hb-input" id="hbMetaEra">
+            <option value=""${!currentBlock.era ? ' selected' : ''}>自动检测</option>
+            <option value="ancient"${currentBlock.era === 'ancient' ? ' selected' : ''}>古装 (ancient)</option>
+            <option value="modern"${currentBlock.era === 'modern' ? ' selected' : ''}>现代 (modern)</option>
+          </select>
+        </div>
+        <div class="hb-field"><label>道具 (props，逗号分隔或 JSON)</label><input class="hb-input" id="hbMetaProps" value="${safeAttr(typeof currentBlock.props === 'string' ? currentBlock.props : (Array.isArray(currentBlock.props) ? currentBlock.props.map((p) => (typeof p === 'string' ? p : p.name)).join('，') : ''))}" placeholder="例：玉佩，折扇"></div>
+        <div class="hb-field">
+          <label>运镜类型 (movement)</label>
+          <select class="hb-input" id="hbMetaMovement">
+            <option value=""${!currentBlock.movement ? ' selected' : ''}>自动推断</option>
+            <option value="static"${currentBlock.movement === 'static' ? ' selected' : ''}>static 固定</option>
+            <option value="push"${currentBlock.movement === 'push' ? ' selected' : ''}>push 推镜</option>
+            <option value="pull"${currentBlock.movement === 'pull' ? ' selected' : ''}>pull 拉镜</option>
+            <option value="pan"${currentBlock.movement === 'pan' ? ' selected' : ''}>pan 摇/移镜</option>
+            <option value="orbit"${currentBlock.movement === 'orbit' ? ' selected' : ''}>orbit 环绕</option>
+            <option value="handheld"${currentBlock.movement === 'handheld' ? ' selected' : ''}>handheld 手持</option>
+          </select>
+        </div>
+        <div class="hb-field" style="flex-direction:row;align-items:center;gap:12px;padding-top:16px;">
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="hbMetaGridSheet"${currentBlock.isGridSheet ? ' checked' : ''}> 设定表 (isGridSheet)</label>
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="hbMetaIsStatic"${currentBlock.isStatic ? ' checked' : ''}> 固定镜 (isStatic)</label>
+        </div>
+        <div class="hb-field" style="justify-content:flex-end;">
+          ${res.contractValidation && !res.contractValidation.ok
+            ? `<span class="hb-badge warn" id="hbContractBadge">契约告警 ${res.contractValidation.warnings.length} 项</span>`
+            : `<span class="hb-badge ok" id="hbContractBadge">契约校验通过</span>`}
+        </div>
+      </div>
+
       <div class="hb-shots-list">${shotsHtml}</div>
 
       <div class="hb-field">
@@ -865,6 +1518,17 @@
     bindMeta('#hbMetaSfx', 'sfx');
     bindMeta('#hbMetaEmotion', 'emotionBeat');
     bindMeta('#hbSourceScript', 'sourceScript');
+    bindMeta('#hbMetaEra', 'era');
+    bindMeta('#hbMetaProps', 'props');
+    bindMeta('#hbMetaMovement', 'movement');
+    body.querySelector('#hbMetaGridSheet')?.addEventListener('change', (e) => {
+      currentBlock.isGridSheet = Boolean(e.target.checked);
+      renderModal();
+    });
+    body.querySelector('#hbMetaIsStatic')?.addEventListener('change', (e) => {
+      currentBlock.isStatic = Boolean(e.target.checked);
+      renderModal();
+    });
 
     body.querySelectorAll('[data-hb-shot]').forEach((card) => {
       const idx = Number(card.getAttribute('data-hb-shot'));
@@ -935,6 +1599,17 @@
     ANTI_SPLIT_NEGATIVE_PROMPT,
     formatFirstToLastMotionRule,
     getPromptContractLines,
+    formatPropScaleContract,
+    detectEraFromText,
+    detectModernPropBoilerplate,
+    stripModernPropBoilerplate,
+    validatePromptContracts,
+    normalizeMovementType,
+    buildLastFramePrompt,
+    buildPropSheetPrompt,
+    buildPropSheetPromptDetailed,
+    inferPhotographyParams,
+    resolvePropLock,
     isGridSheetContext,
     isStaticCamera,
     openModal,

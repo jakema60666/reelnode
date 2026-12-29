@@ -470,8 +470,12 @@ function bindEvents() {
       document.querySelectorAll('.node').forEach(dom => {
         dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
       });
+    } else if (typeof applyIncrementalVirtualization === 'function' && applyIncrementalVirtualization()) {
+      document.querySelectorAll('.node, .node-virtual-placeholder').forEach(dom => {
+        dom.classList.toggle('selected', selectedIds.has(dom.id.replace('node-', '')));
+      });
     } else {
-      renderNodes();
+      renderNodes({ external: true, reason: 'virtualize' });
     }
     renderInspector();
     saveLocal();
@@ -488,9 +492,142 @@ function bindEvents() {
   document.getElementById('btnZoomOut').addEventListener('click', () => {
     state.viewport.zoom = Math.max(0.12, state.viewport.zoom * 0.85); scheduleCanvasFrame({ viewport: true });
   });
+function _confirmReplaceCanvasState(actionLabel) {
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  const protectedNodes = nodes.filter((n) => {
+    if (typeof getNodeDeleteProtection === 'function') return getNodeDeleteProtection(n).protected;
+    const st = String((n && n.data && n.data.agentStatus) || '').trim().toLowerCase();
+    return st === 'claimed' || st === 'in_progress' || st === 'awaiting_review'
+      || Boolean(typeof activePolls === 'object' && activePolls && n && n.id && activePolls[n.id]);
+  });
+  const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+    ? window.confirm.bind(window)
+    : null;
+  if (protectedNodes.length > 0) {
+    const names = protectedNodes.slice(0, 5).map((n) => n.title || n.id).join('、');
+    const msg = `当前画布存在 ${protectedNodes.length} 个受保护/运行中节点（${names}${protectedNodes.length > 5 ? ' 等' : ''}）。\n执行「${actionLabel}」将覆盖当前画布并清理全部在途轮询定时器，是否继续？`;
+    if (confirmFn && !confirmFn(msg)) return false;
+  } else if (typeof activePolls === 'object' && activePolls && Object.keys(activePolls).length > 0) {
+    const msg = `当前有 ${Object.keys(activePolls).length} 个轮询任务正在运行。\n执行「${actionLabel}」将清理全部轮询定时器，是否继续？`;
+    if (confirmFn && !confirmFn(msg)) return false;
+  }
+  if (typeof clearAllActivePolls === 'function') {
+    clearAllActivePolls();
+  } else if (typeof activePolls === 'object' && activePolls) {
+    Object.keys(activePolls).forEach((k) => {
+      if (activePolls[k] && activePolls[k].timer) {
+        try { clearInterval(activePolls[k].timer); } catch { /* ignore */ }
+      }
+      delete activePolls[k];
+    });
+  }
+  return true;
+}
+if (typeof window !== 'undefined') window.confirmReplaceCanvasState = _confirmReplaceCanvasState;
+
+function _getArchiveBackendBase() {
+  const sseInput = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
+  const raw = (sseInput && sseInput.value && sseInput.value.trim()) || '';
+  if (raw) return raw.replace(/\/+$/, '');
+  if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
+    return window.location.origin;
+  }
+  return `http://${['127', '0', '0', '1'].join('.')}:8787`;
+}
+
+function ensureArchiveButtons() {
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+  const anchor = document.getElementById('btnImportJson');
+  if (!anchor || !anchor.parentNode || typeof document.createElement !== 'function') return;
+  if (!document.getElementById('btnExportArchive')) {
+    const expBtn = document.createElement('button');
+    expBtn.type = 'button';
+    expBtn.id = 'btnExportArchive';
+    expBtn.className = 'btn';
+    expBtn.textContent = '归档导出';
+    expBtn.title = '导出完整项目归档包 (.reelnode.zip)';
+    expBtn.style.fontSize = '10.5px';
+    expBtn.style.padding = '0 7px';
+    expBtn.addEventListener('click', async () => {
+      const pid = encodeURIComponent((typeof state === 'object' && state && state.projectId) || 'default');
+      const base = _getArchiveBackendBase();
+      try {
+        const res = await fetch(`${base}/api/projects/${pid}/archive/export`, { method: 'GET' });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.message || errData.error || `HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${decodeURIComponent(pid)}.reelnode.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast(`已导出项目归档包：${a.download}`);
+      } catch (err) {
+        toast(`⚠ 归档导出失败：${err && err.message ? err.message : '后端不可达'}`);
+      }
+    });
+    if (anchor.nextSibling) anchor.parentNode.insertBefore(expBtn, anchor.nextSibling);
+    else anchor.parentNode.appendChild(expBtn);
+  }
+
+  if (!document.getElementById('btnImportArchive')) {
+    const expBtn = document.getElementById('btnExportArchive');
+    const impInput = document.createElement('input');
+    impInput.type = 'file';
+    impInput.id = 'archiveFileInput';
+    impInput.accept = '.zip';
+    impInput.style.display = 'none';
+    const impBtn = document.createElement('button');
+    impBtn.type = 'button';
+    impBtn.id = 'btnImportArchive';
+    impBtn.className = 'btn';
+    impBtn.textContent = '归档导入';
+    impBtn.title = '导入项目归档包 (.reelnode.zip)';
+    impBtn.style.fontSize = '10.5px';
+    impBtn.style.padding = '0 7px';
+    impBtn.addEventListener('click', () => impInput.click());
+    impInput.addEventListener('change', async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      if (!_confirmReplaceCanvasState('导入归档包')) { e.target.value = ''; return; }
+      const base = _getArchiveBackendBase();
+      try {
+        const res = await fetch(`${base}/api/projects/archive/import?conflictPolicy=remap`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/zip' },
+          body: f,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.message || data.error || `HTTP ${res.status}`);
+        }
+        toast(`归档导入成功：${data.projectId || '已导入'}${data.remapped ? '（已自动重映射 ID）' : ''}`);
+        if (typeof logActivity === 'function') logActivity(`归档导入成功：${data.projectId || ''}`);
+      } catch (err) {
+        toast(`⚠ 归档导入失败：${err && err.message ? err.message : '后端不可达'}`);
+      }
+      e.target.value = '';
+    });
+    const refAfter = expBtn || anchor;
+    if (refAfter.nextSibling) {
+      refAfter.parentNode.insertBefore(impBtn, refAfter.nextSibling);
+      impBtn.parentNode.insertBefore(impInput, impBtn.nextSibling);
+    } else {
+      refAfter.parentNode.appendChild(impBtn);
+      refAfter.parentNode.appendChild(impInput);
+    }
+  }
+}
+
   document.getElementById('btnExportCsv').addEventListener('click', exportCsv);
   document.getElementById('btnExportJson').addEventListener('click', exportJson);
   document.getElementById('btnImportJson').addEventListener('click', () => document.getElementById('jsonFileInput').click());
+  ensureArchiveButtons();
   document.getElementById('jsonFileInput').addEventListener('change', (e) => {
     const f = e.target.files[0]; if (!f) return;
     const reader = new FileReader();
@@ -498,6 +635,7 @@ function bindEvents() {
       try {
         const parsed = JSON.parse(reader.result);
         if (Array.isArray(parsed.nodes)) {
+          if (!_confirmReplaceCanvasState('导入 JSON')) return;
           pushHistory();
           state.nodes = parsed.nodes;
           state.edges = parsed.edges || [];
@@ -511,6 +649,7 @@ function bindEvents() {
     e.target.value = '';
   });
   document.getElementById('btnResetDemo').addEventListener('click', () => {
+    if (!_confirmReplaceCanvasState('重置示例工程')) return;
     pushHistory(); buildDemoProject(); applyViewport(); renderAll(); toast('已重置为示例工程');
   });
 
@@ -637,6 +776,7 @@ function bindEvents() {
 
   // Empty state & Mute buttons
   document.getElementById('btnEmptyRestore').addEventListener('click', () => {
+    if (!_confirmReplaceCanvasState('恢复示例工程')) return;
     pushHistory(); buildDemoProject(); applyViewport(); renderAll(); toast('已恢复示例工程');
   });
   document.getElementById('btnEmptyAddScript').addEventListener('click', () => addNode('script'));
@@ -760,6 +900,18 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
             : `已拦截删除：选中的 ${blocked.length} 个节点处于运行中/待审片状态（claimed/in_progress/awaiting_review）`;
           if (typeof toast === 'function') toast(`⚠ ${tip}`);
           if (typeof logActivity === 'function') logActivity(tip, 'warn');
+          const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+            ? window.confirm.bind(window)
+            : null;
+          if (confirmFn) {
+            ids.forEach((id) => {
+              const n = state.nodes.find((x) => x.id === id);
+              const g = typeof getNodeDeleteProtection === 'function' ? getNodeDeleteProtection(n) : null;
+              if (g && g.protected && confirmFn(g.confirmMessage)) {
+                deleteNode(id, { force: true, confirm: () => true });
+              }
+            });
+          }
         }
         deletable.forEach(id => deleteNode(id));
       }
@@ -1033,7 +1185,7 @@ function bindAgentConsole() {
             if (p.stale !== undefined) node.data.stale = Boolean(p.stale);
             if (p.staleReason !== undefined) node.data.staleReason = p.staleReason;
             if (typeof updateNodePatch !== 'function' || !updateNodePatch(node.id)) {
-              renderNodes();
+              renderNodes({ external: true, reason: 'sse' });
             }
             if (selectedIds.has(node.id)) {
               const inspEl = document.getElementById('inspectorBody');
