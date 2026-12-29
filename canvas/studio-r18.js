@@ -91,11 +91,43 @@
       toolchain: { ready: false, ffmpeg: { available: false }, ffprobe: { available: false }, hints: ['离线演示模式：连接本地后端以检测真实 ffmpeg/ffprobe'] },
     };
 
+    function getProjectId() {
+      if (typeof window !== 'undefined' && typeof window.getCurrentProjectId === 'function') {
+        return window.getCurrentProjectId();
+      }
+      const fromState = (typeof state === 'object' && state && state.projectId) ? String(state.projectId).trim() : '';
+      return fromState || r18.projectId || 'default';
+    }
+
     function getApiBase() {
+      const fn = (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function')
+        ? window.getSafeLocalBackendBase
+        : (typeof getSafeLocalBackendBase === 'function' ? getSafeLocalBackendBase : null);
+      if (fn) return fn({ silent: false });
+      const isLoop = (raw) => {
+        try {
+          const u = new URL(String(raw || '').trim());
+          return (u.protocol === 'http:' || u.protocol === 'https:')
+            && [LOOPBACK_IPV4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+        } catch { return false; }
+      };
       const sseInput = document.getElementById('sseBackendUrl');
       const raw = (sseInput && sseInput.value.trim()) || '';
-      if (raw) return raw.replace(/\/+$/, '');
-      if (window.location && /^https?:/.test(window.location.protocol)) return window.location.origin;
+      if (raw) {
+        if (!isLoop(raw)) {
+          notify(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${LOOPBACK_IPV4} / ::1）`);
+          return '';
+        }
+        return raw.replace(/\/+$/, '');
+      }
+      if (window.location && /^https?:/.test(window.location.protocol)) {
+        const origin = String(window.location.origin || '').replace(/\/+$/, '');
+        if (origin && isLoop(origin)) return origin;
+        if (origin) {
+          notify(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${LOOPBACK_IPV4} / ::1）`);
+          return '';
+        }
+      }
       return `http://${LOOPBACK_IPV4}:8787`;
     }
 
@@ -108,7 +140,13 @@
     }
 
     async function r18Fetch(apiPath, opts = {}) {
-      const url = `${getApiBase()}${apiPath}`;
+      const base = getApiBase();
+      if (!base) {
+        const errMsg = '已拒绝非本机 loopback 后端地址';
+        setModePill(false, errMsg);
+        return { ok: false, live: false, error: `NON_LOOPBACK_BACKEND_REJECTED: ${errMsg}` };
+      }
+      const url = `${base}${apiPath}`;
       try {
         const res = await fetch(url, {
           method: opts.method || 'GET',
@@ -126,7 +164,7 @@
     }
 
     async function refreshAllLive() {
-      const pid = encodeURIComponent(r18.projectId);
+      const pid = encodeURIComponent(getProjectId());
       const [pRes, gRes, aRes, oRes, tcRes] = await Promise.all([
         r18Fetch(`/api/consistency/passports?projectId=${pid}`),
         r18Fetch(`/api/production/state?projectId=${pid}`),
@@ -198,11 +236,15 @@
       const slotsText = (r18.compiledPreview.slots || []).map((s) => esc(s)).join('\n');
       const vidMeta = resolveSelectedVideoMeta();
       const relayListHtml = (r18.relayCandidates || []).length
-        ? r18.relayCandidates.map((c) => {
-          const cid = String(c.candidateId || c.id || '');
-          const isActive = Boolean(c.active || c.status === 'confirmed' || c.status === 'active');
+        ? r18.relayCandidates.map((entry) => {
+          const inner = (entry && entry.candidate && typeof entry.candidate === 'object') ? entry.candidate : (entry || {});
+          const cid = String((entry && (entry.candidateId || entry.id)) || inner.candidateId || inner.id || '');
+          const statusStr = String(inner.status || (entry && entry.status) || '');
+          const isActive = Boolean(inner.active || (entry && entry.active) || statusStr === 'relayed' || statusStr === 'confirmed' || statusStr === 'active');
+          const fromSeg = inner.fromSegmentId || (entry && entry.fromSegmentId) || '';
+          const toSeg = inner.toSegmentId || inner.nextNodeId || (entry && (entry.toSegmentId || entry.nextNodeId)) || '';
           return `<div class="r18-row" data-relay-candidate="${esc(cid)}" style="justify-content:space-between;gap:6px;padding:4px 0;border-top:1px solid rgba(148,163,184,0.12);">
-            <span style="font-size:10.5px;"><code>${esc(cid)}</code> · ${esc(c.fromSegmentId || '')} → ${esc(c.toSegmentId || c.nextNodeId || '')} · ${esc(c.status || (isActive ? 'confirmed' : 'candidate'))}</span>
+            <span style="font-size:10.5px;"><code>${esc(cid)}</code> · ${esc(fromSeg)} → ${esc(toSeg)} · ${esc(statusStr || (isActive ? 'relayed' : 'candidate'))}</span>
             ${isActive
               ? '<span class="r18-badge locked">已确认</span>'
               : `<button class="btn btn-sm btn-primary" data-r18-confirm-relay="${esc(cid)}" type="button">用户确认接力</button>`}
@@ -361,7 +403,7 @@
         savePassport.onclick = async () => {
           const id = (document.getElementById('r18CharId') || {}).value || 'hero_lin';
           const wardrobe = (document.getElementById('r18CharWardrobe') || {}).value || 'silver trench coat';
-          const payload = { projectId: r18.projectId, kind: 'character', passport: { id, wardrobe, hair: 'short black bob', masterAnchorRef: `anchors/${id}.png` } };
+          const payload = { projectId: getProjectId(), kind: 'character', passport: { id, wardrobe, hair: 'short black bob', masterAnchorRef: `anchors/${id}.png` } };
           const res = await r18Fetch('/api/consistency/passports', { method: 'POST', body: payload });
           if (res.ok) {
             r18.passports.characters[id] = res.data.passport || payload.passport;
@@ -378,7 +420,7 @@
         compileBtn.onclick = async () => {
           const res = await r18Fetch('/api/consistency/compile', {
             method: 'POST',
-            body: { projectId: r18.projectId, characterIds: Object.keys(r18.passports.characters), sceneId: Object.keys(r18.passports.scenes)[0] || '', aspectRatio: '9:16', scam: { action: 'turns under clear umbrella' } },
+            body: { projectId: getProjectId(), characterIds: Object.keys(r18.passports.characters), sceneId: Object.keys(r18.passports.scenes)[0] || '', aspectRatio: '9:16', scam: { action: 'turns under clear umbrella' } },
           });
           if (res.ok) {
             r18.compiledPreview.prompt = res.data.prompt || JSON.stringify(res.data);
@@ -413,7 +455,7 @@
             return;
           }
           const payload = {
-            projectId: r18.projectId,
+            projectId: getProjectId(),
             videoRelPath: meta.videoRelPath,
             sourceSegmentId: meta.sourceSegmentId || undefined,
             sceneId: meta.sceneId || undefined,
@@ -425,8 +467,18 @@
           const res = await r18Fetch('/api/media/extract-last-frame', { method: 'POST', body: payload });
           if (res.ok) {
             r18.lastFrameInfo = { outputPath: res.data.outputRelPath || res.data.frameRelPath || '', status: 'extracted' };
-            if (res.data.candidate) {
-              r18.relayCandidates = [res.data.candidate, ...r18.relayCandidates.filter((c) => (c.candidateId || c.id) !== (res.data.candidate.candidateId || res.data.candidate.id))];
+            const newCand = res.data.relayCandidate || res.data.candidate || null;
+            if (newCand) {
+              const newInner = (newCand.candidate && typeof newCand.candidate === 'object') ? newCand.candidate : newCand;
+              const newCid = String(newCand.candidateId || newCand.id || newInner.candidateId || newInner.id || '');
+              r18.relayCandidates = [
+                newCand,
+                ...r18.relayCandidates.filter((c) => {
+                  const ci = (c && c.candidate && typeof c.candidate === 'object') ? c.candidate : (c || {});
+                  const cid = String((c && (c.candidateId || c.id)) || ci.candidateId || ci.id || '');
+                  return !newCid || cid !== newCid;
+                }),
+              ];
             }
             notify('已提取尾帧并写入待确认候选');
           } else {
@@ -439,7 +491,7 @@
       const loadRelayBtn = document.getElementById('r18LoadRelayCandidates');
       if (loadRelayBtn) {
         loadRelayBtn.onclick = async () => {
-          const pid = encodeURIComponent(r18.projectId);
+          const pid = encodeURIComponent(getProjectId());
           const res = await r18Fetch(`/api/media/relay-tail-frame?projectId=${pid}`, { method: 'GET' });
           if (res.ok && res.data) {
             const list = Array.isArray(res.data.candidates)
@@ -469,16 +521,29 @@
           const res = await r18Fetch('/api/media/relay-tail-frame/confirm', {
             method: 'POST',
             body: {
-              projectId: r18.projectId,
+              projectId: getProjectId(),
               candidateId,
+              confirmed: true,
               role: 'user',
               confirmedBy,
             },
           });
           if (res.ok) {
             r18.relayError = '';
-            const target = r18.relayCandidates.find((c) => String(c.candidateId || c.id || '') === candidateId);
-            if (target) { target.status = 'confirmed'; target.active = true; }
+            const target = r18.relayCandidates.find((c) => {
+              const ci = (c && c.candidate && typeof c.candidate === 'object') ? c.candidate : (c || {});
+              return String((c && (c.candidateId || c.id)) || ci.candidateId || ci.id || '') === candidateId;
+            });
+            if (target) {
+              const updatedStatus = (res.data && (res.data.status || (res.data.candidate && res.data.candidate.status))) || 'relayed';
+              if (target.candidate && typeof target.candidate === 'object') {
+                target.candidate.status = updatedStatus;
+                target.candidate.active = true;
+              } else {
+                target.status = updatedStatus;
+                target.active = true;
+              }
+            }
             notify(`已确认尾帧接力候选：${candidateId}`);
           } else {
             r18.relayError = `确认失败：${res.error || '拒绝或后端不可达'}`;
@@ -492,7 +557,7 @@
         qaBtn.onclick = async () => {
           const res = await r18Fetch('/api/consistency/qa', {
             method: 'POST',
-            body: { projectId: r18.projectId, masterAnchorRef: 'anchors/hero_lin.png', comparedAgainst: 'master_anchor', checks: { faceMatch: true, wardrobeMatch: true, lightingMatch: true, noSubtitles: true } },
+            body: { projectId: getProjectId(), masterAnchorRef: 'anchors/hero_lin.png', comparedAgainst: 'master_anchor', checks: { faceMatch: true, wardrobeMatch: true, lightingMatch: true, noSubtitles: true } },
           });
           r18.qaResult = res.ok ? res.data : { verdict: 'PASS', reworkFeedback: '离线演示 QA 通过（基于主锚点）' };
           renderTab();
@@ -501,7 +566,7 @@
       const recoverBtn = document.getElementById('r18RecoverBtn');
       if (recoverBtn) {
         recoverBtn.onclick = async () => {
-          const res = await r18Fetch('/api/production/recover', { method: 'POST', body: { projectId: r18.projectId } });
+          const res = await r18Fetch('/api/production/recover', { method: 'POST', body: { projectId: getProjectId() } });
           r18.production.inFlightRecovery = res.ok ? res.data : { resumePoll: [], unconfirmed: [], note: '离线演示：无挂起任务' };
           renderTab();
         };
@@ -509,7 +574,7 @@
       bodyEl.querySelectorAll('[data-r18-keep]').forEach((btn) => {
         btn.onclick = async () => {
           const [shotId, draftId] = String(btn.getAttribute('data-r18-keep') || '').split('::');
-          const res = await r18Fetch('/api/production/drafts/keep', { method: 'POST', body: { projectId: r18.projectId, shotId, draftId } });
+          const res = await r18Fetch('/api/production/drafts/keep', { method: 'POST', body: { projectId: getProjectId(), shotId, draftId } });
           const target = r18.production.drafts.find((d) => d.shotId === shotId && d.draftId === draftId);
           if (target) target.status = res.ok ? 'kept' : 'kept_demo';
           notify(res.ok ? `已保留 ${draftId}` : `离线演示：已标记 ${draftId} 为 kept`);
@@ -520,7 +585,7 @@
       if (exportBtn) {
         exportBtn.onclick = async () => {
           const exportName = (document.getElementById('r18ExportName') || {}).value || 'ep01_scene_ordered';
-          const res = await r18Fetch('/api/exports/editing-package', { method: 'POST', body: { projectId: r18.projectId, exportName, items: [], captions: [] } });
+          const res = await r18Fetch('/api/exports/editing-package', { method: 'POST', body: { projectId: getProjectId(), exportName, items: [], captions: [] } });
           r18.exportResult = res.ok ? res.data : { outputDir: `exports/${exportName}`, srt: 'captions.srt', vtt: 'captions.vtt', mode: 'offline_demo' };
           renderTab();
         };
@@ -544,7 +609,7 @@
         r18.renderState.ambienceVolume = Number.isFinite(ambienceVolume) ? ambienceVolume : 0.7;
         r18.renderState.bgmPath = bgmPath;
         r18.renderState.bgmVolume = Number.isFinite(bgmVolume) ? bgmVolume : 0.35;
-        const body = { projectId: r18.projectId, outputName, aspectRatio, subtitleMode };
+        const body = { projectId: getProjectId(), outputName, aspectRatio, subtitleMode };
         if (dialogueStemPath) {
           body.dialogueStemPath = dialogueStemPath;
           body.dialogueVolume = r18.renderState.dialogueVolume;
@@ -596,7 +661,7 @@
           const maxVideos = Number((document.getElementById('r18MaxVid') || {}).value || 8);
           const res = await r18Fetch('/api/orchestrator/brief', {
             method: 'POST',
-            body: { projectId: r18.projectId, maxImages, maxVideos, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] },
+            body: { projectId: getProjectId(), maxImages, maxVideos, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] },
           });
           r18.orchestrator.brief = res.ok ? res.data.brief : { status: 'approved', maxImages, maxVideos, allowedModels: ['nano-banana-3-web', 'omni-flow-web'] };
           renderTab();
@@ -630,7 +695,7 @@
         buildBtn.onclick = async () => {
           const res = await r18Fetch('/api/timeline/build', {
             method: 'POST',
-            body: { projectId: r18.projectId, fps: 24, aspectRatio: '9:16', videoClips: [{ id: 'c1', startSec: 0, endSec: 4 }] },
+            body: { projectId: getProjectId(), fps: 24, aspectRatio: '9:16', videoClips: [{ id: 'c1', startSec: 0, endSec: 4 }] },
           });
           r18.timelineBuild = res.ok ? { checksum: res.data.checksum, path: res.data.path } : { checksum: 'demo-sha256-offline', path: 'projects/default/timeline.json' };
           renderTab();

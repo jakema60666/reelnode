@@ -41,7 +41,7 @@ function formatSecArg(n) {
   return String(round3(n));
 }
 
-function resolveTrustedMediaBinary(candidate, kind = 'ffmpeg') {
+export function resolveTrustedMediaBinary(candidate, kind = 'ffmpeg') {
   const isProbe = kind === 'ffprobe';
   const envRaw = isProbe ? process.env.FFPROBE_PATH : process.env.FFMPEG_PATH;
   const envBin = typeof envRaw === 'string' ? envRaw.trim() : '';
@@ -68,7 +68,7 @@ function resolveTrustedMediaBinary(candidate, kind = 'ffmpeg') {
 // rejected fail-closed (503) rather than silently swapped for the default:
 // silently substituting would mask a genuinely missing ffmpeg and change
 // the long-standing FFMPEG_NOT_AVAILABLE contract.
-function hasUntrustedExplicitBinary(candidate, kind = 'ffmpeg') {
+export function hasUntrustedExplicitBinary(candidate, kind = 'ffmpeg') {
   if (candidate === undefined || candidate === null || candidate === '') return false;
   const raw = String(candidate).trim();
   if (!raw) return false;

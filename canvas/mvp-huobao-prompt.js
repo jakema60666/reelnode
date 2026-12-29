@@ -150,7 +150,10 @@
     out = out
       .replace(/[，,、；;]{2,}/g, '，')
       .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
-      .replace(/\s{2,}/g, ' ')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n[ \t]+/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
     return { text: out, removed: uniqueList(removed) };
   }
@@ -505,11 +508,11 @@
 
   const _PROP_REAL_SCALE_RE = /(?:道具.{0,16}(?:真实.{0,6}比例|真实尺寸|物理尺寸|物理尺度|尺寸比例)|真实物理尺寸比例|真实物理尺度|真实尺寸比例)/;
   const _SECONDARY_ELEMENT_RE = /(?:次要元素|背景物件|次要物件).{0,16}(?:不抢|克制|弱化|不压过|主次分明)/;
-  const _ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)|\bno\s+(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b/i;
+  const _ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)|\bno\s+(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b|negative\s*prompt\s*:[^\n]*\b(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b/i;
   const _ANTI_SPLIT_TERMS = ['分屏', '拼贴', '多宫格', '边框'];
   const _ANTI_SPLIT_EN_TERMS = ['split panel', 'side-by-side', 'collage', 'diptych', 'triptych', 'grid layout', 'multiple panels', 'comparison view', 'composite image', 'two images in one frame'];
   const _REF_ONLY_RE = /(?:\[图\s*(?:N|\d+)\]|图\s*(?:N|\d+)|参考图|\{\{\s*ref\s*(?:N|\d+)\s*\}\}).{0,20}(?:只作|仅作|仅用于|不拼版|不拼贴|参考|only\s+as\s+ref|for\s+reference|no\s+collage|no\s+split)/i;
-  const _EN_NO_SPLIT_PANELS_RE = /\bno\s+split\s+panels?\b/i;
+  const _EN_NO_SPLIT_PANELS_RE = /(?:\bno\s+split\s+panels?\b|negative\s*prompt\s*:[^\n]*\bsplit\s+panels?\b)/i;
   const _FIRST_TO_LAST_EVO_RE = /(?:首帧\s*(?:→|->|到|至)\s*尾帧|从首帧.{0,20}尾帧).{0,24}(?:运镜|演化|过渡|衔接|连续)|运镜演化/;
   const _MOTION_CONT_RE = /(?:连续|连贯|衔接)/;
   const _ANTI_FREEZE_CUT_RE = /(?:防定格|禁止定格|严禁定格|不定格|防跳切|禁止跳切|严禁跳切|不跳切|防冻结)/;
@@ -761,7 +764,17 @@
         || normKey(n.data && n.data.name) === normKey(lookupName)
         || normKey((n.title || '').replace(/\s*[·\-]\s*道具卡.*$/, '')) === normKey(lookupName)
       ));
-      if (nCard && nCard.data) card = { name: nCard.data.name || nCard.data.slotTag || lookupName, ...nCard.data };
+      if (nCard && nCard.data) {
+        const lc = (nCard.data.lockChecklist && typeof nCard.data.lockChecklist === 'object') ? nCard.data.lockChecklist : {};
+        card = {
+          name: nCard.data.name || nCard.data.propName || nCard.data.slotTag || lookupName,
+          ...nCard.data,
+          material: cleanStr(lc.material || nCard.data.material),
+          color: cleanStr(lc.color || nCard.data.color),
+          size: cleanStr(lc.size || nCard.data.size || nCard.data.scale),
+          wear: cleanStr(lc.wear || nCard.data.wear || nCard.data.condition),
+        };
+      }
     }
     const base = { ...(prof || {}), ...(card || {}) };
     const merged = { ...base };
@@ -868,6 +881,221 @@
     return out;
   }
 
+  function mergePropLists(lists) {
+    const out = [];
+    const idxByKey = new Map();
+    (lists || []).forEach((list) => {
+      normalizePropsInput(list).forEach((raw) => {
+        const item = typeof raw === 'object' ? { ...raw } : { name: cleanStr(raw) };
+        const key = normKey(item.name || item.propId || item.id || '');
+        if (!key) return;
+        if (!idxByKey.has(key)) {
+          idxByKey.set(key, out.length);
+          out.push(item);
+        } else {
+          const prev = out[idxByKey.get(key)];
+          Object.keys(item).forEach((k) => {
+            if (cleanStr(item[k]) && !cleanStr(prev[k])) prev[k] = item[k];
+          });
+        }
+      });
+    });
+    return out;
+  }
+
+  // Mirrors src/core/imagePromptLock.js Frame Prompt Sanitizer Suite (C7)
+  const _PROTECTED_BLOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi;
+  const _SANITIZE_HEADER_SKIP_RE = /^(?:\[首帧静态画面|\[尾帧静态画面|出场人物：|画面约束：|道具真实比例铁律|多参考图防分屏|首帧→尾帧运镜演化|时间分段：|BGM：|音效：|情绪落点：|镜头映射：)/;
+  const _SANITIZE_SCENE_LINE_RE = /^(?:场景锚点：|场景描述：|场景：|背景：)/;
+  const _ORPHAN_POSITION_CLAUSE_RE = /^(?:画面|镜头)?(?:左侧|右侧|左边|右边|前景|后景|中央|角落|身旁|身侧|身后|对面|一旁|其旁|他身旁|她身旁)(?:站着|坐着|立着|蹲着|跪着|倚着|靠着|伫立着|站立着|另有)(?:的)?(?:一人|身影|模糊人影)?[。；，、]?$/;
+  const _ORPHAN_DANGLING_FRAGMENT_RE = /^(?:站着|坐着|立着|蹲着|和|与|及|跟|面对|面向|看着|望着|对视)(?:[，。；、\s]*)$/;
+  const _EMPTY_CAST_INTERACTION_RE = /(?:二人对视|两人对视|面对面站立|左侧站着|右侧站着|彼此对视|双方对峙)/;
+  const _SCENE_APPEARANCE_RES = [
+    /高挺鼻梁|单眼皮|双眼皮|剑眉|柳叶眉|浓眉|左眉尾.{0,4}疤|右眉尾.{0,4}疤|眉尾.{0,4}疤|瓜子脸|方脸|圆脸|下颌线|五官[\u4e00-\u9fff]{1,6}|眼神[\u4e00-\u9fff]{1,6}|眸光[\u4e00-\u9fff]{1,6}/g,
+    /长发披肩|利落短发|高马尾|低马尾|乌黑长发|黑发|白发|短发|长发|鬓角[\u4e00-\u9fff]{0,4}|胡茬/g,
+    /(?:穿着|身穿|身着)[\u4e00-\u9fff]{1,10}(?:衣|袍|衫|裙|装|甲|服|靴|帽)?/g,
+    /一身[\u4e00-\u9fff]{1,8}(?:衣|袍|衫|裙|装|甲|服)/g,
+  ];
+  const _DEFAULT_PLACEHOLDER_CHAR_NAMES = new Set(['角色', '场景', '道具', '四视图', '锚点', '未命名', '默认角色']);
+  let _hbShieldNonce = 0;
+
+  function _shieldBlocks(text) {
+    const blocks = [];
+    const tag = `HB_LOCK_${++_hbShieldNonce}`;
+    const shielded = String(text ?? '').replace(_PROTECTED_BLOCK_RE, (m) => {
+      const tok = `__${tag}_${blocks.length}__`;
+      blocks.push(m);
+      return tok;
+    });
+    return { shielded, blocks, tag };
+  }
+  function _restoreBlocks(text, blocks, tag) {
+    if (!blocks || !blocks.length || !tag) return String(text ?? '');
+    return String(text ?? '').replace(new RegExp(`__${tag}_(\\d+)__`, 'g'), (_, idx) => blocks[Number(idx)] ?? '');
+  }
+  const _ANY_HB_SHIELD_RE = /^__HB_LOCK_\d+_\d+__$/;
+  function _cleanupSanitizePunct(text) {
+    return String(text ?? '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/([：:])[，,、；;]+/g, '$1')
+      .replace(/[，,、；;]{2,}/g, '，')
+      .replace(/^[，,、；;\s]+/gm, '')
+      .replace(/[，,、；;]+$/gm, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+  function _normalizeKnownCharName(raw) {
+    const s = stripAt(typeof raw === 'string' ? raw : (raw && raw.name) || '')
+      .replace(/\s*[·\-]\s*角色卡.*$/, '')
+      .trim();
+    return (!s || _DEFAULT_PLACEHOLDER_CHAR_NAMES.has(s)) ? '' : s;
+  }
+  function _collectCanvasKnownCharacters(opts, block) {
+    const fromOpts = Array.isArray(opts && opts.knownCharacters) ? opts.knownCharacters : [];
+    const fromBlock = block && block.characterProfiles ? Object.keys(block.characterProfiles) : [];
+    const fromNodes = (typeof state !== 'undefined' && state && Array.isArray(state.nodes))
+      ? state.nodes.filter((n) => n && n.type === 'character_card').map((n) => (n.data && n.data.slotTag) || n.title || '')
+      : [];
+    return uniqueList([...fromOpts, ...fromBlock, ...fromNodes].map(_normalizeKnownCharName).filter(Boolean));
+  }
+  function stripUnlistedCharacterClauses(text, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const { shielded, blocks, tag } = _shieldBlocks(text);
+    const listed = new Set((Array.isArray(o.listedCharacters) ? o.listedCharacters : []).map((c) => normKey(typeof c === 'string' ? c : (c && c.name) || '')).filter(Boolean));
+    const known = uniqueList((Array.isArray(o.knownCharacters) ? o.knownCharacters : []).map(_normalizeKnownCharName).filter(Boolean));
+    const unlisted = known.filter((n) => !listed.has(normKey(n)));
+    if (!unlisted.length) return { text: String(text ?? ''), hits: [], removed: [] };
+    const hits = [];
+    const removed = [];
+    const lines = shielded.split('\n').map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || _ANY_HB_SHIELD_RE.test(trimmed) || _SANITIZE_HEADER_SKIP_RE.test(trimmed)) return line;
+      const pm = /^([^：:]{1,12}[：:])\s*/.exec(line);
+      const prefix = pm ? pm[0] : '';
+      const body = prefix ? line.slice(prefix.length) : line;
+      const clauses = body.split(/(?<=[，。！？；])/).filter((s) => s !== '');
+      const kept = [];
+      clauses.forEach((clause) => {
+        const hitName = unlisted.find((n) => clause.includes(n));
+        if (hitName) {
+          const c = clause.trim();
+          hits.push({ character: hitName, clause: c });
+          removed.push(c);
+        } else {
+          kept.push(clause);
+        }
+      });
+      const nextBody = kept.join('').replace(/^[，,、；;\s]+|[，,、；;]+$/g, '').trim();
+      if (prefix && !nextBody) return '';
+      return prefix ? `${prefix}${nextBody}` : nextBody;
+    });
+    return { text: _cleanupSanitizePunct(_restoreBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag)), hits, removed: uniqueList(removed) };
+  }
+  function stripOrphanPositionClauses(text, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const { shielded, blocks, tag } = _shieldBlocks(text);
+    const emptyCast = (Array.isArray(o.listedCharacters) && o.listedCharacters.length === 0) || o.characterCount === 0;
+    const hits = [];
+    const removed = [];
+    const lines = shielded.split('\n').map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || _ANY_HB_SHIELD_RE.test(trimmed) || _SANITIZE_HEADER_SKIP_RE.test(trimmed)) return line;
+      if (/^站位视线[：:]\s*$/.test(trimmed)) {
+        hits.push({ reason: 'empty_blocking_line', clause: trimmed });
+        removed.push(trimmed);
+        return '';
+      }
+      const pm = /^([^：:]{1,12}[：:])\s*/.exec(line);
+      const prefix = pm ? pm[0] : '';
+      const body = prefix ? line.slice(prefix.length) : line;
+      const clauses = body.split(/(?<=[，。！？；])/).filter((s) => s !== '');
+      const kept = [];
+      clauses.forEach((clause) => {
+        const cTrim = clause.replace(/[，。！？；\s]+$/g, '').trim();
+        const fullTrim = clause.trim();
+        if (!cTrim) return;
+        const isOrphan = _ORPHAN_POSITION_CLAUSE_RE.test(fullTrim) || _ORPHAN_POSITION_CLAUSE_RE.test(cTrim) || _ORPHAN_DANGLING_FRAGMENT_RE.test(cTrim) || (emptyCast && _EMPTY_CAST_INTERACTION_RE.test(cTrim));
+        if (isOrphan) {
+          hits.push({ reason: emptyCast && _EMPTY_CAST_INTERACTION_RE.test(cTrim) ? 'empty_cast_interaction' : 'orphan_position', clause: fullTrim });
+          removed.push(fullTrim);
+        } else kept.push(clause);
+      });
+      const nextBody = kept.join('').replace(/^[，,、；;\s]+|[，,、；;]+$/g, '').trim();
+      if (prefix && !nextBody) return '';
+      return prefix ? `${prefix}${nextBody}` : nextBody;
+    });
+    return { text: _cleanupSanitizePunct(_restoreBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag)), hits, removed: uniqueList(removed) };
+  }
+  function stripSceneAppearanceFragments(text, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (o.stripSceneAppearance === false) return { text: String(text ?? ''), hits: [], removed: [] };
+    const { shielded, blocks, tag } = _shieldBlocks(text);
+    const wholeScene = o.target === 'scene' || o.sceneOnly === true;
+    const hits = [];
+    const removed = [];
+    const lines = shielded.split('\n').map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || _ANY_HB_SHIELD_RE.test(trimmed)) return line;
+      if (!wholeScene && !_SANITIZE_SCENE_LINE_RE.test(trimmed)) return line;
+      const pm = /^([^：:]{1,12}[：:])\s*/.exec(line);
+      const prefix = pm ? pm[0] : '';
+      let body = prefix ? line.slice(prefix.length) : line;
+      _SCENE_APPEARANCE_RES.forEach((pat) => {
+        body = body.replace(new RegExp(pat.source, pat.flags), (m) => {
+          hits.push({ fragment: m, line: trimmed });
+          removed.push(m);
+          return '';
+        });
+      });
+      body = body.replace(/[（(][，,、；;\s]*[)）]/g, '').replace(/[，,、；;]{2,}/g, '，').replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '').trim();
+      if (prefix && !body) return `${prefix}待填`;
+      return prefix ? `${prefix}${body}` : body;
+    });
+    return { text: _cleanupSanitizePunct(_restoreBlocks(lines.join('\n'), blocks, tag)), hits, removed: uniqueList(removed) };
+  }
+  function sanitizeFramePrompt(text, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const original = String(text ?? '');
+    const { shielded, blocks, tag } = _shieldBlocks(original);
+    const era = detectEraFromText(o.era || '') !== 'unknown' ? detectEraFromText(o.era) : detectEraFromText(`${o.contextText || ''} ${shielded}`);
+    let working = shielded;
+    const warnings = [];
+    let modernReport = { hits: [], removed: [] };
+    if (era === 'ancient' || o.stripModernProps === true) {
+      const det = detectModernPropBoilerplate(working);
+      if (det.hasHits) {
+        const stripped = stripModernPropBoilerplate(working);
+        working = stripped.text;
+        modernReport = { hits: det.matches, removed: stripped.removed };
+        warnings.push({ code: 'sanitizer_modern_prop_boilerplate', severity: 'warning', hits: stripped.removed, message: `帧提示词清洗器已剥离现代道具套话：${stripped.removed.join('、')}` });
+      }
+    }
+    const unlistedRes = stripUnlistedCharacterClauses(working, o);
+    working = unlistedRes.text;
+    if (unlistedRes.removed.length) warnings.push({ code: 'sanitizer_unlisted_character', severity: 'warning', hits: unlistedRes.removed, message: `帧提示词清洗器已剔除未出场角色子句：${unlistedRes.removed.join(' | ')}` });
+    const orphanRes = stripOrphanPositionClauses(working, o);
+    working = orphanRes.text;
+    if (orphanRes.removed.length) warnings.push({ code: 'sanitizer_orphan_position', severity: 'warning', hits: orphanRes.removed, message: `帧提示词清洗器已剔除孤立站位句：${orphanRes.removed.join(' | ')}` });
+    const sceneAppRes = stripSceneAppearanceFragments(working, o);
+    working = sceneAppRes.text;
+    if (sceneAppRes.removed.length) warnings.push({ code: 'sanitizer_scene_appearance', severity: 'warning', hits: sceneAppRes.removed, message: `帧提示词清洗器已剔除场景外貌碎片：${sceneAppRes.removed.join('、')}` });
+    const restored = _restoreBlocks(working, blocks, tag);
+    const totalHits = modernReport.removed.length + unlistedRes.removed.length + orphanRes.removed.length + sceneAppRes.removed.length;
+    return {
+      text: restored,
+      changed: restored !== original,
+      era,
+      totalHits,
+      warnings,
+      report: {
+        modernPropBoilerplate: modernReport,
+        unlistedCharacter: { hits: unlistedRes.hits, removed: unlistedRes.removed },
+        orphanPosition: { hits: orphanRes.hits, removed: orphanRes.removed },
+        sceneAppearance: { hits: sceneAppRes.hits, removed: sceneAppRes.removed },
+      },
+    };
+  }
+
   function generateDualPrompts(block, opts = {}) {
     const defaultScene = normalizeAt(block.scene || '');
     const defaultChars = uniqueList((block.characters || '').split(/[\s,，、]+/).map(normalizeAt).filter(Boolean));
@@ -941,10 +1169,10 @@
     const headerChars = uniqueList(shots.flatMap((s) => s.characters).concat(defaultChars));
     const first = shots[0] || { camera: '中景固定', scene: defaultScene, characters: defaultChars, atmosphere: '', props: [] };
 
-    const blockPropsNorm = normalizePropsInput(block.props);
-    const optPropsNorm = normalizePropsInput(opts.props);
-    const firstProps = optPropsNorm.length ? optPropsNorm : (blockPropsNorm.length ? blockPropsNorm : (Array.isArray(first.props) ? first.props : []));
+    const firstProps = mergePropLists([opts.props, block.props, first.props]);
+    const allVideoProps = mergePropLists([opts.props, block.props, ...shots.map((s) => s.props)]);
     const firstPropNames = uniqueList(firstProps.map((p) => (typeof p === 'string' ? stripAt(p) : stripAt(p.name || p.propId || p.id || ''))).filter(Boolean));
+    const allVideoPropNames = uniqueList(allVideoProps.map((p) => (typeof p === 'string' ? stripAt(p) : stripAt(p.name || p.propId || p.id || ''))).filter(Boolean));
     const explicitRefCount = (opts.refCount !== undefined && Number.isFinite(Number(opts.refCount)))
       ? Number(opts.refCount)
       : ((block.refCount !== undefined && Number.isFinite(Number(block.refCount))) ? Number(block.refCount) : null);
@@ -992,7 +1220,20 @@
         contextText,
       }),
     ].join('\n');
-    const lockResult = composeImagePromptLocks(raw_image_prompt, first.characters, first.scene, block, { props: firstProps });
+    const knownCharacters = _collectCanvasKnownCharacters(opts, block);
+    const imgListedChars = first.characters.map((c) => stripAt(c)).filter(Boolean);
+    const imageSanitizeReport = sanitizeFramePrompt(raw_image_prompt, {
+      era,
+      contextText,
+      stripModernProps: opts.stripModernProps,
+      knownCharacters: opts.disableUnlistedStrip ? [] : knownCharacters,
+      listedCharacters: opts.disableUnlistedStrip ? undefined : imgListedChars,
+      stripSceneAppearance: opts.stripSceneAppearance,
+    });
+    const sanitized_image_base = (era === 'ancient' || opts.stripModernProps === true)
+      ? stripModernPropBoilerplate(imageSanitizeReport.text).text
+      : imageSanitizeReport.text;
+    const lockResult = composeImagePromptLocks(sanitized_image_base, first.characters, first.scene, block, { props: firstProps });
     const image_prompt = lockResult.image_prompt;
     const shotLockResults = shots.map((sh) => {
       const sRaw = [
@@ -1032,7 +1273,7 @@
     if (cleanStr(block.emotionBeat)) vLines.push(`情绪落点：${cleanStr(block.emotionBeat)}`);
     const vidRefCount = explicitRefCount !== null
       ? explicitRefCount
-      : (headerChars.length + (scenesUsed.length > 0 ? 1 : 0) + firstProps.length);
+      : (headerChars.length + (scenesUsed.length > 0 ? 1 : 0) + allVideoProps.length);
     const firstCam = (shots[0] && shots[0].camera) || '';
     const lastCam = (shots[shots.length - 1] && shots[shots.length - 1].camera) || firstCam;
     const endCam = cleanStr(opts.endFrameCamera || block.endFrameCamera || block.tailFrameCamera || first.endFrameCamera || lastCam);
@@ -1040,8 +1281,8 @@
     const effectiveStatic = opts.isStatic !== undefined ? opts.isStatic : block.isStatic;
     const effectiveEvo = cleanStr(opts.cameraEvolution || block.cameraEvolution || first.cameraEvolution || '');
     vLines.push(...getPromptContractLines('video', {
-      propCount: firstProps.length,
-      propNames: firstPropNames,
+      propCount: allVideoProps.length,
+      propNames: allVideoPropNames,
       refCount: vidRefCount,
       isGridSheet: imgIsGridSheet,
       startCamera: firstCam,
@@ -1052,7 +1293,19 @@
       era,
       contextText,
     }));
-    const video_prompt = vLines.join('\n');
+    const raw_video_prompt = vLines.join('\n');
+    const vidListedChars = headerChars.map((c) => stripAt(c)).filter(Boolean);
+    const videoSanitizeReport = sanitizeFramePrompt(raw_video_prompt, {
+      era,
+      contextText,
+      stripModernProps: opts.stripModernProps,
+      knownCharacters: opts.disableUnlistedStrip ? [] : knownCharacters,
+      listedCharacters: opts.disableUnlistedStrip ? undefined : vidListedChars,
+      stripSceneAppearance: opts.stripSceneAppearance,
+    });
+    const video_prompt = (era === 'ancient' || opts.stripModernProps === true)
+      ? stripModernPropBoilerplate(videoSanitizeReport.text).text
+      : videoSanitizeReport.text;
 
     const imageContractValidation = validatePromptContracts(image_prompt, {
       kind: 'image',
@@ -1064,7 +1317,7 @@
     });
     const videoContractValidation = validatePromptContracts(video_prompt, {
       kind: 'video',
-      propCount: firstProps.length,
+      propCount: allVideoProps.length,
       refCount: vidRefCount,
       isGridSheet: imgIsGridSheet,
       startCamera: firstCam,
@@ -1146,6 +1399,8 @@
     }
 
     lockResult.warnings.forEach((lw) => warnings.push(lw));
+    imageSanitizeReport.warnings.forEach((sw) => warnings.push({ ...sw, target: 'image_prompt' }));
+    videoSanitizeReport.warnings.forEach((sw) => warnings.push({ ...sw, target: 'video_prompt' }));
     contractWarnings.forEach((cw) => warnings.push(cw));
 
     return {
@@ -1154,6 +1409,8 @@
       imagePromptLocks: { ...lockResult, crossConsistent, shotLockResults },
       video_prompt,
       photographyParams: inferredPhoto,
+      sanitizeReport: imageSanitizeReport,
+      videoSanitizeReport,
       contractValidation: {
         ok: contractWarnings.length === 0,
         image: imageContractValidation,
@@ -1603,6 +1860,10 @@
     detectEraFromText,
     detectModernPropBoilerplate,
     stripModernPropBoilerplate,
+    stripUnlistedCharacterClauses,
+    stripOrphanPositionClauses,
+    stripSceneAppearanceFragments,
+    sanitizeFramePrompt,
     validatePromptContracts,
     normalizeMovementType,
     buildLastFramePrompt,

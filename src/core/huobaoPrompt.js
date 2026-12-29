@@ -710,6 +710,26 @@ export function validateStoryboardBlock(block = {}, built = null, opts = {}) {
   };
 }
 
+const DEFAULT_PLACEHOLDER_CHAR_NAMES = new Set(['角色', '场景', '道具', '四视图', '锚点', '未命名', '默认角色']);
+
+function normalizeKnownCharacterName(raw) {
+  const s = cleanStr(typeof raw === 'string' ? raw : (raw?.name || ''))
+    .replace(/^@+/, '')
+    .replace(/\s*[·\-]\s*角色卡.*$/, '')
+    .trim();
+  if (!s || DEFAULT_PLACEHOLDER_CHAR_NAMES.has(s)) return '';
+  return s;
+}
+
+function collectKnownCharacterNames(opts = {}) {
+  return uniqueStrings([
+    ...(Array.isArray(opts.knownCharacters) ? opts.knownCharacters : []),
+    ...(Array.isArray(opts.allCharacters) ? opts.allCharacters : []),
+    ...(Array.isArray(opts.characterCards) ? opts.characterCards.map((c) => c?.data?.slotTag || c?.title || c?.name || '') : []),
+    ...(Array.isArray(opts.manifest?.characters) ? opts.manifest.characters.map((c) => c?.name || c?.id || '') : []),
+  ].map(normalizeKnownCharacterName).filter(Boolean));
+}
+
 /**
  * Builds static first-frame image_prompt (no action progression words).
  */
@@ -814,12 +834,7 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       ...getPromptContractLines('image', contractCtx),
     ].join('\n');
 
-  const knownCharacters = uniqueStrings([
-    ...(Array.isArray(opts.knownCharacters) ? opts.knownCharacters : []),
-    ...(Array.isArray(opts.allCharacters) ? opts.allCharacters : []),
-    ...(Array.isArray(opts.characterCards) ? opts.characterCards.map((c) => c?.data?.slotTag || c?.title || c?.name || '') : []),
-    ...(Array.isArray(opts.manifest?.characters) ? opts.manifest.characters.map((c) => c?.name || c?.id || '') : []),
-  ].map((n) => cleanStr(typeof n === 'string' ? n : (n?.name || '')).replace(/^@+/, '')).filter(Boolean));
+  const knownCharacters = collectKnownCharacterNames(opts);
   const listedCharacters = chars.map((c) => cleanStr(c).replace(/^@+/, '')).filter(Boolean);
   const sanitizeReport = sanitizeFramePrompt(rawBasePrompt, {
     era,
@@ -888,7 +903,7 @@ export function buildImagePrompt(shotOrBlock = {}, opts = {}) {
  * Builds timed-segment dynamic video_prompt with header, 3s segments, 【镜头N】 mapping,
  * and BGM / SFX / emotionBeat metadata.
  */
-export function buildVideoPrompt(block = {}, built = null, opts = {}) {
+function buildVideoPromptWithSanitize(block = {}, built = null, opts = {}) {
   const data = built || buildTimedSegments(block, opts);
   const headerChars = uniqueStrings(
     data.shots.flatMap((s) => s.characters).concat((block.characters || []).map((c) => normalizeAtRef(typeof c === 'string' ? c : (c?.name || ''))))
@@ -968,7 +983,22 @@ export function buildVideoPrompt(block = {}, built = null, opts = {}) {
     contextText: [primaryScene, ...data.shots.map((s) => s.action)].filter(Boolean).join(' '),
   }));
 
-  return lines.join('\n');
+  const rawVideoPrompt = lines.join('\n');
+  const knownCharacters = collectKnownCharacterNames(opts);
+  const listedCharacters = headerChars.map((c) => cleanStr(c).replace(/^@+/, '')).filter(Boolean);
+  const videoSanitize = sanitizeFramePrompt(rawVideoPrompt, {
+    era,
+    contextText: [primaryScene, ...data.shots.map((s) => s.action)].filter(Boolean).join(' '),
+    stripModernProps: opts.stripModernProps,
+    knownCharacters: opts.disableUnlistedStrip ? [] : knownCharacters,
+    listedCharacters: opts.disableUnlistedStrip ? undefined : listedCharacters,
+    stripSceneAppearance: opts.stripSceneAppearance,
+  });
+  return { video_prompt: videoSanitize.text, sanitizeReport: videoSanitize };
+}
+
+export function buildVideoPrompt(block = {}, built = null, opts = {}) {
+  return buildVideoPromptWithSanitize(block, built, opts).video_prompt;
 }
 
 /**
@@ -987,7 +1017,9 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
 
   const lockResult = buildImagePromptWithLocks(block, opts);
   const image_prompt = lockResult.image_prompt;
-  const video_prompt = buildVideoPrompt(block, built, opts);
+  const videoRes = buildVideoPromptWithSanitize(block, built, opts);
+  const video_prompt = videoRes.video_prompt;
+  const videoSanitizeReport = videoRes.sanitizeReport;
 
   const generatedDialogues = built.shots.map((s) => s.dialogue).filter(Boolean);
   const complianceText = [image_prompt, video_prompt].join('\n');
@@ -1128,6 +1160,7 @@ export function generateHuobaoDualPrompts(block = {}, opts = {}) {
     video_prompt,
     photographyParams: lockResult.photographyParams,
     sanitizeReport: lockResult.sanitizeReport,
+    videoSanitizeReport,
     contractValidation: {
       ok: contractWarnings.length === 0,
       image: imageContractValidation,

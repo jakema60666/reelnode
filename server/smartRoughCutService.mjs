@@ -28,6 +28,12 @@ import {
   loadTimelineEditorState,
   saveTimelineEditorState,
 } from './timelineExport.mjs';
+import {
+  resolveSafeProjectInput,
+  resolveTrustedMediaBinary,
+  hasUntrustedExplicitBinary,
+} from './episodeRenderer.mjs';
+import { assertSafeSegment } from './securityR2.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -82,11 +88,65 @@ function validateSilenceParams(body = {}) {
   return { ok: true };
 }
 
+function isInsideRootDir(candidate, root) {
+  const normRoot = path.resolve(root);
+  const normCand = path.resolve(candidate);
+  const rel = path.relative(normRoot, normCand);
+  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function checkRoughCutSymlinkEscape(candidate, root) {
+  const normRoot = path.resolve(root);
+  const realRoot = fs.existsSync(normRoot) ? fs.realpathSync(normRoot) : normRoot;
+  const normCand = path.resolve(candidate);
+  const rel = path.relative(normRoot, normCand);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+  }
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : [];
+  let cur = normRoot;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    let lst;
+    try {
+      lst = fs.lstatSync(cur);
+    } catch {
+      break;
+    }
+    if (lst.isSymbolicLink()) {
+      let target = cur;
+      const seen = new Set();
+      let escaped = false;
+      for (let depth = 0; depth < 16; depth += 1) {
+        if (seen.has(target)) { escaped = true; break; }
+        seen.add(target);
+        let tStat;
+        try { tStat = fs.lstatSync(target); } catch { break; }
+        if (!tStat.isSymbolicLink()) {
+          try { target = fs.realpathSync(target); } catch { /* leave as resolved */ }
+          break;
+        }
+        let link;
+        try { link = fs.readlinkSync(target); } catch { escaped = true; break; }
+        target = path.isAbsolute(link) ? path.resolve(link) : path.resolve(path.dirname(target), link);
+      }
+      if (escaped || (target !== realRoot && !isInsideRootDir(target, realRoot))) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      cur = target;
+    }
+  }
+  return { ok: true };
+}
+
 /**
  * Detect silence intervals via real FFmpeg silencedetect (when `filePath` is provided)
  * or deterministically from `rmsFrames` / `silenceIntervals`.
+ *
+ * When `opts.dataDir` or `opts.strictSandbox` is supplied (HTTP routes MUST pass these),
+ * `filePath` is strictly sandboxed inside `<dataDir>/projects/<projectId>/` with symlink checks.
  */
-export async function detectSilenceForMedia(body = {}) {
+export async function detectSilenceForMedia(body = {}, opts = {}) {
   const paramCheck = validateSilenceParams(body);
   if (!paramCheck.ok) return paramCheck;
 
@@ -94,35 +154,140 @@ export async function detectSilenceForMedia(body = {}) {
   const filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
 
   if (filePath) {
-    const resolved = path.resolve(filePath);
-    if (!fs.existsSync(resolved)) {
+    if (filePath.includes('\0') || /[\r\n]/.test(filePath)) {
       return {
         ok: false,
-        status: 404,
-        error: `MEDIA_FILE_NOT_FOUND: ${filePath}`,
-        retryHint: '请检查音视频文件路径是否存在且可读，或改用 rmsFrames / silenceIntervals 纯函数检测路径。',
-      };
-    }
-    let stat;
-    try {
-      stat = fs.statSync(resolved);
-    } catch (err) {
-      return {
-        ok: false,
-        status: 400,
-        error: `MEDIA_FILE_STAT_FAILED: ${err.message}`,
-      };
-    }
-    if (!stat.isFile() || stat.size === 0) {
-      return {
-        ok: false,
-        status: 400,
-        error: `MEDIA_FILE_INVALID_OR_EMPTY: ${filePath}`,
-        retryHint: '输入文件为空或不是常规文件。',
+        status: 403,
+        error: 'PATH_TRAVERSAL_BLOCKED',
+        retryHint: '输入路径包含非法字符，已被沙箱拦截。',
       };
     }
 
-    const ffmpegBin = String(body.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+    const requestedFfmpeg = opts.ffmpegBin !== undefined ? opts.ffmpegBin : body.ffmpegBin;
+    if (hasUntrustedExplicitBinary(requestedFfmpeg, 'ffmpeg')) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'FFMPEG_NOT_AVAILABLE',
+        retryHint: '显式传入的 ffmpegBin 不受信任，已按 fail-closed 拒绝。',
+      };
+    }
+
+    const strictSandbox = opts.strictSandbox === true || (!opts.dataDir && body.strictSandbox === true);
+    const dataDir = opts.dataDir || null;
+    let resolved = path.resolve(filePath);
+
+    if (strictSandbox || dataDir) {
+      if (!dataDir) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'PATH_TRAVERSAL_BLOCKED',
+          retryHint: '缺少沙箱数据目录配置，拒绝读取外部文件。',
+        };
+      }
+      const rawProjectId = opts.projectId !== undefined ? opts.projectId : (body.projectId || 'default');
+      const pCheck = assertSafeSegment(String(rawProjectId));
+      if (!pCheck.ok) {
+        return { ok: false, status: 400, error: pCheck.error };
+      }
+      if (/^[a-zA-Z]:/.test(filePath)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'PATH_TRAVERSAL_BLOCKED',
+          retryHint: '路径越界被拒绝。',
+        };
+      }
+      const projectRoot = path.resolve(dataDir, 'projects', pCheck.value);
+      const candidate = path.isAbsolute(filePath)
+        ? path.resolve(filePath)
+        : path.resolve(projectRoot, filePath);
+
+      if (!isInsideRootDir(candidate, projectRoot)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'PATH_TRAVERSAL_BLOCKED',
+          retryHint: 'filePath 越界或跨项目访问已被沙箱拦截，仅允许项目目录内文件。',
+        };
+      }
+
+      const symCheck = checkRoughCutSymlinkEscape(candidate, projectRoot);
+      if (!symCheck.ok) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'PATH_TRAVERSAL_BLOCKED',
+          retryHint: '检测到符号链接越界，已被沙箱拦截。',
+        };
+      }
+
+      if (!fs.existsSync(projectRoot)) {
+        return {
+          ok: false,
+          status: 404,
+          error: `MEDIA_FILE_NOT_FOUND: ${filePath}`,
+          retryHint: '请检查项目目录与音视频文件路径是否存在且可读。',
+        };
+      }
+
+      const checked = resolveSafeProjectInput(dataDir, pCheck.value, filePath);
+      if (!checked.ok) {
+        if (checked.error === 'PATH_TRAVERSAL_BLOCKED') {
+          return {
+            ok: false,
+            status: 403,
+            error: 'PATH_TRAVERSAL_BLOCKED',
+            retryHint: 'filePath 越界、穿越或符号链接逃逸已被拦截。',
+          };
+        }
+        if (checked.error === 'INPUT_FILE_NOT_FOUND' || checked.error === 'PROJECT_DIR_NOT_FOUND') {
+          return {
+            ok: false,
+            status: 404,
+            error: `MEDIA_FILE_NOT_FOUND: ${filePath}`,
+            retryHint: '请检查音视频文件路径是否存在且可读，或改用 rmsFrames / silenceIntervals 纯函数检测路径。',
+          };
+        }
+        return {
+          ok: false,
+          status: checked.status || 400,
+          error: `MEDIA_FILE_INVALID_OR_EMPTY: ${filePath}`,
+          retryHint: '输入文件为空或不是常规文件。',
+        };
+      }
+      resolved = checked.path;
+    } else {
+      if (!fs.existsSync(resolved)) {
+        return {
+          ok: false,
+          status: 404,
+          error: `MEDIA_FILE_NOT_FOUND: ${filePath}`,
+          retryHint: '请检查音视频文件路径是否存在且可读，或改用 rmsFrames / silenceIntervals 纯函数检测路径。',
+        };
+      }
+      let stat;
+      try {
+        stat = fs.statSync(resolved);
+      } catch (err) {
+        return {
+          ok: false,
+          status: 400,
+          error: `MEDIA_FILE_STAT_FAILED: ${err.message}`,
+        };
+      }
+      if (!stat.isFile() || stat.size === 0) {
+        return {
+          ok: false,
+          status: 400,
+          error: `MEDIA_FILE_INVALID_OR_EMPTY: ${filePath}`,
+          retryHint: '输入文件为空或不是常规文件。',
+        };
+      }
+    }
+
+    const ffmpegBin = resolveTrustedMediaBinary(requestedFfmpeg, 'ffmpeg');
     const filter = `silencedetect=noise=${params.silenceThresholdDb}dB:d=${params.minSilenceSec}`;
     const args = ['-hide_banner', '-nostats', '-i', resolved, '-af', filter, '-f', 'null', '-'];
 

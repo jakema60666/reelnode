@@ -73,6 +73,7 @@ import {
   getShotLightingPresets,
   applyShotLightingPreset,
   clearShotLightingPreset,
+  batchInferShotPhotographyParams,
 } from './lightingPresets.mjs';
 import {
   getWardrobeStateResponse,
@@ -1408,42 +1409,35 @@ const server = http.createServer(async (req, res) => {
       if (!body || typeof body !== 'object' || !Array.isArray(body.shots)) {
         return sendJson(res, 400, { ok: false, error: 'INVALID_SHOTS: shots 必须是数组' });
       }
-      const overwrite = body.overwrite === true;
-      const results = [];
       for (let i = 0; i < body.shots.length; i += 1) {
         const rawShot = body.shots[i];
         if (!rawShot || typeof rawShot !== 'object' || Array.isArray(rawShot)) {
           return sendJson(res, 400, { ok: false, error: `INVALID_SHOT_AT_${i}: 每个分镜必须是对象` });
         }
-        const inferInput = overwrite
-          ? {
-              ...rawShot,
-              lighting_style: '',
-              lighting: '',
-              depth_of_field: '',
-              depthOfField: '',
-              movement: '',
-            }
-          : rawShot;
-        const photographyParams = inferPhotographyParams(inferInput);
-        const mergedShot = { ...rawShot };
-        const applyField = (key, altKey) => {
-          const cur = typeof mergedShot[key] === 'string' ? mergedShot[key].trim() : '';
-          const curAlt = altKey && typeof mergedShot[altKey] === 'string' ? mergedShot[altKey].trim() : '';
-          const hasManual = Boolean(cur || curAlt);
-          const inferredVal = typeof photographyParams?.[key] === 'string' ? photographyParams[key].trim() : '';
-          if (overwrite) {
-            if (inferredVal) mergedShot[key] = inferredVal;
-          } else if (!hasManual && inferredVal) {
-            mergedShot[key] = inferredVal;
-          }
-        };
-        applyField('lighting_style', 'lighting');
-        applyField('depth_of_field', 'depthOfField');
-        applyField('movement', null);
-        results.push({ index: i, photographyParams, shot: mergedShot });
       }
-      return sendJson(res, 200, { ok: true, results });
+      const overwrite = body.overwrite === true;
+      const inferredBatch = batchInferShotPhotographyParams(body.shots, { overwrite });
+      const results = inferredBatch.results.map((item, i) => {
+        const rawShot = body.shots[i];
+        const mergedShot = { ...rawShot };
+        if (item.lighting_style) mergedShot.lighting_style = item.lighting_style;
+        if (item.depth_of_field) mergedShot.depth_of_field = item.depth_of_field;
+        if (item.movement) mergedShot.movement = item.movement;
+        return {
+          ...item,
+          index: i,
+          photographyParams: {
+            lighting_style: item.lighting_style,
+            depth_of_field: item.depth_of_field,
+            movement: item.movement,
+            inferred: item.inferred,
+            sources: item.sources,
+            matchedRules: item.matchedRules,
+          },
+          shot: mergedShot,
+        };
+      });
+      return sendJson(res, 200, { ...inferredBatch, results });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -1997,7 +1991,17 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/timeline/rough-cut/detect-silence' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const out = await detectSilenceForMedia(body);
+      const safeBody = body && typeof body === 'object' ? { ...body } : {};
+      delete safeBody.ffmpegBin;
+      delete safeBody.ffprobeBin;
+      delete safeBody.dataDir;
+      delete safeBody.strictSandbox;
+      const projectId = String(safeBody.projectId || url.searchParams.get('projectId') || 'default');
+      const out = await detectSilenceForMedia(safeBody, {
+        dataDir: config.dataDir,
+        projectId,
+        strictSandbox: true,
+      });
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -2534,26 +2538,37 @@ const server = http.createServer(async (req, res) => {
     } catch {
       return sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT_ID' });
     }
-    const plan = planProjectArchiveExport(config.dataDir, rawId, {
-      allowEmptyMedia: url.searchParams.get('allowEmptyMedia') === '1',
-    });
-    if (!plan.ok) {
-      return sendJson(res, plan.status || 400, plan);
+    const idCheck = assertSafeSegment(rawId);
+    if (!idCheck.ok) {
+      return sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT_ID', detail: idCheck.error });
     }
-    res.writeHead(200, {
-      'Content-Type': 'application/zip',
-      'Content-Disposition': `attachment; filename="${plan.projectId}.reelnode.zip"`,
-      'X-Reelnode-Archive-Format': ARCHIVE_FORMAT,
-      'Cache-Control': 'no-store',
-    });
     try {
-      const out = await exportProjectArchiveToStream(config.dataDir, plan.projectId, res, { _plan: plan });
-      if (!out.ok) {
-        res.destroy(new Error(out.message || out.error));
-        return;
-      }
-      return res.end();
+      await withProjectLock(lockDir, idCheck.value, async () => {
+        const plan = planProjectArchiveExport(config.dataDir, idCheck.value, {
+          allowEmptyMedia: url.searchParams.get('allowEmptyMedia') === '1',
+        });
+        if (!plan.ok) {
+          sendJson(res, plan.status || 400, plan);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${plan.projectId}.reelnode.zip"`,
+          'X-Reelnode-Archive-Format': ARCHIVE_FORMAT,
+          'Cache-Control': 'no-store',
+        });
+        const out = await exportProjectArchiveToStream(config.dataDir, plan.projectId, res, { _plan: plan });
+        if (!out.ok) {
+          res.destroy(new Error(out.message || out.error));
+          return;
+        }
+        res.end();
+      });
+      return;
     } catch (err) {
+      if (!res.headersSent) {
+        return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+      }
       res.destroy(err);
       return;
     }

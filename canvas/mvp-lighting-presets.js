@@ -229,7 +229,7 @@
     }
   }
 
-  function saveLocal(shotsMap) {
+  function saveLocalPresets(shotsMap) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         version: 1,
@@ -240,6 +240,13 @@
     } catch (_e) { /* ignore quota errors */ }
   }
 
+  function saveLocal(shotsMap) {
+    saveLocalPresets(shotsMap);
+    if (typeof window !== 'undefined' && typeof window.saveLocal === 'function') {
+      try { window.saveLocal(); } catch (_e) { /* ignore canvas persist errors */ }
+    }
+  }
+
   function getShotCatalog() {
     var list = [];
     var seen = {};
@@ -247,11 +254,19 @@
       state.nodes.forEach(function (n) {
         if (!n || n.type !== 'script') return;
         var sid = String(n.id);
+        var d = n.data && typeof n.data === 'object' ? n.data : {};
         seen[sid] = true;
         list.push({
           shotId: sid,
           title: (n.title || sid),
-          basePrompt: stripLightingBlock((n.data && (n.data.prompt || n.data.text || n.data.description)) || n.title || ''),
+          basePrompt: stripLightingBlock((d.prompt || d.text || d.description) || n.title || ''),
+          atmosphere: String(d.atmosphere || '').trim(),
+          shotType: String(d.shotType || d.shot_type || d.shotSize || '').trim(),
+          camera: String(d.camera || '').trim(),
+          movement: String(d.movement || '').trim(),
+          timeOfDay: String(d.timeOfDay || d.time || '').trim(),
+          lighting_style: String(d.lighting_style || d.lighting || '').trim(),
+          depth_of_field: String(d.depth_of_field || d.depthOfField || '').trim(),
         });
       });
     }
@@ -641,31 +656,51 @@
 
   function applyBatchInferResults(results) {
     var updatedCount = 0;
+    var catalog = getShotCatalog();
     (Array.isArray(results) ? results : []).forEach(function (item) {
-      if (!item || !item.shotId) return;
-      var sid = String(item.shotId);
+      if (!item || typeof item !== 'object') return;
+      var legacyShot = item.shot && typeof item.shot === 'object' ? item.shot : null;
+      var legacyParams = item.photographyParams && typeof item.photographyParams === 'object' ? item.photographyParams : null;
+      var rawShotId = item.shotId || (legacyShot && (legacyShot.shotId || legacyShot.id)) || '';
+      if (!rawShotId && typeof item.index === 'number' && catalog[item.index]) {
+        rawShotId = catalog[item.index].shotId;
+      }
+      if (!rawShotId) return;
+      var sid = String(rawShotId);
+      var rawL = item.lighting_style || (legacyParams && legacyParams.lighting_style) || (legacyShot && legacyShot.lighting_style) || '';
+      var rawD = item.depth_of_field || (legacyParams && legacyParams.depth_of_field) || (legacyShot && legacyShot.depth_of_field) || '';
+      var rawM = item.movement || (legacyParams && legacyParams.movement) || (legacyShot && legacyShot.movement) || '';
       var prev = ui.shotsMap[sid] || { shotId: sid };
+      var nextL = prev.lighting_style || rawL || '';
+      var nextD = prev.depth_of_field || rawD || '';
+      var nextM = prev.movement || rawM || '';
+      var mapChanged = (!prev.lighting_style && Boolean(rawL))
+        || (!prev.depth_of_field && Boolean(rawD))
+        || (!prev.movement && Boolean(rawM));
+      var nodeChanged = false;
       var next = Object.assign({}, prev, {
         shotId: sid,
-        lighting_style: prev.lighting_style || item.lighting_style || '',
-        depth_of_field: prev.depth_of_field || item.depth_of_field || '',
-        movement: prev.movement || item.movement || '',
+        lighting_style: nextL,
+        depth_of_field: nextD,
+        movement: nextM,
         inferredAt: new Date().toISOString(),
       });
-      ui.shotsMap[sid] = next;
       if (typeof state !== 'undefined' && state && Array.isArray(state.nodes)) {
         for (var i = 0; i < state.nodes.length; i += 1) {
           var n = state.nodes[i];
           if (String(n.id) === sid) {
             n.data = n.data || {};
-            if (!n.data.lighting_style && next.lighting_style) n.data.lighting_style = next.lighting_style;
-            if (!n.data.depth_of_field && next.depth_of_field) n.data.depth_of_field = next.depth_of_field;
-            if (!n.data.movement && next.movement) n.data.movement = next.movement;
+            if (!n.data.lighting_style && next.lighting_style) { n.data.lighting_style = next.lighting_style; nodeChanged = true; }
+            if (!n.data.depth_of_field && next.depth_of_field) { n.data.depth_of_field = next.depth_of_field; nodeChanged = true; }
+            if (!n.data.movement && next.movement) { n.data.movement = next.movement; nodeChanged = true; }
             break;
           }
         }
       }
-      updatedCount += 1;
+      if (mapChanged || nodeChanged) {
+        ui.shotsMap[sid] = next;
+        updatedCount += 1;
+      }
     });
     saveLocal(ui.shotsMap);
     return updatedCount;
@@ -679,9 +714,13 @@
         shotId: s.shotId,
         title: s.title,
         description: s.basePrompt || '',
-        lighting_style: prev.lighting_style || '',
-        depth_of_field: prev.depth_of_field || '',
-        movement: prev.movement || '',
+        atmosphere: s.atmosphere || '',
+        shotType: s.shotType || '',
+        camera: s.camera || '',
+        timeOfDay: s.timeOfDay || '',
+        lighting_style: prev.lighting_style || s.lighting_style || '',
+        depth_of_field: prev.depth_of_field || s.depth_of_field || '',
+        movement: prev.movement || s.movement || '',
       };
     });
     var localFallback = function () {
@@ -837,6 +876,8 @@
     },
     composePrompt: composePrompt,
     inferPhotographyParams: inferPhotographyParamsLocal,
+    applyBatchInferResults: applyBatchInferResults,
     batchInfer: batchInferShots,
+    getShotCatalog: getShotCatalog,
   };
 })();

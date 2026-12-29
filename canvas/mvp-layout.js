@@ -26,6 +26,7 @@ const DEFAULT_NODE_HEIGHTS = {
   timeline: 230,
   character_card: 380,
   scene_card: 410,
+  prop_card: 340,
   turnaround_4: 320,
   anchor_grid: 320,
 };
@@ -61,7 +62,7 @@ function getSwimlaneColumnId(nodeOrType) {
   const textHint = isObj ? `${nodeOrType.title || ''} ${data.slotTag || ''} ${data.mode || ''} ${data.kind || ''}` : '';
 
   if (type === 'character_card' || type === 'turnaround_4') return 'character';
-  if (type === 'scene_card') return 'scene';
+  if (type === 'scene_card' || type === 'prop_card') return 'scene';
   if (type === 'anchor_grid') {
     if (data.mode === 'scene' || data.kind === 'scene' || /场景|scene|9宫格|九宫格/i.test(textHint)) {
       return 'scene';
@@ -335,7 +336,7 @@ function applySwimlaneLayout({ recordHistory = true, silent = false } = {}) {
   });
   renderSwimlanes();
   renderGroups();
-  renderNodes();
+  renderNodes({ preserveFocus: true });
   renderEdges();
   fitCanvasView(measured.lanes);
   renderMinimap();

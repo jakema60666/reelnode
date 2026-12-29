@@ -1069,7 +1069,9 @@ function stripQuotedDialogueFromText(text, field, warnings, strippedTerms) {
     .replace(/[（(]\s*[)）]/g, '')
     .replace(/[，,、；;]{2,}/g, '，')
     .replace(/^[，,、；;\s：:]+|[，,、；;\s：:]+$/g, '')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
     .trim();
 }
 
@@ -1132,7 +1134,9 @@ function stripNamesFromText(text, namedEntries, field, warnings, strippedTerms) 
     .replace(/[（(]\s*[)）]/g, '')
     .replace(/[，,、；;]{2,}/g, '，')
     .replace(/^[，,、；;\s的]+|[，,、；;\s]+$/g, '')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
     .trim();
 }
 
@@ -1351,7 +1355,10 @@ export function stripModernPropBoilerplate(text = '') {
   out = out
     .replace(/[，,、；;]{2,}/g, '，')
     .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
   return { text: out, removed: uniqueStrings(removed) };
 }
@@ -1677,14 +1684,14 @@ export function buildLastFramePrompt(shot = {}, opts = {}) {
 
 const PROP_REAL_SCALE_RE = /(?:道具.{0,16}(?:真实.{0,6}比例|真实尺寸|物理尺寸|物理尺度|尺寸比例)|真实物理尺寸比例|真实物理尺度|真实尺寸比例)/;
 const SECONDARY_ELEMENT_RE = /(?:次要元素|背景物件|次要物件).{0,16}(?:不抢|克制|弱化|不压过|主次分明)/;
-const ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)|\bno\s+(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b/i;
+const ANTI_SPLIT_NEG_RE = /(?:禁止|严禁|无|避免|防).{0,12}(?:分屏|拼贴|多宫格|宫格|拼版|边框)|\bno\s+(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b|negative\s*prompt\s*:[^\n]*\b(?:split\s+panels?|side-by-side(?:\s+layout)?|collage|diptych|triptych|grid\s+layout|multiple\s+panels|comparison\s+view|composite\s+image)\b/i;
 const ANTI_SPLIT_TERMS = ['分屏', '拼贴', '多宫格', '边框'];
 const ANTI_SPLIT_EN_TERMS = [
   'split panel', 'side-by-side', 'collage', 'diptych', 'triptych',
   'grid layout', 'multiple panels', 'comparison view', 'composite image', 'two images in one frame',
 ];
 const REF_ONLY_RE = /(?:\[图\s*(?:N|\d+)\]|图\s*(?:N|\d+)|参考图|\{\{\s*ref\s*(?:N|\d+)\s*\}\}).{0,20}(?:只作|仅作|仅用于|不拼版|不拼贴|参考|only\s+as\s+ref|for\s+reference|no\s+collage|no\s+split)/i;
-const EN_NO_SPLIT_PANELS_RE = /\bno\s+split\s+panels?\b/i;
+const EN_NO_SPLIT_PANELS_RE = /(?:\bno\s+split\s+panels?\b|negative\s*prompt\s*:[^\n]*\bsplit\s+panels?\b)/i;
 const FIRST_TO_LAST_EVO_RE = /(?:首帧\s*(?:→|->|到|至)\s*尾帧|从首帧.{0,20}尾帧).{0,24}(?:运镜|演化|过渡|衔接|连续)|运镜演化/;
 const MOTION_CONT_RE = /(?:连续|连贯|衔接)/;
 const ANTI_FREEZE_CUT_RE = /(?:防定格|禁止定格|严禁定格|不定格|防跳切|禁止跳切|严禁跳切|不跳切|防冻结)/;
@@ -1814,7 +1821,7 @@ export function validatePromptContracts(text = '', opts = {}) {
  * ------------------------------------------------------------------------- */
 
 const PROTECTED_BLOCK_RE = /\[\[(?:CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK):[\s\S]*?\]\]/gi;
-const SANITIZE_HEADER_SKIP_RE = /^(?:\[首帧静态画面|\[尾帧静态画面|出场人物：|画面约束：|道具真实比例铁律|多参考图防分屏|首帧→尾帧运镜演化|BGM：|音效：|情绪落点：|镜头映射：)/;
+const SANITIZE_HEADER_SKIP_RE = /^(?:\[首帧静态画面|\[尾帧静态画面|出场人物：|画面约束：|道具真实比例铁律|多参考图防分屏|首帧→尾帧运镜演化|时间分段：|BGM：|音效：|情绪落点：|镜头映射：)/;
 const SANITIZE_SCENE_LINE_RE = /^(?:场景锚点：|场景描述：|场景：|背景：)/;
 
 const ORPHAN_POSITION_CLAUSE_RE = /^(?:画面|镜头)?(?:左侧|右侧|左边|右边|前景|后景|中央|角落|身旁|身侧|身后|对面|一旁|其旁|他身旁|她身旁)(?:站着|坐着|立着|蹲着|跪着|倚着|靠着|伫立着|站立着|另有)(?:的)?(?:一人|身影|模糊人影)?[。；，、]?$/;
@@ -1968,12 +1975,18 @@ export function stripOrphanPositionClauses(text = '', opts = {}) {
 
 /**
  * Strips human appearance/clothing fragments that leak into scene-scoped lines
- * (or the entire text when target === 'scene' / stripSceneAppearance === true).
+ * (or the entire text when target === 'scene' / sceneOnly === true).
+ * When stripSceneAppearance === false, disables stripping completely.
+ * When stripSceneAppearance === true (without target === 'scene'), still only
+ * strips scene-scoped lines so non-scene lines (出场人物/首帧画面) are preserved.
  * Never touches [[CHAR_LOCK]] or character lines.
  */
 export function stripSceneAppearanceFragments(text = '', opts = {}) {
+  if (opts && opts.stripSceneAppearance === false) {
+    return { text: String(text ?? ''), hits: [], removed: [] };
+  }
   const { shielded, blocks, tag } = shieldProtectedBlocks(text);
-  const wholeScene = opts.target === 'scene' || opts.sceneOnly === true || opts.stripSceneAppearance === true;
+  const wholeScene = opts.target === 'scene' || opts.sceneOnly === true;
   const hits = [];
   const removed = [];
 

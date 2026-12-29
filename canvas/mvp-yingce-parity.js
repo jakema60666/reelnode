@@ -37,8 +37,26 @@
   let lastBackendError = '';
 
   function getBackendBaseUrl() {
+    const fn = (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function')
+      ? window.getSafeLocalBackendBase
+      : (typeof getSafeLocalBackendBase === 'function' ? getSafeLocalBackendBase : null);
+    if (fn) return fn({ allowEmpty: true, silent: false });
     const inp = document.getElementById('sseBackendUrl');
-    return ((inp && inp.value.trim()) || '').replace(/\/+$/, '');
+    const raw = (inp && inp.value.trim()) || '';
+    if (!raw) return '';
+    const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+    try {
+      const u = new URL(raw);
+      const ok = (u.protocol === 'http:' || u.protocol === 'https:')
+        && [loopbackIpv4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+      if (!ok) {
+        if (typeof toast === 'function') toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+        return '';
+      }
+      return raw.replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
   }
 
   function safeHtml(s) {
@@ -480,13 +498,48 @@
       return bridgeReceipts;
     }
     try {
-      const pid = encodeURIComponent((typeof state === 'object' && state && state.projectId) || 'default');
+      const pid = encodeURIComponent((typeof window !== 'undefined' && typeof window.getCurrentProjectId === 'function') ? window.getCurrentProjectId() : ((typeof state === 'object' && state && state.projectId) || 'default'));
       const r = await fetch(`${base}/api/bridge/receipts?projectId=${pid}`);
       const data = await r.json().catch(() => ({}));
       if (!r.ok || data.ok === false) {
         throw new Error(data.message || data.error || `HTTP ${r.status}`);
       }
-      bridgeReceipts = Array.isArray(data.receipts) ? data.receipts : (Array.isArray(data.items) ? data.items : []);
+      const rawReceipts = Array.isArray(data.receipts)
+        ? data.receipts
+        : (Array.isArray(data.items)
+          ? data.items
+          : (data.ledger && Array.isArray(data.ledger.receipts) ? data.ledger.receipts : []));
+      const rawInFlightSrc = data.inFlight !== undefined
+        ? data.inFlight
+        : (data.ledger ? data.ledger.inFlight : null);
+      const rawInFlight = Array.isArray(rawInFlightSrc)
+        ? rawInFlightSrc
+        : (rawInFlightSrc && typeof rawInFlightSrc === 'object' ? Object.values(rawInFlightSrc) : []);
+      const merged = [];
+      const byReceiptId = new Map();
+      rawReceipts.forEach((rec) => {
+        if (!rec || typeof rec !== 'object') return;
+        const rid = String(rec.receiptId || rec.id || '').trim();
+        const entry = { ...rec };
+        if (rid) byReceiptId.set(rid, entry);
+        merged.push(entry);
+      });
+      rawInFlight.forEach((inf) => {
+        if (!inf || typeof inf !== 'object') return;
+        const rid = String(inf.receiptId || inf.id || '').trim();
+        if (rid && byReceiptId.has(rid)) {
+          const existing = byReceiptId.get(rid);
+          if (!existing.status && !existing.settledStatus) existing.status = 'in_flight';
+          existing.inFlight = true;
+          if (!existing.targetId && inf.targetId) existing.targetId = inf.targetId;
+          if (!existing.jobId && inf.jobId) existing.jobId = inf.jobId;
+        } else {
+          const entry = { ...inf, status: inf.status || 'in_flight', inFlight: true };
+          if (rid) byReceiptId.set(rid, entry);
+          merged.push(entry);
+        }
+      });
+      bridgeReceipts = merged;
       bridgeReceiptsError = '';
       renderQueuePanel();
       return bridgeReceipts;
@@ -506,7 +559,7 @@
       return { ok: false, error: 'OFFLINE' };
     }
     try {
-      const pid = (typeof state === 'object' && state && state.projectId) || 'default';
+      const pid = (typeof window !== 'undefined' && typeof window.getCurrentProjectId === 'function') ? window.getCurrentProjectId() : ((typeof state === 'object' && state && state.projectId) || 'default');
       const r = await fetch(`${base}/api/bridge/receipts/${encodeURIComponent(rid)}/settle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1447,7 +1500,10 @@
     if (btnQueue && drawerQueue) {
       btnQueue.addEventListener('click', () => {
         drawerQueue.classList.toggle('open');
-        if (drawerQueue.classList.contains('open')) refreshQueue();
+        if (drawerQueue.classList.contains('open')) {
+          refreshQueue();
+          refreshBridgeReceipts();
+        }
       });
     }
     if (btnCloseQueue && drawerQueue) btnCloseQueue.addEventListener('click', () => drawerQueue.classList.remove('open'));

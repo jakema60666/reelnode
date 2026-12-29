@@ -242,6 +242,7 @@ function buildVideoBody(body, node) {
         <button type="button" class="node-icon-btn nodrag" data-act="copy-last-frame-prompt" style="width:auto;padding:0 4px;font-size:9.5px;">复制</button>
       </div>
       <div style="white-space:pre-wrap;max-height:72px;overflow:auto;">${escapeHtml(node.data.lastFramePrompt)}</div>
+      ${node.data.lastFramePhotographyParams ? `<div class="last-frame-photo-params" data-last-frame-photo="1" style="margin-top:3px;padding-top:3px;border-top:1px solid rgba(56,189,248,0.2);color:#bae6fd;font-size:9px;white-space:pre-wrap;">摄影参数：${escapeHtml(typeof node.data.lastFramePhotographyParams === 'string' ? node.data.lastFramePhotographyParams : JSON.stringify(node.data.lastFramePhotographyParams))}</div>` : ''}
     </div>` : ''}
   `;
   const box = body.querySelector('.media-box');
@@ -419,48 +420,167 @@ function buildVideoBody(body, node) {
   });
 }
 
-async function generateLastFramePromptForNode(node) {
-  if (!node) return null;
-  node.data = node.data || {};
-  const payload = {
-    shot: {
-      id: node.id,
-      movement: node.data.move || 'push',
-      durationSec: Number(node.data.duration) || 4,
-      image_prompt: node.data.prompt || node.data.refinePrompt || node.title || '',
-      action: node.data.caption || node.data.refinePrompt || '',
-    },
-    movement: node.data.move || 'push',
-    durationSec: Number(node.data.duration) || 4,
-    firstFramePrompt: node.data.prompt || node.data.refinePrompt || '',
+function _resolveSafeLocalBaseForNodes() {
+  const fn = (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function')
+    ? window.getSafeLocalBackendBase
+    : (typeof getSafeLocalBackendBase === 'function' ? getSafeLocalBackendBase : null);
+  if (fn) return fn({ silent: false });
+  const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+  const isLoop = (raw) => {
+    try {
+      const u = new URL(String(raw || '').trim());
+      return (u.protocol === 'http:' || u.protocol === 'https:')
+        && [loopbackIpv4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+    } catch { return false; }
   };
   const sseInput = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
   const rawBase = (sseInput && sseInput.value && sseInput.value.trim()) || '';
-  const base = rawBase
-    ? rawBase.replace(/\/+$/, '')
-    : (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)
-      ? window.location.origin
-      : `http://${['127', '0', '0', '1'].join('.')}:8787`);
+  if (rawBase) {
+    if (!isLoop(rawBase)) {
+      if (typeof toast === 'function') toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      return '';
+    }
+    return rawBase.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
+    const origin = String(window.location.origin || '').replace(/\/+$/, '');
+    if (origin && isLoop(origin)) return origin;
+    if (origin) {
+      if (typeof toast === 'function') toast(`⚠ 已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      return '';
+    }
+  }
+  return `http://${loopbackIpv4}:8787`;
+}
+
+function _collectConnectedLastFrameContext(node) {
+  const d = (node && node.data) || {};
+  let refNodes = [];
+  if (typeof resolveOrderedReferencesForNode === 'function') {
+    try {
+      const ordered = resolveOrderedReferencesForNode(node.id) || [];
+      const nodesById = new Map(((typeof state === 'object' && state && Array.isArray(state.nodes)) ? state.nodes : []).map(n => [n.id, n]));
+      refNodes = ordered.map(r => (r && r.nodeId && nodesById.get(r.nodeId)) || r).filter(Boolean);
+    } catch { refNodes = []; }
+  }
+  if (!refNodes.length && typeof state === 'object' && state && Array.isArray(state.edges) && Array.isArray(state.nodes)) {
+    const nodesById = new Map(state.nodes.map(n => [n.id, n]));
+    const seen = new Set();
+    state.edges.forEach((e) => {
+      if (e && e.to === node.id && nodesById.has(e.from) && !seen.has(e.from)) {
+        seen.add(e.from);
+        refNodes.push(nodesById.get(e.from));
+      }
+    });
+  }
+  const characters = [];
+  const props = [];
+  let scene = String(d.scene || '').trim();
+  let era = String(d.era || '').trim();
+  refNodes.forEach((rn) => {
+    const rd = (rn && rn.data) || {};
+    const label = String(rd.slotTag || rn.slotTag || rn.title || rn.name || '').trim().replace(/^@+/, '');
+    const t = String(rn.type || '').toLowerCase();
+    if (!era && rd.era) era = String(rd.era).trim();
+    if (t === 'character_card' || t === 'turnaround_4') {
+      if (label && !characters.includes(label)) characters.push(label);
+    } else if (t === 'prop_card') {
+      if (label && !props.includes(label)) props.push(label);
+    } else if (t === 'scene_card' || (t === 'anchor_grid' && (rd.mode === 'scene' || rd.kind === 'scene'))) {
+      if (!scene && label) scene = label;
+    }
+  });
+  return { scene, characters, props, era, refCount: refNodes.length };
+}
+
+async function generateLastFramePromptForNode(node) {
+  if (!node) return null;
+  node.data = node.data || {};
+  const movement = node.data.move || node.data.cameraMove || 'push';
+  const durationSec = Number(node.data.duration) || 4;
+  const firstFramePrompt = String(node.data.prompt || node.data.refinePrompt || '').trim();
+  const ctx = _collectConnectedLastFrameContext(node);
+  const shot = {
+    id: node.id,
+    movement,
+    durationSec,
+    image_prompt: firstFramePrompt || node.title || '',
+    action: node.data.caption || node.data.refinePrompt || '',
+    ...(ctx.scene ? { scene: ctx.scene } : {}),
+    ...(ctx.characters.length ? { characters: ctx.characters } : {}),
+    ...(ctx.props.length ? { props: ctx.props } : {}),
+    ...(ctx.era ? { era: ctx.era } : {}),
+  };
+  const opts = {
+    movement,
+    durationSec,
+    firstFramePrompt,
+    refCount: ctx.refCount,
+    ...(ctx.scene ? { scene: ctx.scene } : {}),
+    ...(ctx.characters.length ? { characters: ctx.characters } : {}),
+    ...(ctx.props.length ? { props: ctx.props } : {}),
+    ...(ctx.era ? { era: ctx.era } : {}),
+  };
+  const payload = { shot, opts };
+  const base = _resolveSafeLocalBaseForNodes();
+  if (!base) {
+    return { ok: false, error: 'NON_LOOPBACK_BACKEND_REJECTED: 已拒绝非本机 loopback 后端地址' };
+  }
+  const applyResult = (promptText, photoParams, metaSrc, sourceLabel) => {
+    node.data.lastFramePrompt = promptText;
+    node.data.lastFramePhotographyParams = photoParams || null;
+    node.data.lastFramePromptMeta = {
+      mode: 'same_shot_first_to_last',
+      movement: metaSrc.movement || movement,
+      durationSec: metaSrc.durationSec || durationSec,
+      intensityTier: metaSrc.intensityTier || '',
+      evolutionRule: metaSrc.evolutionRule || '',
+      startCamera: metaSrc.startCamera || '',
+      endCamera: metaSrc.endCamera || '',
+      photographyParams: photoParams || null,
+      source: sourceLabel,
+    };
+    if (typeof saveLocal === 'function') saveLocal();
+    if (typeof rerenderSingleNode === 'function') {
+      if (!rerenderSingleNode(node.id)) renderNodes();
+    } else if (typeof renderNodes === 'function') renderNodes();
+  };
+  let httpStatus = 0;
   try {
     const res = await fetch(`${base}/api/prompt/last-frame`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    httpStatus = res.status || 0;
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
       throw new Error(data.error || `HTTP ${res.status}`);
     }
-    const promptText = String(data.prompt || (data.result && data.result.prompt) || '');
-    node.data.lastFramePrompt = promptText;
-    node.data.lastFramePromptMeta = { mode: 'same_shot_first_to_last', movement: data.movement || payload.movement, durationSec: data.durationSec || payload.durationSec };
-    if (typeof saveLocal === 'function') saveLocal();
-    if (typeof rerenderSingleNode === 'function') {
-      if (!rerenderSingleNode(node.id)) renderNodes();
-    } else if (typeof renderNodes === 'function') renderNodes();
+    const detail = (data.detail && typeof data.detail === 'object') ? data.detail : {};
+    const promptText = String(data.prompt || detail.prompt || (data.result && data.result.prompt) || '');
+    const photoParams = data.photographyParams || detail.photographyParams || null;
+    applyResult(promptText, photoParams, {
+      movement: detail.movement || data.movement,
+      durationSec: detail.durationSec || data.durationSec,
+      intensityTier: detail.intensityTier || data.intensityTier,
+      evolutionRule: detail.evolutionRule || data.evolutionRule,
+      startCamera: detail.startCamera || data.startCamera,
+      endCamera: detail.endCamera || data.endCamera,
+    }, 'backend');
     if (typeof toast === 'function') toast('已生成同镜首帧→尾帧提示词（可复制）');
-    return { ok: true, prompt: promptText, data };
+    return { ok: true, prompt: promptText, photographyParams: photoParams, data };
   } catch (err) {
+    const isOfflineLike = httpStatus === 0 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504;
+    const huobao = (typeof window !== 'undefined' && window.ReelNodeHuobaoPrompt) || null;
+    if (isOfflineLike && huobao && typeof huobao.buildLastFramePrompt === 'function') {
+      const localRes = huobao.buildLastFramePrompt(shot, opts);
+      const promptText = typeof localRes === 'string' ? localRes : String((localRes && localRes.prompt) || '');
+      const photoParams = (localRes && typeof localRes === 'object' && localRes.photographyParams) || null;
+      applyResult(promptText, photoParams, (localRes && typeof localRes === 'object') ? localRes : {}, 'offline_fallback');
+      if (typeof toast === 'function') toast('已使用离线规则生成同镜首帧→尾帧提示词');
+      return { ok: true, offlineFallback: true, prompt: promptText, photographyParams: photoParams, data: localRes };
+    }
     const msg = `生成尾帧提示词失败：${err && err.message ? err.message : '后端不可达'}`;
     if (typeof toast === 'function') toast(`⚠ ${msg}`);
     return { ok: false, error: msg };
@@ -1040,6 +1160,7 @@ function exportJson() {
   const payload = JSON.stringify({
     version: '1.1.0',
     app: 'ReelNode MVP',
+    projectId: typeof getCurrentProjectId === 'function' ? getCurrentProjectId() : ((state && state.projectId) || 'default'),
     exportedAt: new Date().toISOString(),
     nodes: state.nodes,
     edges: state.edges,

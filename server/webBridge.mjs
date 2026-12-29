@@ -140,6 +140,8 @@ export function getBridgeReceipts(dataDir, projectId, options = {}) {
     path: loaded.filePath,
     inFlightCount: Object.keys(loaded.ledger.inFlight || {}).length,
     receiptCount: (loaded.ledger.receipts || []).length,
+    receipts: Array.isArray(loaded.ledger.receipts) ? loaded.ledger.receipts : [],
+    inFlight: Object.values(loaded.ledger.inFlight || {}),
     ledger: loaded.ledger,
   };
 }
