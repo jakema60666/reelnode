@@ -550,7 +550,7 @@ export function buildTimedSegments(block = {}, opts = {}) {
         sh.exitAction || '结果落地：迈步走向下一处，动作进行中切出',
       ];
       const actionLine = beatPhases[Math.min(k, beatPhases.length - 1)];
-      const segSound = sh.sfx || sh.soundscape || '环境底噪持续，衣物摩擦与脚步声随动作响起';
+      const segSound = sh.sfx || sh.soundscape || cleanStr(block.sfx) || '环境底噪持续，衣物摩擦与脚步声随动作响起';
       const dialogueText = segDialogue ? `对白：“${segDialogue}”` : `声景：${segSound}`;
       const atmoText = sh.atmosphere || block.atmosphere || '环境光影稳定，空气感自然';
 

@@ -378,7 +378,8 @@ test('P1-2: mvp-reference delegates prop white-model prompt to Huobao, sanitizes
   sandbox.getSafeLocalBackendBase = (u) => { guardSaw = u; return null; };
   ctx.elements.set('sseBackendUrl', { value: `http://${LOOPBACK_IPV4}:8787` });
   const syncGuarded = await sandbox.syncReferenceNodesToBackend('c_good');
-  assert.equal(guardSaw, `http://${LOOPBACK_IPV4}:8787`);
+  assert.equal(guardSaw.rawBase, `http://${LOOPBACK_IPV4}:8787`);
+  assert.equal(guardSaw.silent, true);
   assert.equal(syncGuarded.ok, false);
   assert.equal(fetchCalled, false);
 

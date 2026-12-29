@@ -66,15 +66,16 @@ function loadBrowserHuobaoRuntime() {
 function loadBrowserLightingRuntime({ fetchImpl } = {}) {
   const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-lighting-presets.js'), 'utf8');
   const storage = {};
+  const loopbackBase = `http://${['127', '0', '0', '1'].join('.')}:8787`;
   const doc = {
     readyState: 'loading',
     addEventListener: () => {},
-    getElementById: () => null,
+    getElementById: (id) => (id === 'sseBackendUrl' ? { value: loopbackBase } : null),
     createElement: () => ({ addEventListener: () => {}, appendChild: () => {}, querySelector: () => null, querySelectorAll: () => [] }),
   };
   const win = {
     document: doc,
-    location: { protocol: 'http:' },
+    location: { protocol: 'http:', origin: loopbackBase },
   };
   const ctx = vm.createContext({
     window: win,
@@ -84,6 +85,7 @@ function loadBrowserLightingRuntime({ fetchImpl } = {}) {
       setItem: (k, v) => { storage[k] = String(v); },
     },
     fetch: fetchImpl || undefined,
+    URL,
     console,
     Math,
     Number,
@@ -360,7 +362,7 @@ test('C5: inferPhotographyParams fully consumed (lighting_style, depth_of_field,
     },
   });
   const uiBatch = await lpUi.batchInfer();
-  assert.equal(calledUrl, '/api/lighting-presets/batch-infer');
+  assert.equal(calledUrl, `http://${['127', '0', '0', '1'].join('.')}:8787/api/lighting-presets/batch-infer`);
   assert.equal(uiBatch.mode, 'server');
   assert.equal(lpUi.getState().shotsMap.shot_01.lighting_style, '霓虹冷暖');
   assert.equal(lpUi.getState().shotsMap.shot_01.depth_of_field, '浅景深');

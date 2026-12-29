@@ -134,6 +134,7 @@ test('checkH3EndpointHealth rejects userinfo @ URLs and fails gracefully when un
 
   const dead = await checkH3EndpointHealth(`http://${LOOPBACK_IPV4}:1`, {
     target: 'local_comfyui',
+    allowLocalEndpoint: true,
     timeoutMs: 400,
   });
   assert.equal(dead.ok, false);

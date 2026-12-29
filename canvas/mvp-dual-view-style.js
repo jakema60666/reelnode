@@ -225,19 +225,61 @@
     } catch (_) {}
   }
 
-  function getApiBase() {
+  function getApiBase(opts = {}) {
     const input = document.getElementById('sseBackendUrl');
     const raw = input && input.value ? input.value.trim() : '';
-    if (raw) return raw.replace(/\/+$/, '');
-    if (location.protocol === 'http:' || location.protocol === 'https:') return '';
+    const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+    const reject = (msg) => {
+      if (!opts.silent && typeof toast === 'function') toast(`⚠ ${msg}`);
+      if (opts.throwOnReject) {
+        const err = new Error(`NON_LOOPBACK_BACKEND_REJECTED: ${msg}`);
+        err.code = 'NON_LOOPBACK_BACKEND_REJECTED';
+        throw err;
+      }
+      return '';
+    };
+    const isLoop = (val) => {
+      if (typeof window !== 'undefined' && typeof window.isLoopbackOrigin === 'function') {
+        return window.isLoopbackOrigin(val);
+      }
+      try {
+        const u = new URL(String(val || '').trim());
+        return (u.protocol === 'http:' || u.protocol === 'https:')
+          && [loopbackIpv4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+      } catch {
+        return false;
+      }
+    };
+    if (raw) {
+      if (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function') {
+        return window.getSafeLocalBackendBase({
+          rawBase: raw,
+          allowEmpty: true,
+          silent: Boolean(opts.silent),
+          throwOnReject: Boolean(opts.throwOnReject),
+        });
+      }
+      if (!isLoop(raw)) {
+        return reject(`已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      }
+      return raw.replace(/\/+$/, '');
+    }
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      const origin = (typeof location.origin === 'string' && location.origin !== 'null') ? location.origin : '';
+      if (origin && !isLoop(origin)) {
+        return reject(`已拒绝非本机 loopback 来源（仅允许 localhost / ${loopbackIpv4} / ::1）`);
+      }
+      return '';
+    }
     return '';
   }
 
   async function apiJson(path, options) {
-    if (location.protocol === 'file:' && !getApiBase()) {
+    const base = getApiBase({ throwOnReject: true });
+    if (location.protocol === 'file:' && !base) {
       throw new Error('offline');
     }
-    const url = `${getApiBase()}${path}`;
+    const url = `${base}${path}`;
     const res = await fetch(url, options);
     if (!res.ok) {
       let msg = `HTTP ${res.status}`;

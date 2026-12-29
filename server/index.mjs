@@ -74,6 +74,8 @@ import {
   applyShotLightingPreset,
   clearShotLightingPreset,
   batchInferShotPhotographyParams,
+  persistBatchInferPhotographyParams,
+  validateProjectId as validateLightingProjectId,
 } from './lightingPresets.mjs';
 import {
   getWardrobeStateResponse,
@@ -1371,9 +1373,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/lighting-presets/shots' && req.method === 'GET') {
-    const projectId = url.searchParams.get('projectId') || 'default';
-    const shotId = url.searchParams.get('shotId') || '';
-    return sendJson(res, 200, getShotLightingPresets(config.dataDir, projectId, shotId));
+    try {
+      const projectId = url.searchParams.get('projectId') || 'default';
+      const shotId = url.searchParams.get('shotId') || '';
+      return sendJson(res, 200, getShotLightingPresets(config.dataDir, projectId, shotId));
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code });
+    }
   }
 
   if (url.pathname === '/api/lighting-presets/apply' && req.method === 'POST') {
@@ -1415,9 +1421,23 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 400, { ok: false, error: `INVALID_SHOT_AT_${i}: 每个分镜必须是对象` });
         }
       }
+      let targetProjectId = null;
+      if (body.projectId !== undefined && body.projectId !== null && body.projectId !== '') {
+        if (typeof body.projectId !== 'string') {
+          return sendJson(res, 400, { ok: false, error: 'INVALID_PROJECT_ID: projectId 必须是字符串', code: 'INVALID_PROJECT_ID' });
+        }
+        targetProjectId = validateLightingProjectId(body.projectId);
+      }
+      const shouldPersist = Boolean(targetProjectId && targetProjectId !== 'default');
       const overwrite = body.overwrite === true;
       const inferredBatch = batchInferShotPhotographyParams(body.shots, { overwrite });
-      const results = inferredBatch.results.map((item, i) => {
+      const persistedOut = shouldPersist
+        ? await withProjectLock(lockDir, safeLockKey('lighting_presets', targetProjectId), () =>
+            persistBatchInferPhotographyParams(config.dataDir, targetProjectId, inferredBatch.results, { overwrite })
+          )
+        : null;
+      const finalItems = persistedOut ? persistedOut.results : inferredBatch.results;
+      const results = finalItems.map((item, i) => {
         const rawShot = body.shots[i];
         const mergedShot = { ...rawShot };
         if (item.lighting_style) mergedShot.lighting_style = item.lighting_style;
@@ -1437,9 +1457,14 @@ const server = http.createServer(async (req, res) => {
           shot: mergedShot,
         };
       });
-      return sendJson(res, 200, { ...inferredBatch, results });
+      return sendJson(res, 200, {
+        ...inferredBatch,
+        persisted: shouldPersist,
+        ...(shouldPersist ? { projectId: targetProjectId, updatedAt: persistedOut.updatedAt } : {}),
+        results,
+      });
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code });
     }
   }
 
@@ -1873,8 +1898,10 @@ const server = http.createServer(async (req, res) => {
         target: body.target || 'local_comfyui',
         timeoutMs: body.timeoutMs,
         probePath: body.probePath,
+        allowLocalEndpoint: body.allowLocalEndpoint === true,
       });
-      return sendJson(res, 200, out);
+      const status = !out.ok && Number.isInteger(out.httpStatus) ? out.httpStatus : 200;
+      return sendJson(res, status, out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }

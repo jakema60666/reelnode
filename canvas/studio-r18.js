@@ -535,13 +535,22 @@
               return String((c && (c.candidateId || c.id)) || ci.candidateId || ci.id || '') === candidateId;
             });
             if (target) {
-              const updatedStatus = (res.data && (res.data.status || (res.data.candidate && res.data.candidate.status))) || 'relayed';
+              const relayObj = (res.data && res.data.relay && typeof res.data.relay === 'object') ? res.data.relay : null;
+              const legacyStatus = (res.data && typeof res.data.status === 'string') ? res.data.status : '';
+              const candStatus = (res.data && res.data.candidate && typeof res.data.candidate.status === 'string')
+                ? res.data.candidate.status
+                : '';
+              const updatedStatus = (relayObj && typeof relayObj.status === 'string' && relayObj.status)
+                || legacyStatus
+                || candStatus
+                || 'relayed';
+              const updatedActive = (relayObj && typeof relayObj.active === 'boolean') ? relayObj.active : true;
               if (target.candidate && typeof target.candidate === 'object') {
                 target.candidate.status = updatedStatus;
-                target.candidate.active = true;
+                target.candidate.active = updatedActive;
               } else {
                 target.status = updatedStatus;
-                target.active = true;
+                target.active = updatedActive;
               }
             }
             notify(`已确认尾帧接力候选：${candidateId}`);

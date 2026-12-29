@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertSafeSegment, resolveSafeMediaRealpath } from './securityR2.mjs';
+import { assertSafeSegment, checkSymlinkEscape, resolveSafeMediaRealpath } from './securityR2.mjs';
 import { loadProductionState } from './productionGuards.mjs';
 
 const VALID_KINDS = new Set(['image', 'video', 'audio', 'frame', 'subtitle']);
@@ -336,6 +336,30 @@ export function formatVtt(captions = []) {
   return `${header}\n${body}\n`;
 }
 
+function atomicWriteText(targetPath, content) {
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${rand}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf-8');
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+function atomicCopyFile(srcPath, destPath) {
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpPath = `${destPath}.${process.pid}.${Date.now()}.${rand}.tmp`;
+  try {
+    fs.copyFileSync(srcPath, tmpPath);
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
 /**
  * Exports a clean scene-ordered editing package folder (no .zip) with manifest.json, captions.srt, and captions.vtt.
  */
@@ -389,10 +413,19 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
     }
   }
 
-  const exportRoot = path.resolve(dataDir, 'projects', pCheck.value, 'exports', expCheck.value);
-  const projectExportsBase = path.resolve(dataDir, 'projects', pCheck.value, 'exports');
+  const projectRoot = path.resolve(dataDir, 'projects', pCheck.value);
+  const projectExportsBase = path.resolve(projectRoot, 'exports');
+  const exportRoot = path.resolve(projectExportsBase, expCheck.value);
   if (!exportRoot.startsWith(projectExportsBase + path.sep)) {
     return { ok: false, status: 400, error: 'EXPORT_PATH_ESCAPE' };
+  }
+  const baseSym = checkSymlinkEscape(projectExportsBase, projectRoot);
+  if (!baseSym.ok) {
+    return { ok: false, status: 403, error: 'EXPORT_PATH_ESCAPE' };
+  }
+  const exportRootSym = checkSymlinkEscape(exportRoot, projectExportsBase);
+  if (!exportRootSym.ok) {
+    return { ok: false, status: 403, error: 'EXPORT_PATH_ESCAPE' };
   }
 
   const sorted = [...sourceItems].sort((a, b) => {
@@ -467,8 +500,16 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
     if (!dest.startsWith(exportRoot + path.sep)) {
       return { ok: false, status: 400, error: 'EXPORT_FILE_ESCAPE' };
     }
+    const destSym = checkSymlinkEscape(dest, exportRoot);
+    if (!destSym.ok) {
+      return { ok: false, status: 403, error: 'EXPORT_FILE_ESCAPE' };
+    }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(s.srcPath, dest);
+    const destSymAfterMkdir = checkSymlinkEscape(dest, exportRoot);
+    if (!destSymAfterMkdir.ok) {
+      return { ok: false, status: 403, error: 'EXPORT_FILE_ESCAPE' };
+    }
+    atomicCopyFile(s.srcPath, dest);
     const buf = fs.readFileSync(dest);
     files.push({
       relPath: s.relOut,
@@ -491,8 +532,15 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
   const vttPath = path.join(exportRoot, 'captions.vtt');
   const manifestPath = path.join(exportRoot, 'manifest.json');
 
-  fs.writeFileSync(srtPath, srtText, 'utf-8');
-  fs.writeFileSync(vttPath, vttText, 'utf-8');
+  for (const outPath of [srtPath, vttPath, manifestPath]) {
+    const outSym = checkSymlinkEscape(outPath, exportRoot);
+    if (!outSym.ok) {
+      return { ok: false, status: 403, error: 'EXPORT_FILE_ESCAPE' };
+    }
+  }
+
+  atomicWriteText(srtPath, srtText);
+  atomicWriteText(vttPath, vttText);
 
   const manifest = {
     version: '1.0.0',
@@ -505,9 +553,7 @@ export function exportSceneEditingPackage(dataDir, projectId = 'default', opts =
     files,
     skipped,
   };
-  const tmpManifest = `${manifestPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpManifest, JSON.stringify(manifest, null, 2), 'utf-8');
-  fs.renameSync(tmpManifest, manifestPath);
+  atomicWriteText(manifestPath, JSON.stringify(manifest, null, 2));
 
   return {
     ok: true,

@@ -238,7 +238,7 @@ function bindEvents() {
     if (e.target === vp || e.target.id === 'gridLayer' || e.target.id === 'edgesLayer') {
       selectedIds.clear();
       if (typeof selectedGroupId !== 'undefined') selectedGroupId = null;
-      document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      document.querySelectorAll('.node.selected, .node-virtual-placeholder.selected').forEach(el => el.classList.remove('selected'));
       syncGroupRerunToolbarState();
       interaction = { type: 'pan', startX: e.clientX, startY: e.clientY, vx: state.viewport.x, vy: state.viewport.y };
       vp.classList.add('panning');
@@ -307,7 +307,7 @@ function bindEvents() {
     if (e.touches.length === 1 && (e.target === vp || e.target.id === 'gridLayer' || e.target.id === 'edgesLayer')) {
       const t = e.touches[0];
       selectedIds.clear();
-      document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      document.querySelectorAll('.node.selected, .node-virtual-placeholder.selected').forEach(el => el.classList.remove('selected'));
       interaction = { type: 'pan', startX: t.clientX, startY: t.clientY, vx: state.viewport.x, vy: state.viewport.y, isTouch: true };
       vp.classList.add('panning');
     }
@@ -648,25 +648,28 @@ function ensureArchiveButtons() {
             }
           } catch { /* fall through to toast */ }
         }
+        if (!loadedProj || !Array.isArray(loadedProj.nodes)) {
+          const warnMsg = `归档已上传至后端项目 ${importedProjectId || '新项目'}，但读取项目内容失败；已保留当前画布与 projectId，请刷新或重试`;
+          toast(`⚠ ${warnMsg}`);
+          if (typeof logActivity === 'function') logActivity(warnMsg, 'warn');
+          e.target.value = '';
+          return;
+        }
         if (!_confirmReplaceCanvasState('导入归档包')) {
           toast(`归档已上传至后端项目 ${importedProjectId || '新项目'}，已取消切换当前画布`);
           e.target.value = '';
           return;
         }
+        if (typeof pushHistory === 'function') pushHistory();
         if (importedProjectId) state.projectId = importedProjectId;
-        if (loadedProj && Array.isArray(loadedProj.nodes)) {
-          if (typeof pushHistory === 'function') pushHistory();
-          state.nodes = loadedProj.nodes;
-          state.edges = Array.isArray(loadedProj.edges) ? loadedProj.edges : [];
-          state.groups = Array.isArray(loadedProj.groups) ? loadedProj.groups : [];
-          if (Array.isArray(loadedProj.timelineOrder)) state.timelineOrder = loadedProj.timelineOrder;
-          if (loadedProj.viewport && typeof loadedProj.viewport === 'object') state.viewport = loadedProj.viewport;
-          if (typeof saveLocal === 'function') saveLocal({ immediate: true });
-          if (typeof applyViewport === 'function') applyViewport();
-          if (typeof renderAll === 'function') renderAll();
-        } else if (typeof saveLocal === 'function') {
-          saveLocal({ immediate: true });
-        }
+        state.nodes = loadedProj.nodes;
+        state.edges = Array.isArray(loadedProj.edges) ? loadedProj.edges : [];
+        state.groups = Array.isArray(loadedProj.groups) ? loadedProj.groups : [];
+        if (Array.isArray(loadedProj.timelineOrder)) state.timelineOrder = loadedProj.timelineOrder;
+        if (loadedProj.viewport && typeof loadedProj.viewport === 'object') state.viewport = loadedProj.viewport;
+        if (typeof saveLocal === 'function') saveLocal({ immediate: true });
+        if (typeof applyViewport === 'function') applyViewport();
+        if (typeof renderAll === 'function') renderAll();
         toast(`归档导入成功：${importedProjectId || '已导入'}${data.remapped ? '（已自动重映射 ID）' : ''}`);
         if (typeof logActivity === 'function') logActivity(`归档导入成功：${importedProjectId || ''}`);
       } catch (err) {
@@ -936,7 +939,7 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
       document.getElementById('settingsModal').classList.remove('open');
       selectedIds.clear();
       if (typeof selectedGroupId !== 'undefined') selectedGroupId = null;
-      document.querySelectorAll('.node.selected').forEach(el => el.classList.remove('selected'));
+      document.querySelectorAll('.node.selected, .node-virtual-placeholder.selected').forEach(el => el.classList.remove('selected'));
       syncGroupRerunToolbarState();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedIds.size > 0) {
@@ -966,13 +969,22 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
             ? window.confirm.bind(window)
             : null;
           if (confirmFn) {
-            ids.forEach((id) => {
-              const n = state.nodes.find((x) => x.id === id);
-              const g = typeof getNodeDeleteProtection === 'function' ? getNodeDeleteProtection(n) : null;
-              if (g && g.protected && confirmFn(g.confirmMessage)) {
-                deleteNode(id, { force: true, confirm: () => true });
+            const protectedEntries = ids
+              .map((id) => {
+                const n = state.nodes.find((x) => x.id === id);
+                const g = typeof getNodeDeleteProtection === 'function' ? getNodeDeleteProtection(n) : null;
+                return (g && g.protected) ? { id, n, g } : null;
+              })
+              .filter(Boolean);
+            if (protectedEntries.length > 0) {
+              const names = protectedEntries.slice(0, 5).map((entry) => (entry.n && entry.n.title) || entry.id).join('、');
+              const msg = protectedEntries.length === 1
+                ? protectedEntries[0].g.confirmMessage
+                : `选中的 ${protectedEntries.length} 个节点处于运行中/待审片状态（${names}${protectedEntries.length > 5 ? ' 等' : ''}）。\n确定强制删除这 ${protectedEntries.length} 个受保护节点吗？`;
+              if (confirmFn(msg)) {
+                protectedEntries.forEach(({ id }) => deleteNode(id, { force: true, confirm: () => true }));
               }
-            });
+            }
           }
         }
         deletable.forEach(id => deleteNode(id));

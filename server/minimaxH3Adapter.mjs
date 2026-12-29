@@ -1,4 +1,6 @@
+import net from 'node:net';
 import { CHINESE_CHARS_PER_SEC_NOMINAL } from '../src/core/huobaoRules.js';
+import { assertSafeOutboundUrlWithDns, isLoopbackLiteralIp } from './securityR2.mjs';
 
 export const H3_LIMITS = {
   minDurationSec: 4,
@@ -204,21 +206,53 @@ export function checkH3RegionNotice(region = '') {
 function validateOutboundEndpointUrl(endpointUrl) {
   const raw = cleanStr(endpointUrl);
   if (!raw) {
-    return { ok: false, error: 'endpointUrl is required' };
+    return { ok: false, status: 400, code: 'invalid_url', error: 'endpointUrl is required' };
   }
   let parsed;
   try {
     parsed = new URL(raw);
   } catch {
-    return { ok: false, error: `Invalid endpointUrl: "${raw}"` };
+    return { ok: false, status: 400, code: 'invalid_url', error: `Invalid endpointUrl: "${raw}"` };
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) {
-    return { ok: false, error: `Unsupported protocol "${parsed.protocol}" (expected http: or https:)` };
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_url',
+      error: `Unsupported protocol "${parsed.protocol}" (expected http: or https:)`,
+    };
   }
   if (parsed.username || parsed.password || raw.includes('@')) {
-    return { ok: false, error: 'endpointUrl must not contain userinfo (@)' };
+    return { ok: false, status: 400, code: 'invalid_url', error: 'endpointUrl must not contain userinfo (@)' };
   }
   return { ok: true, url: parsed };
+}
+
+async function validateHealthEndpointUrl(endpointUrl, opts = {}) {
+  const basic = validateOutboundEndpointUrl(endpointUrl);
+  if (!basic.ok) return basic;
+
+  const allowLocalEndpoint = opts.allowLocalEndpoint === true;
+  const rawHost = basic.url.hostname.toLowerCase();
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+
+  // Explicit loopback opt-in: only pure loopback IP literals (127.0.0.0/8 or ::1) are allowed.
+  // Private RFC1918, link-local/metadata (169.254.169.254), unspecified (0.0.0.0 / ::),
+  // and DNS names resolving to private IPs are ALWAYS rejected.
+  if (allowLocalEndpoint && net.isIP(host) && isLoopbackLiteralIp(host)) {
+    return { ok: true, url: basic.url, isLocalLoopback: true };
+  }
+
+  const ssrf = await assertSafeOutboundUrlWithDns(basic.url.toString());
+  if (!ssrf.ok) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'blocked_ssrf',
+      error: ssrf.error,
+    };
+  }
+  return { ok: true, url: new URL(ssrf.url), isLocalLoopback: false };
 }
 
 /**
@@ -425,29 +459,63 @@ export async function checkH3EndpointHealth(endpointUrl, opts = {}) {
   const target = cleanStr(opts.target || 'local_comfyui').toLowerCase();
   const timeoutMs = Math.max(200, Math.min(15000, Number(opts.timeoutMs || 2500)));
 
-  const urlCheck = validateOutboundEndpointUrl(endpointUrl);
+  const urlCheck = await validateHealthEndpointUrl(endpointUrl, {
+    allowLocalEndpoint: opts.allowLocalEndpoint === true,
+  });
   if (!urlCheck.ok) {
     return {
       ok: false,
       target,
-      status: 'invalid_url',
+      status: urlCheck.code || 'invalid_url',
+      httpStatus: urlCheck.status || 400,
       progress: null,
       error: urlCheck.error,
     };
   }
 
-  const probePath = opts.probePath || (target === 'local_comfyui' ? '/system_stats' : '/health');
+  const probePath = String(opts.probePath || (target === 'local_comfyui' ? '/system_stats' : '/health')).trim();
+  if (!probePath.startsWith('/') || probePath.startsWith('//')) {
+    return {
+      ok: false,
+      target,
+      status: 'invalid_url',
+      httpStatus: 400,
+      progress: null,
+      error: 'probePath must be a relative path starting with a single "/"',
+    };
+  }
   const probeUrl = new URL(probePath, urlCheck.url.origin);
+  if (probeUrl.origin !== urlCheck.url.origin || !['http:', 'https:'].includes(probeUrl.protocol)) {
+    return {
+      ok: false,
+      target,
+      status: 'blocked_ssrf',
+      httpStatus: 403,
+      progress: null,
+      error: 'SSRF 拦截：probePath 不允许跨源跳转',
+    };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(probeUrl.toString(), {
       method: 'GET',
+      redirect: 'manual',
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
     clearTimeout(timer);
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        ok: false,
+        target,
+        status: 'blocked_redirect',
+        httpStatus: 403,
+        progress: null,
+        error: '安全拦截：禁止上游重定向',
+      };
+    }
     if (!res.ok) {
       return {
         ok: false,

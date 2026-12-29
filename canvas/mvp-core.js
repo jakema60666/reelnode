@@ -63,16 +63,23 @@ function isLoopbackOrigin(raw) {
 }
 
 function getSafeLocalBackendBase(opts = {}) {
-  const silent = Boolean(opts && opts.silent);
+  const safeOpts = (opts && typeof opts === 'object') ? opts : {};
+  const silent = Boolean(safeOpts.silent);
+  const hasExplicitRaw = Object.prototype.hasOwnProperty.call(safeOpts, 'rawBase')
+    && safeOpts.rawBase !== undefined
+    && safeOpts.rawBase !== null
+    && String(safeOpts.rawBase).trim() !== '';
   const sseInput = typeof document !== 'undefined' && typeof document.getElementById === 'function'
     ? document.getElementById('sseBackendUrl')
     : null;
-  const raw = (sseInput && sseInput.value && String(sseInput.value).trim()) || '';
+  const raw = hasExplicitRaw
+    ? String(safeOpts.rawBase).trim()
+    : ((sseInput && sseInput.value && String(sseInput.value).trim()) || '');
   if (raw) {
     if (!isLoopbackOrigin(raw)) {
       const msg = `已拒绝非本机 loopback 后端地址（仅允许 localhost / ${LOOPBACK_IPV4} / ::1）`;
       if (!silent && typeof toast === 'function') toast(`⚠ ${msg}`);
-      if (opts && opts.throwOnReject) {
+      if (safeOpts.throwOnReject) {
         const err = new Error(`NON_LOOPBACK_BACKEND_REJECTED: ${msg}`);
         err.code = 'NON_LOOPBACK_BACKEND_REJECTED';
         throw err;
@@ -86,14 +93,14 @@ function getSafeLocalBackendBase(opts = {}) {
       return raw.replace(/\/+$/, '');
     }
   }
-  if (opts && opts.allowEmpty) return '';
+  if (safeOpts.allowEmpty) return '';
   if (typeof window !== 'undefined' && window.location && /^https?:/.test(window.location.protocol)) {
     const origin = String(window.location.origin || '').replace(/\/+$/, '');
     if (origin && isLoopbackOrigin(origin)) return origin;
     if (origin) {
       const msg = `已拒绝非本机 loopback 后端地址（仅允许 localhost / ${LOOPBACK_IPV4} / ::1）`;
       if (!silent && typeof toast === 'function') toast(`⚠ ${msg}`);
-      if (opts && opts.throwOnReject) {
+      if (safeOpts.throwOnReject) {
         const err = new Error(`NON_LOOPBACK_BACKEND_REJECTED: ${msg}`);
         err.code = 'NON_LOOPBACK_BACKEND_REJECTED';
         throw err;

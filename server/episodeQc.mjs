@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { assertSafeSegment } from './securityR2.mjs';
+import {
+  assertSafeSegment,
+  resolveTrustedMediaBinary,
+  hasUntrustedExplicitBinary,
+} from './securityR2.mjs';
 import { runVoiceQc } from '../src/core/voicePipeline.js';
 import {
   WARN_RETENTION,
@@ -13,6 +17,18 @@ import {
 import { validateSegmentContinuity } from '../src/core/continuityValidator.js';
 
 const execFileAsync = promisify(execFile);
+
+// Operator-configured FFPROBE_PATH/FFMPEG_PATH may point at a JS shim; only that
+// env-trusted path (never a request-supplied bin) may run via process.execPath,
+// which also makes such shims work on Windows where shebang scripts cannot exec.
+function execTrustedBinary(bin, args, opts) {
+  const envTrusted = [process.env.FFPROBE_PATH, process.env.FFMPEG_PATH]
+    .some((v) => typeof v === 'string' && v.trim() && v.trim() === bin);
+  if (envTrusted && /\.(?:js|mjs|cjs)$/i.test(bin)) {
+    return execFileAsync(process.execPath, [bin, ...args], opts);
+  }
+  return execFileAsync(bin, args, opts);
+}
 
 const KNOWN_ASPECT_RATIOS = Object.freeze({
   '9:16': 9 / 16,
@@ -274,8 +290,14 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
   const resolved = resolveSafeQcInput(dataDir, projectId, rawTarget);
   if (!resolved.ok) return resolved;
 
-  const ffprobeBin = String(safeOpts.ffprobeBin || process.env.FFPROBE_PATH || 'ffprobe');
-  const ffmpegBin = String(safeOpts.ffmpegBin || process.env.FFMPEG_PATH || 'ffmpeg');
+  if (hasUntrustedExplicitBinary(safeOpts.ffprobeBin, 'ffprobe')) {
+    return { ok: false, status: 503, error: 'FFPROBE_NOT_AVAILABLE' };
+  }
+  if (hasUntrustedExplicitBinary(safeOpts.ffmpegBin, 'ffmpeg')) {
+    return { ok: false, status: 503, error: 'FFMPEG_NOT_AVAILABLE' };
+  }
+  const ffprobeBin = resolveTrustedMediaBinary(safeOpts.ffprobeBin, 'ffprobe');
+  const ffmpegBin = resolveTrustedMediaBinary(safeOpts.ffmpegBin, 'ffmpeg');
   const rawTimeout = Number(safeOpts.timeoutMs ?? 30000);
   const timeoutMs = Number.isFinite(rawTimeout) ? Math.min(300000, Math.max(50, Math.floor(rawTimeout))) : 30000;
 
@@ -323,9 +345,7 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
 
   let probeRaw;
   try {
-    const probeCmd = /\.(mjs|cjs|js)$/i.test(ffprobeBin) ? process.execPath : ffprobeBin;
-    const probeCmdArgs = probeCmd === process.execPath ? [ffprobeBin, ...probeArgs] : probeArgs;
-    const res = await execFileAsync(probeCmd, probeCmdArgs, {
+    const res = await execTrustedBinary(ffprobeBin, probeArgs, {
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
@@ -476,7 +496,7 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
 
     let analysisStderr = '';
     try {
-      const res = await execFileAsync(ffmpegBin, ffmpegArgs, {
+      const res = await execTrustedBinary(ffmpegBin, ffmpegArgs, {
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,

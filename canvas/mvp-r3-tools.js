@@ -138,7 +138,23 @@ function openR3Modal(mode, imgNode) {
     const jid = `wb_${Date.now().toString(36)}`;
     const expectedFile = `${imgNode.id}__${jid}.${pmeta.ext}`;
     const acc = getActiveAcc();
-    const routedUrl = buildAccUrl(pmeta.url, acc.authUserIndex, pid);
+    const rawRoutedUrl = buildAccUrl(pmeta.url, acc.authUserIndex, pid);
+    const safeRoutedUrl = (() => {
+      const s = String(rawRoutedUrl == null ? '' : rawRoutedUrl).trim();
+      if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
+      try {
+        const u = new URL(s);
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : '';
+      } catch {
+        return '';
+      }
+    })();
+    const escAttrSafe = (v) => (typeof escapeAttr === 'function'
+      ? escapeAttr(v)
+      : String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+    const safeHref = safeRoutedUrl ? escAttrSafe(safeRoutedUrl) : '#';
+    const safeUrlLabel = escapeHtml(safeRoutedUrl || '已拦截非法协议链接');
+    const safeExpectedFile = escapeHtml(expectedFile);
     acc.dispatchesToday += 1;
     updateAccountPill();
     const promptText = `[${pmeta.label} · ${acc.label} /u/${acc.authUserIndex}]\n${imgNode.data.prompt || '请填写画面/镜头提示词'}\n建议保存文件名: ${expectedFile}`;
@@ -146,15 +162,15 @@ function openR3Modal(mode, imgNode) {
     title.textContent = `网页订阅交接 · ${pmeta.label}（零 API 费用）`;
     body.innerHTML = `
       <div class="insp-card" style="font-size:11.5px;line-height:1.55;">
-        <div><strong>目标平台：</strong><a href="${routedUrl}" target="_blank" rel="noopener" style="color:var(--accent-cyan);">${escapeHtml(routedUrl)}</a></div>
-        <div style="margin-top:4px;"><strong>收片目录命名：</strong><code style="color:#6ee7b7;">${expectedFile}</code></div>
+        <div><strong>目标平台：</strong>${safeRoutedUrl ? `<a href="${safeHref}" target="_blank" rel="noopener" style="color:var(--accent-cyan);">${safeUrlLabel}</a>` : `<span style="color:#fda4af;">${safeUrlLabel}</span>`}</div>
+        <div style="margin-top:4px;"><strong>收片目录命名：</strong><code style="color:#6ee7b7;">${safeExpectedFile}</code></div>
         <div style="margin-top:4px;color:var(--text-secondary);">将成片保存到 <code>projects/&lt;id&gt;/bridge/inbox/</code> 后，服务端 Watch Folder 会自动识别并作为新 Take 入轨。</div>
       </div>
       <div class="field-label" style="margin-top:8px;">已打包提示词（一键复制粘贴至网页端）</div>
       <textarea id="wbPromptBox" class="field-input" rows="4" style="font-family:var(--font-mono);font-size:11px;">${escapeHtml(promptText)}</textarea>
       <div class="row" style="margin-top:8px;">
         <button class="btn btn-sm btn-primary" id="btnWbCopy">一键复制提示词</button>
-        <a class="btn btn-sm" href="${routedUrl}" target="_blank" rel="noopener" style="text-decoration:none;">打开 ${escapeHtml(acc.label)} ↗</a>
+        ${safeRoutedUrl ? `<a class="btn btn-sm" href="${safeHref}" target="_blank" rel="noopener" style="text-decoration:none;">打开 ${escapeHtml(acc.label)} ↗</a>` : ''}
       </div>
     `;
     body.querySelector('#btnWbCopy').addEventListener('click', async () => {

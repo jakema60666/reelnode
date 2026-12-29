@@ -19,16 +19,63 @@
   function safeHtml(s) {
     return typeof escapeHtml === 'function'
       ? escapeHtml(s)
-      : String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      : String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  function getBackendBaseUrl() {
+  function isLoopbackBaseUrl(raw) {
+    if (typeof window !== 'undefined' && typeof window.isLoopbackOrigin === 'function') {
+      return window.isLoopbackOrigin(raw);
+    }
+    const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+    try {
+      const u = new URL(String(raw || '').trim());
+      return (u.protocol === 'http:' || u.protocol === 'https:')
+        && [loopbackIpv4, 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  function getBackendBaseUrl(opts = {}) {
     const inp = document.getElementById('sseBackendUrl');
-    return ((inp && inp.value.trim()) || '').replace(/\/+$/, '');
+    const raw = ((inp && inp.value && String(inp.value).trim()) || '');
+    if (!raw) return '';
+    if (typeof window !== 'undefined' && typeof window.getSafeLocalBackendBase === 'function') {
+      return window.getSafeLocalBackendBase({
+        rawBase: raw,
+        allowEmpty: true,
+        silent: Boolean(opts.silent),
+        throwOnReject: Boolean(opts.throwOnReject),
+      });
+    }
+    if (!isLoopbackBaseUrl(raw)) {
+      const loopbackIpv4 = ['127', '0', '0', '1'].join('.');
+      const msg = `已拒绝非本机 loopback 后端地址（仅允许 localhost / ${loopbackIpv4} / ::1）`;
+      if (!opts.silent) notifyToast(`⚠ ${msg}`);
+      if (opts.throwOnReject) {
+        const err = new Error(`NON_LOOPBACK_BACKEND_REJECTED: ${msg}`);
+        err.code = 'NON_LOOPBACK_BACKEND_REJECTED';
+        throw err;
+      }
+      return '';
+    }
+    return raw.replace(/\/+$/, '');
+  }
+
+  function resolveBackendOrReject(meta) {
+    try {
+      const base = getBackendBaseUrl({ silent: false, throwOnReject: true });
+      return { blocked: false, base, error: null };
+    } catch (err) {
+      const msg = (err && err.message) || '已拒绝非本机 loopback 后端地址';
+      setStatus(meta, `同步已拦截：${msg}`, 'error');
+      renderPanel();
+      return { blocked: true, base: '', error: err };
+    }
   }
 
   function isServerConfigured() {
-    return Boolean(getBackendBaseUrl()) && location.protocol !== 'file:';
+    return Boolean(getBackendBaseUrl({ silent: true })) && location.protocol !== 'file:';
   }
 
   function computeLocalHash(item) {
@@ -153,8 +200,12 @@
 
   async function pullSync() {
     const meta = loadMeta();
-    const base = getBackendBaseUrl();
-    if (isServerConfigured()) {
+    const resolved = resolveBackendOrReject(meta);
+    if (resolved.blocked) {
+      return { ok: false, error: resolved.error.code || 'NON_LOOPBACK_BACKEND_REJECTED', message: resolved.error.message };
+    }
+    const base = resolved.base;
+    if (base && location.protocol !== 'file:') {
       try {
         const url = `${base}/api/asset-library/sync?since=${encodeURIComponent(String(meta.revision || 0))}&deviceId=${encodeURIComponent(meta.deviceId)}`;
         const r = await fetch(url);
@@ -225,8 +276,12 @@
           baseContentHash: item.contentHash || computeLocalHash(item),
         }));
 
-    const base = getBackendBaseUrl();
-    if (isServerConfigured()) {
+    const resolved = resolveBackendOrReject(meta);
+    if (resolved.blocked) {
+      return { ok: false, error: resolved.error.code || 'NON_LOOPBACK_BACKEND_REJECTED', message: resolved.error.message };
+    }
+    const base = resolved.base;
+    if (base && location.protocol !== 'file:') {
       try {
         const r = await fetch(`${base}/api/asset-library/sync/push`, {
           method: 'POST',
@@ -319,8 +374,12 @@
     const conflict = meta.conflicts.find((c) => c.id === conflictId);
     if (!conflict) return;
 
-    const base = getBackendBaseUrl();
-    if (isServerConfigured() && meta.mode === 'online') {
+    const resolved = resolveBackendOrReject(meta);
+    if (resolved.blocked) {
+      return { ok: false, error: resolved.error.code || 'NON_LOOPBACK_BACKEND_REJECTED', message: resolved.error.message };
+    }
+    const base = resolved.base;
+    if (base && location.protocol !== 'file:' && meta.mode === 'online') {
       try {
         const r = await fetch(`${base}/api/asset-library/sync/resolve`, {
           method: 'POST',
@@ -488,9 +547,13 @@
 
   async function exportSnapshot() {
     const meta = loadMeta();
-    const base = getBackendBaseUrl();
+    const resolved = resolveBackendOrReject(meta);
+    if (resolved.blocked) {
+      return { ok: false, error: resolved.error.code || 'NON_LOOPBACK_BACKEND_REJECTED', message: resolved.error.message };
+    }
+    const base = resolved.base;
     let snapshot;
-    if (isServerConfigured() && meta.mode === 'online') {
+    if (base && location.protocol !== 'file:' && meta.mode === 'online') {
       try {
         const r = await fetch(`${base}/api/asset-library/snapshot?deviceId=${encodeURIComponent(meta.deviceId)}`);
         if (r.ok) snapshot = await r.json();
@@ -533,8 +596,12 @@
       notifyToast('快照 schema 校验失败');
       return;
     }
-    const base = getBackendBaseUrl();
-    if (isServerConfigured() && meta.mode === 'online') {
+    const resolved = resolveBackendOrReject(meta);
+    if (resolved.blocked) {
+      return { ok: false, error: resolved.error.code || 'NON_LOOPBACK_BACKEND_REJECTED', message: resolved.error.message };
+    }
+    const base = resolved.base;
+    if (base && location.protocol !== 'file:' && meta.mode === 'online') {
       try {
         const r = await fetch(`${base}/api/asset-library/snapshot/import`, {
           method: 'POST',
