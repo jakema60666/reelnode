@@ -1,0 +1,47 @@
+name: CI macOS (non-blocking)
+
+# Separate workflow on purpose (owner decision 2026-12-29): every macOS
+# runner pool tried (macos-latest arm64, macos-15-intel, xcode-27) was
+# queue-starved and cancelled at 0 steps on every run 2026-12-28/29, and
+# continue-on-error does not cover queue cancellation. Keeping mac here
+# means a cancelled mac run never turns the main CI (ci-and-release.yml,
+# ubuntu/windows/docker) red, while mac still gets exercised whenever a
+# runner is actually available.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-mac:
+    name: Test (xcode-27)
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install ffmpeg (macOS)
+        run: brew install ffmpeg
+      # Desktop builds run unsigned, so macOS Gatekeeper will warn on first
+      # launch until notarization is set up.
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reelnode-build-xcode-27
+          path: |
+            dist/
+            dist-electron/
+          if-no-files-found: ignore
+          retention-days: 7

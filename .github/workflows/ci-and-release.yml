@@ -15,15 +15,14 @@ jobs:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # macOS runner pools (macos-latest arm64, macos-15-intel, xcode-27) were
-    # queue-starved and cancelled at 0 steps on every run 2026-12-28/29, so
-    # the mac leg is non-blocking (owner decision 2026-12-29): it still runs
-    # whenever a runner is available, but ubuntu/windows/docker decide CI.
-    continue-on-error: ${{ matrix.os == 'xcode-27' }}
+    # queue-starved and cancelled at 0 steps on every run 2026-12-28/29, and
+    # continue-on-error does not cover queue cancellation, so the mac leg
+    # lives in its own workflow (ci-mac.yml, owner decision 2026-12-29).
+    # This workflow's verdict is ubuntu/windows/docker only.
     strategy:
       fail-fast: false
       matrix:
-        # xcode-27: arm64 macos-latest queue-starved/cancelled every run 2026-12-28; macos-14 retired
-        os: [ubuntu-latest, windows-latest, xcode-27]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
