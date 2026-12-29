@@ -14,6 +14,11 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # macOS runner pools (macos-latest arm64, macos-15-intel, xcode-27) were
+    # queue-starved and cancelled at 0 steps on every run 2026-12-28/29, so
+    # the mac leg is non-blocking (owner decision 2026-12-29): it still runs
+    # whenever a runner is available, but ubuntu/windows/docker decide CI.
+    continue-on-error: ${{ matrix.os == 'xcode-27' }}
     strategy:
       fail-fast: false
       matrix:
