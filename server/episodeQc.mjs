@@ -18,6 +18,18 @@ import { validateSegmentContinuity } from '../src/core/continuityValidator.js';
 
 const execFileAsync = promisify(execFile);
 
+// Operator-configured FFPROBE_PATH/FFMPEG_PATH may point at a JS shim; only that
+// env-trusted path (never a request-supplied bin) may run via process.execPath,
+// which also makes such shims work on Windows where shebang scripts cannot exec.
+function execTrustedBinary(bin, args, opts) {
+  const envTrusted = [process.env.FFPROBE_PATH, process.env.FFMPEG_PATH]
+    .some((v) => typeof v === 'string' && v.trim() && v.trim() === bin);
+  if (envTrusted && /\.(?:js|mjs|cjs)$/i.test(bin)) {
+    return execFileAsync(process.execPath, [bin, ...args], opts);
+  }
+  return execFileAsync(bin, args, opts);
+}
+
 const KNOWN_ASPECT_RATIOS = Object.freeze({
   '9:16': 9 / 16,
   '16:9': 16 / 9,
@@ -333,7 +345,7 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
 
   let probeRaw;
   try {
-    const res = await execFileAsync(ffprobeBin, probeArgs, {
+    const res = await execTrustedBinary(ffprobeBin, probeArgs, {
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
@@ -484,7 +496,7 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
 
     let analysisStderr = '';
     try {
-      const res = await execFileAsync(ffmpegBin, ffmpegArgs, {
+      const res = await execTrustedBinary(ffmpegBin, ffmpegArgs, {
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
