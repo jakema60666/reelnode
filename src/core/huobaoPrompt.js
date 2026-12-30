@@ -263,7 +263,14 @@ export function normalizeShotFields(shot = {}, index = 0) {
     splitGroupId: shot.splitGroupId || null,
     continuation: shot.continuation === true,
     bgmPrompt: cleanStr(shot.bgmPrompt || shot.bgm || ''),
-    sfx: cleanStr(shot.sfx || ''),
+    sfx: cleanStr(shot.sfx || (typeof shot.sound === 'object' ? shot.sound?.sfx : '') || ''),
+    stateIn: cleanStr(shot.stateIn || ''),
+    stateOut: cleanStr(shot.stateOut || ''),
+    gaze: cleanStr(shot.gaze || shot.eyeline || ''),
+    sound: shot.sound !== undefined ? shot.sound : null,
+    voiceCue: cleanStr((typeof shot.sound === 'object' ? shot.sound?.voice : '') || ''),
+    dialogueStress: cleanStr(shot.dialogueStress || ''),
+    actionPhases: Array.isArray(shot.actionPhases) ? shot.actionPhases.map((x) => cleanStr(x)).filter(Boolean) : [],
     soundscape: cleanStr(shot.soundscape || ''),
     reactionAction: cleanStr(shot.reactionAction || ''),
     exitAction: cleanStr(shot.exitAction || ''),
@@ -554,12 +561,22 @@ export function buildTimedSegments(block = {}, opts = {}) {
       const dialogueText = segDialogue ? `对白：“${segDialogue}”` : `声景：${segSound}`;
       const atmoText = sh.atmosphere || block.atmosphere || '环境光影稳定，空气感自然';
 
+      const fieldLayer = [
+        sh.stateIn || sh.stateOut ? `状态：${sh.stateIn || '—'}→${sh.stateOut || '—'}` : '',
+        sh.gaze ? `视线：${sh.gaze}` : '',
+        sh.lighting ? `光影：${sh.lighting}` : '',
+        sh.actionPhases?.length ? `相位：${sh.actionPhases.join('→')}` : '',
+        segDialogue && sh.dialogueStress && sh.dialogueStress !== '无' ? `重音「${sh.dialogueStress}」` : '',
+        sh.voiceCue && sh.voiceCue !== '无' ? `人声：${sh.voiceCue}` : '',
+        sh.sfx && sh.sfx !== '无' ? `音效：${sh.sfx}` : '',
+      ].filter(Boolean);
       const parts = [
         `${timeRange}`,
         sh.scene || defaultScene || '@未填场景',
         sh.camera,
         `${charList ? `${charList} ` : ''}${actionLine}`.trim(),
         dialogueText,
+        ...fieldLayer,
         `氛围：${atmoText}`,
       ];
 
@@ -827,6 +844,8 @@ export function buildImagePromptWithLocks(shotOrBlock = {}, opts = {}) {
       chars.length > 0 ? `出场人物：${chars.join(' ')}${sh.styling ? `（造型：${sh.styling}）` : ''}` : '出场人物：待填',
       ...(firstFrame ? [`首帧画面：${firstFrame}${sh.expression && !firstFrame.includes(sh.expression) ? `，${sh.expression}` : ''}`] : []),
       ...(sh.blocking && chars.length > 1 ? [`站位视线：${sh.blocking}${sh.eyeline ? `，视线${sh.eyeline}` : ''}`] : []),
+      ...(sh.stateIn ? [`进镜状态：${sh.stateIn}`] : []),
+      ...(sh.gaze ? [`视线落点：${sh.gaze}`] : []),
       ...(extrasText ? [`群演背景：${extrasText}`] : []),
       `构图景别：${compositionLine}`,
       `光影影调：${lighting}`,
@@ -1239,6 +1258,9 @@ export function buildShotPromptsFromManifest(manifest = {}, opts = {}) {
       crowdMode: norm.crowdMode,
       props: mentionedProps.map((pr) => pr.name),
       action: norm.action,
+      stateIn: norm.stateIn, stateOut: norm.stateOut, gaze: norm.gaze,
+      lighting: norm.lighting, sound: norm.sound, dialogueStress: norm.dialogueStress,
+      actionPhases: norm.actionPhases,
       dialogue: norm.dialogue,
       durationSec: norm.durationSec,
       segmentId: norm.segmentId,

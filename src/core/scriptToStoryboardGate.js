@@ -46,6 +46,7 @@ export function planSegments(shots = [], opts = {}) {
   }
   flush();
   for (const seg of segments) {
+    seg.exitFrame = deriveExitFrame(seg.shotIds.map((id)=>shots.find((x)=>cleanStr(x?.shotId||x?.id)===id)).filter(Boolean), seg);
     seg.dispatchChunks = [];
     let chunk = { shotIds: [], durationSec: 0 };
     for (const id of seg.shotIds) {
@@ -59,6 +60,7 @@ export function planSegments(shots = [], opts = {}) {
     }
     if (chunk.shotIds.length) seg.dispatchChunks.push(chunk);
   }
+  segments.forEach((seg, i) => { seg.entryFrame = i === 0 ? null : segments[i - 1].exitFrame; });
   return segments;
 }
 import { evaluateDialogueDensity, WARN_RETENTION, BLOCK_RETENTION } from './dialogueDensity.js';
@@ -75,6 +77,45 @@ export const REQUIRED_SHOT_FIELDS = Object.freeze([
   'dialogue',
   'durationSec',
 ]);
+
+/**
+ * Field-layer P0 (deep-referenced from manju-laoli sd-storyboard-engine:
+ * 镜头行7 + 正文9槽位 — 状态{进镜姿态持物}→{出镜} / 光影 / 台词 / 重音 /
+ * 人声 / 音效, 无内容显式写「无/—」不得删行; 出口帧六项).
+ * Production shots must carry these; missing = error (never silently
+ * degrade to "model picks its own light/sound/state").
+ */
+export const REQUIRED_FIELD_LAYER_FIELDS = Object.freeze([
+  'stateIn', 'stateOut', 'gaze', 'lighting', 'sound', 'dialogueStress',
+]);
+export const EXIT_FRAME_FIELDS = Object.freeze([
+  'characters', 'handPosition', 'props', 'lighting', 'axis', 'unfinishedAction',
+]);
+const EXPLICIT_EMPTY = new Set(['', '无', '—', '-', 'none', 'None']);
+const VISIBLE_VERBS = ['走','跑','站','坐','起身','转身','抬','放下','拿起','攥','握','推','拉','伸手','挡','拨','抱','掀','按','指','点头','摇头','回头','低头','抬眼','看','盯','扫','瞥','笑','抿','皱','颤','停','僵','松开','收回','凑','翘','嗑','照','转','背','抓','压','拂','拍','扬','落','停住','不动','沉默'];
+const EXPRESSION_GAZE_TERMS = ['眼','目光','视线','直视','盯','扫','瞥','看向','望','表情','笑','抿','皱眉','眼圈','脸色','僵','发亮','失焦','眼皮','下颌','嘴角','眉'];
+export function normalizeSoundField(sound) {
+  if (typeof sound === 'string') return { sfx: sound.trim(), voice: '' };
+  if (sound && typeof sound === 'object') {
+    return {
+      sfx: cleanStr(sound.sfx ?? sound.soundEffect ?? sound.音效),
+      voice: cleanStr(sound.voice ?? sound.vocal ?? sound.人声),
+    };
+  }
+  return null;
+}
+export function deriveExitFrame(shotsInSegment = [], segment = {}) {
+  const last = shotsInSegment[shotsInSegment.length - 1] || {};
+  const declared = (segment && typeof segment.exitFrame === 'object' && segment.exitFrame) || {};
+  return {
+    characters: cleanStr(declared.characters) || (Array.isArray(last.characters) ? last.characters.join('、') : ''),
+    handPosition: cleanStr(declared.handPosition) || cleanStr(last.stateOut),
+    props: cleanStr(declared.props) || (Array.isArray(last.props) ? last.props.map((x)=>cleanStr(x?.name||x)).filter(Boolean).join('、') : '') || '无',
+    lighting: cleanStr(declared.lighting) || cleanStr(last.lighting) || cleanStr(segment?.lighting),
+    axis: cleanStr(declared.axis) || cleanStr(last.axis) || cleanStr(last.camera),
+    unfinishedAction: cleanStr(declared.unfinishedAction) || cleanStr(last.unfinishedAction) || '无',
+  };
+}
 
 function cleanStr(v) {
   return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
@@ -116,6 +157,12 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     ? storyboardInput
     : (Array.isArray(storyboardInput?.shots) ? storyboardInput.shots : []);
 
+  const production = Boolean(opts.production);
+  const declaredSegmentsEarly = Array.isArray(storyboardInput?.segments) ? storyboardInput.segments : [];
+  const segmentLightingByShot = new Map();
+  for (const seg of declaredSegmentsEarly) {
+    if (cleanStr(seg?.lighting)) for (const id of (seg.shotIds || [])) segmentLightingByShot.set(cleanStr(id), cleanStr(seg.lighting));
+  }
   const issues = [];
   const pushIssue = ({ sceneId = '', sceneNumber = null, shotId = '', shotNumber = null, category = '', severity = 'error', message = '', suggestion = '' }) => {
     issues.push({
@@ -359,6 +406,67 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
             suggestion:'预留 1-2s 表演余量。'});
         }
       }
+      // field-layer P0 (laoli 16槽): production-only hard gate
+      if (production) {
+        const fl = (field, message, suggestion) => pushIssue({
+          sceneId: scInfo?.sceneId || rawSceneId, sceneNumber: scInfo?.sceneNumber ?? rawSceneNum,
+          shotId, shotNumber, category: 'field_layer', severity: 'error', message, suggestion,
+        });
+        for (const f of ['stateIn', 'stateOut', 'gaze']) {
+          if (!Object.prototype.hasOwnProperty.call(sh, f) || !cleanStr(sh[f])) {
+            fl(f, `镜头 ${shotId} 缺字段层必填 ${f}（进/出镜姿态持物、视线落点）`,
+              '按 laoli 状态栏写显：stateIn/stateOut 写姿态与持物，gaze 写视线落点；无变化也须显式写明，不得删字段。');
+          }
+        }
+        const lighting = cleanStr(sh.lighting) || segmentLightingByShot.get(shotId) || '';
+        if (!lighting) {
+          fl('lighting', `镜头 ${shotId} 缺 lighting（光源方向/光位/色温），段级亦未声明继承`,
+            '逐镜写光影，或在所属段声明 lighting 供段内继承；禁止静默降级为模型自选光色。');
+        }
+        if (!Object.prototype.hasOwnProperty.call(sh, 'sound')) {
+          fl('sound', `镜头 ${shotId} 缺 sound 字段（音效/人声）`,
+            '写 sound:{sfx,voice}，无内容显式写「无」，不得整行删掉。');
+        } else {
+          const snd = normalizeSoundField(sh.sound);
+          if (!snd || (typeof sh.sound === 'object' && !('sfx' in sh.sound || 'soundEffect' in sh.sound) && !('voice' in sh.sound || 'vocal' in sh.sound))) {
+            fl('sound', `镜头 ${shotId} sound 结构非法（须 {sfx,voice} 或字符串）`, 'sound:{sfx:音效或「无」, voice:人声或「无」}。');
+          } else if (typeof sh.sound === 'object' && (!Object.prototype.hasOwnProperty.call(sh.sound,'sfx') && !Object.prototype.hasOwnProperty.call(sh.sound,'soundEffect') || !Object.prototype.hasOwnProperty.call(sh.sound,'voice') && !Object.prototype.hasOwnProperty.call(sh.sound,'vocal'))) {
+            fl('sound', `镜头 ${shotId} sound 缺 sfx/voice 子字段`, '音效与人声两栏齐全，无内容显式写「无」。');
+          }
+        }
+        const dlg = cleanStr(sh.dialogue);
+        if (!Object.prototype.hasOwnProperty.call(sh, 'dialogueStress')) {
+          fl('dialogueStress', `镜头 ${shotId} 缺 dialogueStress（台词重音词）`,
+            '有台词标一个重音字/词（供表情峰值与配音重读），无台词显式写「无」。');
+        } else {
+          const stress = cleanStr(sh.dialogueStress);
+          if (dlg && EXPLICIT_EMPTY.has(stress)) {
+            fl('dialogueStress', `镜头 ${shotId} 有台词但重音为空`, '一句只标一个重音字/词，且须出自本句台词。');
+          } else if (dlg && stress && !dlg.includes(stress)) {
+            fl('dialogueStress', `镜头 ${shotId} 重音「${stress}」不在本句台词内`, '重音词必须逐字出自 dialogue。');
+          }
+        }
+        // action minimum granularity: >=2 sentences or >=50 chars, visible verb + expression/gaze
+        const sentences = action.split(/[。！？；]/).map(cleanStr).filter(Boolean);
+        if (action && sentences.length < 2 && action.length < 50) {
+          fl('action', `镜头 ${shotId} action 粒度不足（${action.length}字/${sentences.length}句，要求≥2句或≥50字）`,
+            '画面内容写 3-6 句：位置、动作过程、可见表演细节；反应镜同标准。');
+        }
+        if (action && !VISIBLE_VERBS.some((v) => action.includes(v))) {
+          fl('action', `镜头 ${shotId} action 无可见动词`, '情绪靠可见动作外化，不靠形容词。');
+        }
+        if (action && !EXPRESSION_GAZE_TERMS.some((v) => action.includes(v)) && !cleanStr(sh.gaze)) {
+          fl('action', `镜头 ${shotId} action 无表情/视线描写`, '台词镜必挂具体神态+动作，视线写落点。');
+        }
+        if (dur > 6) {
+          const phases = Array.isArray(sh.actionPhases) ? sh.actionPhases.map(cleanStr).filter(Boolean) : [];
+          const phaseMarks = ['起始','过程','接触','顶点','结果','反应','出口'].filter((m) => action.includes(m));
+          if (phases.length < 3 && phaseMarks.length < 3) {
+            fl('actionPhases', `镜头 ${shotId} ${dur}s >6s 未拆动作相位`,
+              '长镜拆 actionPhases（起始→过程→接触/顶点→反应→出口，至少3相位），防注水乱动。');
+          }
+        }
+      }
       // crowd gate
       const onScreen = Array.isArray(sh.characters) ? sh.characters.filter(Boolean) : [];
       if (onScreen.length > 3 && !cleanStr(sh.crowdPlan || sh.note)) {
@@ -408,7 +516,6 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     explicit: Number.isFinite(explicitTarget) && explicitTarget > 0 ? explicitTarget : null,
   });
   const totalDurationSec = shots.reduce((sum,sh)=>sum+(Number(sh?.durationSec??sh?.duration)||0),0);
-  const production = Boolean(opts.production);
   if (production && totalDurationSec > 0 && totalDurationSec < EPISODE_MIN_SEC) {
     pushIssue({category:'episode_floor',severity:'error',
       message:`整集总时长 ${totalDurationSec}s 低于单集下限 ${EPISODE_MIN_SEC}s（目标 ${targetSeconds}s，来源 ${targetSource}）`,
@@ -457,6 +564,22 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
       else if (segDur > 0 && segDur < SEGMENT_PLAN_MIN_SEC && i < declaredSegments.length - 1) pushIssue({category:'segment_plan',severity:'warning',
         message:`段 ${seg?.segmentId||i+1} 规划时长 ${segDur.toFixed(1)}s 低于 ${SEGMENT_PLAN_MIN_SEC}s`,
         suggestion:'与相邻子镜合并成 8-15s 段。'});
+      if (production) {
+        const ef = seg?.exitFrame;
+        const missing = EXIT_FRAME_FIELDS.filter((f) => !ef || typeof ef !== 'object' || !cleanStr(ef[f]));
+        if (missing.length) pushIssue({category:'exit_frame',severity:'error',
+          message:`段 ${seg?.segmentId||i+1} 出口帧六项缺失：${missing.join('、')}`,
+          suggestion:'出口帧写全人物/手位/道具状态/光影/轴线/未完成动作，下段入口帧自动继承。'});
+        if (i > 0) {
+          const prevEf = declaredSegments[i - 1]?.exitFrame;
+          const entry = seg?.entryFrame;
+          if (entry && prevEf && EXIT_FRAME_FIELDS.some((f) => cleanStr(entry[f]) && cleanStr(prevEf[f]) && cleanStr(entry[f]) !== cleanStr(prevEf[f]))) {
+            pushIssue({category:'exit_frame',severity:'error',
+              message:`段 ${seg?.segmentId||i+1} 入口帧与上段出口帧不一致（出口帧=下段入口帧铁律）`,
+              suggestion:'删掉手写 entryFrame 让系统自动继承，或与上段 exitFrame 逐项对齐。'});
+          }
+        }
+      }
     });
   }
 

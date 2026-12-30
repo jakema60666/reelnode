@@ -783,6 +783,12 @@ export function validateEpisodeSpec(spec, opts = {}) {
     }
     if (sh.shotSize !== undefined || sh.size !== undefined) outShot.shotSize = cleanStr(sh.shotSize ?? sh.size);
     if (sh.action !== undefined) outShot.action = cleanStr(sh.action);
+    // Field-layer P0 (laoli): preserve state/gaze/lighting/sound/stress/phases
+    for (const f of ['stateIn', 'stateOut', 'gaze', 'lighting', 'dialogueStress', 'axis', 'unfinishedAction']) {
+      if (sh[f] !== undefined) outShot[f] = cleanStr(sh[f]);
+    }
+    if (sh.sound !== undefined) outShot.sound = sh.sound;
+    if (Array.isArray(sh.actionPhases)) outShot.actionPhases = sh.actionPhases.map((x) => cleanStr(x)).filter(Boolean);
     if (Array.isArray(sh.characters)) outShot.characters = normalizeStringArray(sh.characters);
     return outShot;
   }).filter(Boolean);
@@ -1453,6 +1459,14 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
           shotSize: s.shotSize || '', camera: s.camera,
           action: s.action || s.visualPrompt, dialogue: s.dialogue,
           durationSec: s.durationSec, characters: s.characters || [],
+          ...(s.stateIn !== undefined ? { stateIn: s.stateIn } : {}),
+          ...(s.stateOut !== undefined ? { stateOut: s.stateOut } : {}),
+          ...(s.gaze !== undefined ? { gaze: s.gaze } : {}),
+          ...(s.lighting !== undefined ? { lighting: s.lighting } : {}),
+          ...(s.sound !== undefined ? { sound: s.sound } : {}),
+          ...(s.dialogueStress !== undefined ? { dialogueStress: s.dialogueStress } : {}),
+          ...(s.actionPhases !== undefined ? { actionPhases: s.actionPhases } : {}),
+          ...(s.props !== undefined ? { props: s.props } : {}),
         })),
         ...(Array.isArray(spec0.segments) ? { segments: spec0.segments } : {}),
         ...(spec0.targetSeconds > 0 ? { targetSeconds: spec0.targetSeconds } : {}),
