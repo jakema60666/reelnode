@@ -1,13 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
-import { assertSafeSegment } from './securityR2.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import { assertSafeSegment, RingBuffer64K } from './securityR2.mjs';
 import { runEpisodeQc } from './episodeQc.mjs';
 import { buildSingleSlotAudioAlignment, probeAudioDurationSync } from './audioGraph.mjs';
-
-const execFileAsync = promisify(execFile);
 
 export const ASPECT_PRESETS = Object.freeze({
   '9:16': { width: 720, height: 1280 },
@@ -1268,8 +1265,178 @@ export function previewRenderPlan(dataDir, projectId = 'default', opts = {}) {
   };
 }
 
+function killProcessTree(child, signal = 'SIGTERM') {
+  if (!child || !child.pid) return;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch { /* fall through to direct kill */ }
+  }
+  try {
+    child.kill(signal);
+  } catch { /* ignore */ }
+}
+
+function parseFfmpegProgressLine(line, state, totalDurationSec) {
+  const eq = line.indexOf('=');
+  if (eq === -1) return null;
+  const key = line.slice(0, eq).trim();
+  const val = line.slice(eq + 1).trim();
+  if (key === 'out_time_us' || key === 'out_time_ms') {
+    const n = Number(val);
+    if (Number.isFinite(n) && n >= 0) {
+      state.outTimeSec = round3(n / 1_000_000);
+    }
+  } else if (key === 'frame') {
+    const n = Number(val);
+    if (Number.isFinite(n) && n >= 0) state.frame = Math.floor(n);
+  } else if (key === 'fps') {
+    const n = Number(val);
+    if (Number.isFinite(n) && n >= 0) state.fps = n;
+  } else if (key === 'speed') {
+    state.speed = val;
+  } else if (key === 'progress') {
+    const done = val === 'end';
+    let percent = null;
+    if (totalDurationSec && totalDurationSec > 0 && state.outTimeSec !== null) {
+      percent = Math.min(100, Math.max(0, Math.round((state.outTimeSec / totalDurationSec) * 1000) / 10));
+    } else if (done) {
+      percent = 100;
+    }
+    return {
+      outTimeSec: state.outTimeSec,
+      percent,
+      frame: state.frame,
+      fps: state.fps,
+      speed: state.speed,
+      done,
+    };
+  }
+  return null;
+}
+
+function spawnFfmpegCancellable(ffmpegBin, baseArgs, {
+  timeoutMs = 120000,
+  signal = null,
+  onProgress = null,
+  totalDurationSec = null,
+} = {}) {
+  if (signal && signal.aborted) {
+    return Promise.resolve({ ok: false, cancelled: true, reason: 'aborted' });
+  }
+  const execArgs = ['-progress', 'pipe:1', '-nostats', ...baseArgs];
+  const env = { ...process.env };
+  delete env.FFREPORT;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let cancelled = false;
+    let timedOut = false;
+    let killTimer = null;
+    let timeoutTimer = null;
+    const stderrRing = new RingBuffer64K(65536);
+    let stdoutBuf = '';
+    const progState = { outTimeSec: null, frame: null, fps: null, speed: null };
+
+    const cleanup = () => {
+      if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+      }
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    let child;
+    try {
+      child = spawn(ffmpegBin, execArgs, {
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env,
+      });
+    } catch (err) {
+      finish({ ok: false, enoent: err?.code === 'ENOENT', error: err, stderr: '' });
+      return;
+    }
+
+    const terminate = () => {
+      killProcessTree(child, 'SIGTERM');
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killProcessTree(child, 'SIGKILL');
+        }, 1000);
+        if (typeof killTimer.unref === 'function') killTimer.unref();
+      }
+    };
+
+    const onAbort = () => {
+      if (settled || cancelled) return;
+      cancelled = true;
+      terminate();
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      terminate();
+    }, timeoutMs);
+    if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuf += String(chunk);
+      let nlIdx;
+      while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
+        const line = stdoutBuf.slice(0, nlIdx).trim();
+        stdoutBuf = stdoutBuf.slice(nlIdx + 1);
+        if (line && typeof onProgress === 'function') {
+          const ev = parseFfmpegProgressLine(line, progState, totalDurationSec);
+          if (ev) {
+            try { onProgress(ev); } catch { /* ignore listener errors */ }
+          }
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrRing.append(chunk);
+    });
+
+    child.on('error', (err) => {
+      finish({ ok: false, enoent: err?.code === 'ENOENT', error: err, stderr: stderrRing.toString() });
+    });
+
+    child.on('close', (code, exitSignal) => {
+      if (cancelled) {
+        finish({ ok: false, cancelled: true, exitSignal, stderr: stderrRing.toString() });
+        return;
+      }
+      if (timedOut) {
+        finish({ ok: false, timedOut: true, exitSignal, stderr: stderrRing.toString() });
+        return;
+      }
+      if (code === 0) {
+        finish({ ok: true, stderr: stderrRing.toString() });
+        return;
+      }
+      finish({ ok: false, code, exitSignal, stderr: stderrRing.toString() });
+    });
+  });
+}
+
 /**
- * Validates inputs, executes FFmpeg via execFile (zero shell interpolation),
+ * Validates inputs, executes FFmpeg via cancellable detached spawn (zero shell interpolation),
  * verifies the output MP4 header (`ftyp`) and size, atomically promotes the file,
  * and returns structured metadata including SHA-256.
  */
@@ -1295,15 +1462,25 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
   const ffmpegBin = resolveTrustedMediaBinary(opts.ffmpegBin, 'ffmpeg');
   const timeoutMs = Number.isFinite(Number(opts.timeoutMs)) ? Math.max(1000, Number(opts.timeoutMs)) : 120000;
 
-  try {
-    await execFileAsync(ffmpegBin, execArgs, {
-      timeout: timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-    });
-  } catch (err) {
+  const runRes = await spawnFfmpegCancellable(ffmpegBin, execArgs, {
+    timeoutMs,
+    signal: opts.signal || null,
+    onProgress: typeof opts.onProgress === 'function' ? opts.onProgress : null,
+    totalDurationSec: prep.targetDurationSec ?? prep.durationReport?.plannedSec ?? null,
+  });
+
+  if (!runRes.ok) {
     try { if (fs.existsSync(tmpOutputPath)) fs.unlinkSync(tmpOutputPath); } catch { /* ignore */ }
-    if (err && err.code === 'ENOENT') {
+    if (runRes.cancelled) {
+      return {
+        ok: false,
+        status: 499,
+        error: 'FFMPEG_RENDER_CANCELLED',
+        cancelled: true,
+        ffmpegArgs: prep.plan.args,
+      };
+    }
+    if (runRes.enoent) {
       return {
         ok: false,
         status: 503,
@@ -1311,11 +1488,20 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
         ffmpegArgs: prep.plan.args,
       };
     }
+    if (runRes.timedOut) {
+      return {
+        ok: false,
+        status: 504,
+        error: 'FFMPEG_RENDER_TIMEOUT',
+        detail: String(runRes.stderr || `timeout after ${timeoutMs}ms`).slice(-500),
+        ffmpegArgs: prep.plan.args,
+      };
+    }
     return {
       ok: false,
       status: 500,
       error: 'FFMPEG_RENDER_FAILED',
-      detail: String(err?.stderr || err?.message || err).slice(0, 500),
+      detail: String(runRes.stderr || runRes.error?.message || runRes.error || '').slice(-500),
       ffmpegArgs: prep.plan.args,
     };
   }

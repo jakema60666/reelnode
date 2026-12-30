@@ -44,7 +44,11 @@
     '转身跑', '飞快', '猛地推开', '急速', '一边走一边', '逐渐', '缓缓走来', '开口说', '说完', '然后', '接着',
   ];
 
-  // Mirrors src/core/imagePromptLock.js & src/core/protocolPromptCompiler.js (SSOT); verified by tests/r92-prompt-recheck.test.mjs
+  // Mirrors src/core/imagePromptLock.js & src/core/protocolPromptCompiler.js (SSOT); verified by tests/r92-prompt-recheck.test.mjs & tests/r100c*.test.mjs
+  const CHAR_LOCK_BLOCK_REGEX = /\[\[CHAR_LOCK:[\s\S]*?\]\]/gi;
+  const SCENE_LOCK_BLOCK_REGEX = /\[\[SCENE_LOCK:[\s\S]*?\]\]/gi;
+  const PROP_LOCK_BLOCK_REGEX = /\[\[PROP_LOCK:[\s\S]*?\]\]/gi;
+  const FRAME_CONSTRAINT = 'No text, no watermark, no borders — a single clean full-bleed frame.';
   const ANTI_SPLIT_NEGATIVE_PROMPT = 'split panels, side-by-side layout, collage, diptych, triptych, grid layout, multiple panels, comparison view, composite image, two images in one frame';
   const PROMPT_CONTRACTS = Object.freeze({
     propScaleSecondary: Object.freeze({
@@ -501,6 +505,880 @@
     return { prompt: lines.join('\n'), lock, background: bg.key, backgroundLabel: bg.label, baselineIsolationOnly: !hasExplicitList, warnings, strippedTerms };
   }
 
+  function validateSceneSheetPrompt(prompt = '') {
+    const text = cleanStr(prompt);
+    const issues = [];
+    if (!/无人物|空场景|没有任何人物/.test(text)) {
+      issues.push({ code: 'scene_sheet_not_empty', severity: 'error', message: '场景设定图缺少「无人物/空场景」声明' });
+    }
+    const layers = ['前景', '中景', '后景', '出入口'].filter((k) => text.includes(k));
+    if (layers.length < 3) {
+      issues.push({ code: 'scene_sheet_layers', severity: 'warning', message: `场景设定图前/中/后景/出入口仅覆盖 ${layers.length}/4` });
+    }
+    if (/(男子|女子|少年|少女|老人|路人)(站|走|坐|跑)/.test(text)) {
+      issues.push({ code: 'scene_sheet_person_action', severity: 'warning', message: '场景设定图疑似混入人物动作' });
+    }
+    return { ok: !issues.some((i) => i.severity === 'error'), layers, issues };
+  }
+
+  function markShotStaleOnActionChange(prevShot = {}, nextShot = {}) {
+    const changed = cleanStr(prevShot.action) !== cleanStr(nextShot.action)
+      || cleanStr(prevShot.dialogue) !== cleanStr(nextShot.dialogue);
+    if (!changed) return { ...nextShot, stale: Boolean(nextShot.stale), staleFields: nextShot.staleFields || [] };
+    return {
+      ...nextShot,
+      stale: true,
+      staleFields: ['image_prompt', 'video_prompt', 'sfx'],
+      actionHash: computeLockHash(cleanStr(nextShot.action) + '|' + cleanStr(nextShot.dialogue)),
+    };
+  }
+
+  function timeBucketOf(timeOfDay = '') {
+    const s = cleanStr(timeOfDay);
+    if (/(?:天黑后|入夜|夜晚|夜里|深夜|午夜|半夜|夜幕|凌晨|^夜$)/.test(s)) return 'NIGHT';
+    if (/(?:傍晚|黄昏|日落|天黑前|暮色)/.test(s)) return 'DUSK';
+    if (/(?:清晨|破晓|黎明|晨光|晓)/.test(s)) return 'DAWN';
+    return 'DAY';
+  }
+
+  const _WARDROBE_PHRASE_RE = /(?:短打|长衫|长袍|长褂|袍子|长裤|短裤|裤子|裙|衣衫|衣裳|上衣|外衣|衫|褂|甲胄|铠甲|披风|斗篷|大衣|风衣|外套|马甲|坎肩|背心|围裙|腰带|束带|僧衣|道袍|校服|制服|西装|衬衫|布鞋|草鞋|皮靴|靴子|鞋履|冠帽|帽子|头巾|手套|赤裸上半身|赤裸上身|赤膊|光着膀子|光膀子|坦胸)/;
+  function deriveWardrobeFromLock(lockText = '') {
+    const clauses = cleanStr(lockText).split(/[，,；;。]+/).map(cleanStr).filter(Boolean);
+    return uniqueList(clauses.filter((c) => _WARDROBE_PHRASE_RE.test(c))).join('、');
+  }
+
+  const _PROP_LEXICON = Object.freeze([
+    ['破陶盆', ['破旧陶盆', '破陶盆', '陶盆', '破盆']],
+    ['铁碗', ['铁制大碗', '铁大碗', '铁碗']],
+    ['水缸', ['巨大水缸', '大水缸', '水缸']],
+    ['水桶', ['大水桶', '水桶']],
+    ['扁担', ['扁担']],
+    ['油灯', ['煤油灯', '油灯']],
+    ['灯笼', ['灯笼']],
+    ['铁索', ['铁索', '铁链']],
+    ['绳索', ['绳索', '麻绳']],
+    ['匕首', ['匕首']],
+    ['令牌', ['令牌']],
+    ['玉佩', ['玉佩']],
+    ['账册', ['账册', '账本']],
+    ['钥匙', ['钥匙']],
+    ['锄头', ['锄头']],
+    ['斧头', ['斧头']],
+    ['铜盆', ['铜盆']],
+    ['瓷碗', ['瓷碗']],
+    ['木碗', ['木碗']],
+    ['酒壶', ['酒壶']],
+    ['茶壶', ['茶壶']],
+    ['木箱', ['木箱']],
+    ['包袱', ['包袱']],
+    ['雨伞', ['雨伞', '油纸伞']],
+    ['拐杖', ['拐杖']],
+    ['竹篙', ['竹篙']],
+    ['宝剑', ['宝剑', '长剑']],
+    ['短刀', ['短刀']],
+    ['玉简', ['玉简']],
+    ['符箓', ['符箓']],
+    ['古匣', ['造化古匣', '古匣']],
+  ]);
+  const _PROP_MATERIAL_RE = /(黑陶|青瓷|陶|瓷|铁制|生铁|熟铁|铁|青铜|铜|木|竹|石|玉|金|银|布|麻|皮)/;
+  const _PROP_COLOR_RE = /(黑乎乎|漆黑|黝黑|黑|灰|青灰|青|白|朱红|红|昏黄|黄|金|银|棕|褐|绿|蓝)/;
+  const _PROP_SIZE_RE = /(巨大|庞大|硕大|一人高|大|小)/;
+  const _PROP_WEAR_RE = /(破旧|陈旧|生锈|锈蚀|裂纹|缺口|压弯|破|旧)/;
+  function extractPropsFromText(text = '') {
+    const src = cleanStr(text);
+    if (!src) return [];
+    const found = new Map();
+    for (const [name, aliases] of _PROP_LEXICON) {
+      for (const alias of aliases) {
+        let from = 0;
+        for (;;) {
+          const idx = src.indexOf(alias, from);
+          if (idx < 0) break;
+          from = idx + alias.length;
+          const before = src.slice(Math.max(0, idx - 8), idx).split(/[，。！？；：、\s]/).pop() || '';
+          const after = src.slice(idx + alias.length, idx + alias.length + 4);
+          const windowText = `${before}${alias}`;
+          const rec = found.get(name) || { name, material: '', color: '', size: '', wear: '', firstIndex: idx };
+          rec.firstIndex = Math.min(rec.firstIndex, idx);
+          if (!rec.material) rec.material = (_PROP_MATERIAL_RE.exec(windowText) || [])[1] || '';
+          if (rec.material === '铁制') rec.material = '铁';
+          if (!rec.color) rec.color = (_PROP_COLOR_RE.exec(before) || [])[1] || '';
+          if (!rec.size) rec.size = (_PROP_SIZE_RE.exec(windowText) || [])[1] || '';
+          if (!rec.wear) rec.wear = (_PROP_WEAR_RE.exec(`${before}${after}`) || [])[1] || '';
+          found.set(name, rec);
+        }
+      }
+    }
+    return [...found.values()]
+      .sort((a, b) => a.firstIndex - b.firstIndex)
+      .map(({ firstIndex, ...rest }) => rest);
+  }
+
+  function mergePropRecords(records = []) {
+    const byName = new Map();
+    for (const r of records || []) {
+      if (!r || !cleanStr(r.name)) continue;
+      const name = stripAt(r.name);
+      const cur = byName.get(name) || { name, material: '', color: '', size: '', wear: '' };
+      for (const f of ['material', 'color', 'size', 'wear']) {
+        if (!cur[f] && cleanStr(r[f])) cur[f] = cleanStr(r[f]);
+      }
+      byName.set(name, cur);
+    }
+    return [...byName.values()];
+  }
+
+  function _formatAnchors(raw) {
+    if (Array.isArray(raw)) return uniqueList(raw).join('、');
+    return cleanStr(raw);
+  }
+
+  function _buildOutfitSummaryFromWardrobe(outfit, version) {
+    if (!outfit || typeof outfit !== 'object') return '';
+    let fields = outfit.fields || {};
+    let verNum = outfit.currentVersion || null;
+    if (Array.isArray(outfit.history) && outfit.history.length > 0) {
+      const targetVer = version != null ? Number(version) : Number(outfit.currentVersion || 0);
+      const snap = outfit.history.find((s) => Number(s.version) === targetVer)
+        || outfit.history[outfit.history.length - 1];
+      if (snap) {
+        fields = snap.fields || fields;
+        verNum = snap.version || verNum;
+      }
+    }
+    const parts = [];
+    if (outfit.name) parts.push(verNum ? `${outfit.name} v${verNum}` : cleanStr(outfit.name));
+    if (cleanStr(fields.clothing)) parts.push(`服装:${cleanStr(fields.clothing)}`);
+    if (cleanStr(fields.hair)) parts.push(`发型:${cleanStr(fields.hair)}`);
+    if (cleanStr(fields.accessories)) parts.push(`配饰:${cleanStr(fields.accessories)}`);
+    if (cleanStr(fields.makeup)) parts.push(`妆容:${cleanStr(fields.makeup)}`);
+    if (cleanStr(fields.shoes)) parts.push(`鞋履:${cleanStr(fields.shoes)}`);
+    if (Array.isArray(fields.palette) && fields.palette.length > 0) {
+      parts.push(`色调:${uniqueList(fields.palette).join('/')}`);
+    }
+    if (!parts.length && cleanStr(fields.extraPrompt)) parts.push(cleanStr(fields.extraPrompt));
+    return parts.join('，');
+  }
+
+  function _findCharacterRecord(ref, context = {}) {
+    if (ref && typeof ref === 'object') return ref;
+    const key = normKey(ref);
+    if (!key) return null;
+    const lists = [];
+    if (Array.isArray(context.characterCards)) lists.push(...context.characterCards);
+    if (Array.isArray(context.characters)) lists.push(...context.characters);
+    if (Array.isArray(context.manifest?.characters)) lists.push(...context.manifest.characters);
+    if (Array.isArray(context.nodes)) lists.push(...context.nodes.filter((n) => n && n.type === 'character_card'));
+    for (const item of lists) {
+      if (!item || typeof item !== 'object') continue;
+      const candidates = [
+        item.name, item.characterId, item.id, item.slotTag,
+        item.data?.slotTag, item.data?.name,
+        item.title ? cleanStr(item.title).replace(/\s*[·\-]\s*角色卡.*$/, '') : '',
+        ...(Array.isArray(item.aliases) ? item.aliases : []),
+        ...(Array.isArray(item.data?.aliases) ? item.data.aliases : []),
+      ].map(normKey).filter(Boolean);
+      if (candidates.includes(key)) return item;
+    }
+    if (context.wardrobeState && context.wardrobeState.characters) {
+      for (const entry of Object.values(context.wardrobeState.characters)) {
+        if (!entry) continue;
+        if (normKey(entry.name) === key || normKey(entry.characterId) === key) return entry;
+      }
+    }
+    return null;
+  }
+
+  function _findWardrobeCharacter(ref, keyName, context = {}) {
+    const ws = context.wardrobeState;
+    if (!ws || !ws.characters || typeof ws.characters !== 'object') return null;
+    const targetKeys = uniqueList([normKey(ref), normKey(keyName)].filter(Boolean));
+    for (const entry of Object.values(ws.characters)) {
+      if (!entry) continue;
+      const ek = [normKey(entry.characterId), normKey(entry.name)].filter(Boolean);
+      if (ek.some((k) => targetKeys.includes(k))) return entry;
+    }
+    return null;
+  }
+
+  function _findSceneRecord(ref, context = {}) {
+    if (ref && typeof ref === 'object') return ref;
+    const key = normKey(ref);
+    if (!key) return null;
+    const lists = [];
+    if (context.scene && typeof context.scene === 'object') lists.push(context.scene);
+    if (context.sceneBible && typeof context.sceneBible === 'object') {
+      if (Array.isArray(context.sceneBible)) lists.push(...context.sceneBible);
+      else lists.push(context.sceneBible);
+    }
+    if (context.sceneInfo && typeof context.sceneInfo === 'object') lists.push(context.sceneInfo);
+    if (Array.isArray(context.sceneCards)) lists.push(...context.sceneCards);
+    if (Array.isArray(context.scenes)) lists.push(...context.scenes);
+    if (Array.isArray(context.manifest?.scenes)) lists.push(...context.manifest.scenes);
+    if (Array.isArray(context.nodes)) lists.push(...context.nodes.filter((n) => n && n.type === 'scene_card'));
+    const matches = lists.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const candidates = [
+        item.name, item.location, item.sceneId, item.id, item.slotTag,
+        item.data?.slotTag, item.data?.location, item.data?.name,
+        item.title ? cleanStr(item.title).replace(/\s*[·\-]\s*场景卡.*$/, '') : '',
+      ].map(normKey).filter(Boolean);
+      return candidates.includes(key)
+        || candidates.some((c) => key.startsWith(`${c}·`) || key.startsWith(`${c}・`));
+    });
+    if (matches.length <= 1) return matches[0] || null;
+    const shotTime = cleanStr(context.sceneTimeOfDay || '');
+    if (shotTime) {
+      const bucket = timeBucketOf(shotTime);
+      const exact = matches.find((item) => timeBucketOf(item.timeOfDay ?? item.time ?? item.data?.timeOfDay ?? '') === bucket);
+      if (exact) return exact;
+    }
+    return matches[0];
+  }
+
+  function resolveCharacterLock(refOrObj, context = {}) {
+    const card = _findCharacterRecord(refOrObj, context);
+    const rawName = typeof refOrObj === 'string'
+      ? stripAt(refOrObj)
+      : stripAt(
+        refOrObj?.name || refOrObj?.data?.slotTag || refOrObj?.slotTag
+        || (refOrObj?.title ? cleanStr(refOrObj.title).replace(/\s*[·\-]\s*角色卡.*$/, '') : '')
+        || refOrObj?.characterId || refOrObj?.id || ''
+      );
+    const name = stripAt(
+      card?.name || card?.data?.slotTag || card?.slotTag
+      || (card?.title ? cleanStr(card.title).replace(/\s*[·\-]\s*角色卡.*$/, '') : '')
+      || rawName
+    );
+    const wardrobeChar = _findWardrobeCharacter(card?.characterId || card?.id || rawName, name, context);
+    const lockText = cleanStr(card?.lock ?? card?.data?.lock ?? '');
+    let age = cleanStr(
+      card?.age ?? card?.data?.age ?? card?.lockChecklist?.age ?? card?.data?.lockChecklist?.age ?? wardrobeChar?.age ?? ''
+    );
+    if (/^\d{1,3}$/.test(age)) age = `${age}岁`;
+    if (!age && lockText) {
+      const m = /(\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁/.exec(lockText);
+      if (m) age = `${m[1]}岁`;
+      else if (/(?:老年|老者|老人)/.test(lockText)) age = '老年';
+      else if (/(?:中年|壮年|粗壮汉子)/.test(lockText)) age = '中年';
+      else if (/(?:少年|少女)/.test(lockText)) age = '少年';
+      else if (/(?:青年|年轻)/.test(lockText)) age = '青年';
+    }
+    if (!age) age = cleanStr(card?.ageBand ?? card?.data?.ageBand ?? '');
+    const lockedTraitsSource = Array.isArray(wardrobeChar?.traits)
+      ? wardrobeChar.traits
+      : (Array.isArray(card?.traits) ? card.traits : []);
+    const lockedTraitTags = lockedTraitsSource
+      .filter((t) => t && t.locked !== false && (t.promptTag || t.label))
+      .map((t) => cleanStr(t.promptTag || t.label))
+      .filter(Boolean);
+    const rawAppearance = cleanStr(
+      card?.appearance ?? card?.data?.appearance ?? card?.lockChecklist?.appearance ?? card?.data?.lockChecklist?.appearance ?? ''
+    ) || lockText || cleanStr(card?.description ?? card?.data?.description ?? '');
+    const appearanceParts = uniqueList([
+      ...(rawAppearance ? [rawAppearance] : []),
+      ...lockedTraitTags.filter((tag) => !rawAppearance.includes(tag)),
+    ]);
+    const appearance = appearanceParts.join('，');
+    let outfit = '';
+    const shotId = cleanStr(context.shotId || '');
+    const shotBinding = shotId && context.wardrobeState?.shotBindings?.[shotId];
+    if (
+      wardrobeChar && shotBinding
+      && (normKey(shotBinding.characterId) === normKey(wardrobeChar.characterId) || normKey(shotBinding.characterName) === normKey(wardrobeChar.name))
+      && Array.isArray(wardrobeChar.outfits)
+    ) {
+      const bound = wardrobeChar.outfits.find((o) => o.outfitId === shotBinding.outfitId);
+      if (bound) outfit = _buildOutfitSummaryFromWardrobe(bound, shotBinding.version);
+    }
+    if (!outfit && wardrobeChar && Array.isArray(wardrobeChar.outfits) && wardrobeChar.outfits.length > 0) {
+      const active = wardrobeChar.activeOutfitId
+        ? wardrobeChar.outfits.find((o) => o.outfitId === wardrobeChar.activeOutfitId)
+        : wardrobeChar.outfits[0];
+      if (active) outfit = _buildOutfitSummaryFromWardrobe(active, wardrobeChar.activeVersion);
+    }
+    if (!outfit) {
+      outfit = cleanStr(
+        card?.outfit ?? card?.costume ?? card?.data?.outfit ?? card?.lockChecklist?.outfit ?? card?.data?.lockChecklist?.outfit ?? ''
+      );
+    }
+    if (!outfit) {
+      const wardrobeRaw = card?.wardrobe ?? card?.data?.wardrobe;
+      outfit = cleanStr(Array.isArray(wardrobeRaw) ? wardrobeRaw.join('、') : wardrobeRaw)
+        || deriveWardrobeFromLock(lockText)
+        || cleanStr(context.shotStyling ?? '');
+    }
+    const missingFields = [];
+    if (!age) missingFields.push({ code: 'missing_character_age', field: 'age', entity: name || '未命名角色', message: `角色「${name || '未命名角色'}」缺少年龄锁定值（保持待填，未编造默认值）` });
+    if (!appearance) missingFields.push({ code: 'missing_character_appearance', field: 'appearance', entity: name || '未命名角色', message: `角色「${name || '未命名角色'}」缺少外观/不可变特征锁定值（保持待填，未编造默认值）` });
+    if (!outfit) missingFields.push({ code: 'missing_character_outfit', field: 'outfit', entity: name || '未命名角色', message: `角色「${name || '未命名角色'}」缺少服装/造型锁定值（保持待填，未编造默认值）` });
+    const lockHash = computeLockHash(`CHAR|${name}|age=${age}|appearance=${appearance}|outfit=${outfit}`);
+    const block = name
+      ? `[[CHAR_LOCK: ${name} | 年龄:${age || '待填'} | 外观:${appearance || '待填'} | 服装:${outfit || '待填'} | fp=${lockHash}]]`
+      : '';
+    return { entityType: 'character', name, age, appearance, lockedTraits: lockedTraitTags, outfit, missingFields, complete: missingFields.length === 0, lockHash, block };
+  }
+
+  function resolveSceneLock(refOrObj, context = {}) {
+    const card = _findSceneRecord(refOrObj, context);
+    const rawName = typeof refOrObj === 'string'
+      ? stripAt(refOrObj)
+      : stripAt(
+        refOrObj?.name || refOrObj?.location || refOrObj?.data?.slotTag || refOrObj?.slotTag
+        || (refOrObj?.title ? cleanStr(refOrObj.title).replace(/\s*[·\-]\s*场景卡.*$/, '') : '')
+        || ''
+      );
+    const name = stripAt(
+      card?.name || card?.data?.name || card?.data?.slotTag || card?.slotTag
+      || (card?.title ? cleanStr(card.title).replace(/\s*[·\-]\s*场景卡.*$/, '') : '')
+      || rawName
+    );
+    const location = cleanStr(
+      card?.location ?? card?.data?.location ?? card?.data?.lockChecklist?.layout ?? card?.lockChecklist?.layout
+      ?? card?.data?.slotTag ?? card?.slotTag ?? rawName ?? name ?? ''
+    );
+    const cardTimeOfDay = cleanStr(
+      card?.timeOfDay ?? card?.time ?? card?.data?.timeOfDay ?? card?.data?.time
+      ?? card?.data?.lockChecklist?.timeOfDay ?? card?.lockChecklist?.timeOfDay ?? ''
+    );
+    const shotTimeOfDay = cleanStr(context.sceneTimeOfDay ?? '');
+    const preferShot = context.preferShotTimeOfDay !== false;
+    const timeOfDay = (preferShot && shotTimeOfDay) ? shotTimeOfDay : (cardTimeOfDay || shotTimeOfDay);
+    const warnings = [];
+    if (shotTimeOfDay && cardTimeOfDay && timeBucketOf(shotTimeOfDay) !== timeBucketOf(cardTimeOfDay)) {
+      warnings.push({
+        code: 'scene_time_conflict', field: 'timeOfDay', entity: name || location || '场景',
+        message: `场景「${name || location}」卡片时间「${cardTimeOfDay}」与本镜时间「${shotTimeOfDay}」冲突，已按本镜时间锁定，建议拆分时段变体场景卡`,
+        cardTimeOfDay, shotTimeOfDay,
+      });
+    }
+    const sceneLockText = cleanStr(card?.lock ?? card?.data?.lock ?? '');
+    let anchors = _formatAnchors(
+      card?.anchors ?? card?.data?.anchors ?? card?.data?.lockChecklist?.anchors ?? card?.lockChecklist?.anchors ?? context.sceneAnchor ?? ''
+    );
+    if (!anchors && sceneLockText) {
+      const m = /(?:空镜)?锚点\s*[：:]\s*([^\n。]+)/.exec(sceneLockText);
+      if (m) anchors = uniqueList(m[1].split(/[/、，,]+/)).join('、');
+    }
+    const lighting = cleanStr(card?.lighting ?? card?.data?.lighting ?? context.sceneLighting ?? '');
+    const missingFields = [];
+    if (!location) missingFields.push({ code: 'missing_scene_location', field: 'location', entity: name || '未命名场景', message: `场景「${name || '未命名场景'}」缺少地点锁定值（保持待填，未编造默认值）` });
+    if (!timeOfDay) missingFields.push({ code: 'missing_scene_time', field: 'timeOfDay', entity: name || '未命名场景', message: `场景「${name || '未命名场景'}」缺少时间锁定值（保持待填，未编造默认值）` });
+    if (!anchors) missingFields.push({ code: 'missing_scene_anchors', field: 'anchors', entity: name || '未命名场景', message: `场景「${name || '未命名场景'}」缺少关键锚点锁定值（保持待填，未编造默认值）` });
+    const label = name || location;
+    const canonical = `SCENE|${label}|location=${location}|time=${timeOfDay}|anchors=${anchors}${lighting ? `|lighting=${lighting}` : ''}`;
+    const lockHash = computeLockHash(canonical);
+    const block = label || location || timeOfDay || anchors
+      ? `[[SCENE_LOCK: ${label || '未填场景'} | 地点:${location || '待填'} | 时间:${timeOfDay || '待填'} | 锚点:${anchors || '待填'} | fp=${lockHash}]]`
+      : '';
+    return { entityType: 'scene', name: label, location, timeOfDay, anchors, lighting, warnings, missingFields, complete: missingFields.length === 0, lockHash, block };
+  }
+
+  function validateImagePromptLocks(imagePrompt = '', opts = {}) {
+    const prompt = cleanStr(imagePrompt);
+    const charInputs = Array.isArray(opts.characters) ? opts.characters : [];
+    const seen = new Set();
+    const resolvedChars = [];
+    for (const ch of charInputs) {
+      const lock = resolveCharacterLock(ch, opts);
+      const key = normKey(lock.name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      resolvedChars.push(lock);
+    }
+    const resolvedScene = opts.scene ? resolveSceneLock(opts.scene, opts) : null;
+    const missing = [];
+    const checkedItems = [];
+    for (const ch of resolvedChars) {
+      if (!ch.block || !prompt.includes(ch.block)) {
+        missing.push({ code: 'unapplied_character_lock', field: 'char_lock', entity: ch.name, message: `image_prompt 缺少角色「${ch.name}」的 [[CHAR_LOCK]] 锁定块或指纹不一致` });
+      }
+      if (!ch.age) missing.push(...ch.missingFields.filter((m) => m.field === 'age'));
+      else if (!prompt.includes(ch.age)) missing.push({ code: 'missing_character_age_in_prompt', field: 'age', entity: ch.name, message: `image_prompt 未带入角色「${ch.name}」年龄：${ch.age}` });
+      else checkedItems.push({ entity: ch.name, field: 'age', ok: true });
+      if (!ch.appearance) missing.push(...ch.missingFields.filter((m) => m.field === 'appearance'));
+      else if (!prompt.includes(ch.appearance)) missing.push({ code: 'missing_character_appearance_in_prompt', field: 'appearance', entity: ch.name, message: `image_prompt 未带入角色「${ch.name}」外观/不可变特征：${ch.appearance}` });
+      else checkedItems.push({ entity: ch.name, field: 'appearance', ok: true });
+      if (!ch.outfit) missing.push(...ch.missingFields.filter((m) => m.field === 'outfit'));
+      else if (!prompt.includes(ch.outfit)) missing.push({ code: 'missing_character_outfit_in_prompt', field: 'outfit', entity: ch.name, message: `image_prompt 未带入角色「${ch.name}」服装/造型：${ch.outfit}` });
+      else checkedItems.push({ entity: ch.name, field: 'outfit', ok: true });
+    }
+    if (resolvedScene) {
+      if (!resolvedScene.block || !prompt.includes(resolvedScene.block)) {
+        missing.push({ code: 'unapplied_scene_lock', field: 'scene_lock', entity: resolvedScene.name || '场景', message: `image_prompt 缺少场景「${resolvedScene.name || '场景'}」的 [[SCENE_LOCK]] 锁定块或指纹不一致` });
+      }
+      if (!resolvedScene.location) missing.push(...resolvedScene.missingFields.filter((m) => m.field === 'location'));
+      else if (!prompt.includes(resolvedScene.location)) missing.push({ code: 'missing_scene_location_in_prompt', field: 'location', entity: resolvedScene.name, message: `image_prompt 未带入场景地点：${resolvedScene.location}` });
+      else checkedItems.push({ entity: resolvedScene.name, field: 'location', ok: true });
+      if (!resolvedScene.timeOfDay) missing.push(...resolvedScene.missingFields.filter((m) => m.field === 'timeOfDay'));
+      else if (!prompt.includes(resolvedScene.timeOfDay)) missing.push({ code: 'missing_scene_time_in_prompt', field: 'timeOfDay', entity: resolvedScene.name, message: `image_prompt 未带入场景时间：${resolvedScene.timeOfDay}` });
+      else checkedItems.push({ entity: resolvedScene.name, field: 'timeOfDay', ok: true });
+      if (!resolvedScene.anchors) missing.push(...resolvedScene.missingFields.filter((m) => m.field === 'anchors'));
+      else if (!prompt.includes(resolvedScene.anchors)) missing.push({ code: 'missing_scene_anchors_in_prompt', field: 'anchors', entity: resolvedScene.name, message: `image_prompt 未带入场景关键锚点：${resolvedScene.anchors}` });
+      else checkedItems.push({ entity: resolvedScene.name, field: 'anchors', ok: true });
+    }
+    const propInputs = mergePropRecords(
+      (Array.isArray(opts.props) ? opts.props : (Array.isArray(opts.manifest?.props) ? opts.manifest.props : []))
+        .map((pr) => (typeof pr === 'string' ? { name: pr } : pr))
+    );
+    const resolvedProps = [];
+    for (const pr of propInputs) {
+      const lock = resolvePropLock(pr, opts);
+      if (!lock.name) continue;
+      resolvedProps.push(lock);
+      if (!prompt.includes(lock.block)) missing.push({ code: 'unapplied_prop_lock', field: 'prop_lock', entity: lock.name, message: `image_prompt 缺少道具「${lock.name}」的 [[PROP_LOCK]] 锁定块` });
+      else checkedItems.push({ entity: lock.name, field: 'prop_lock', ok: true });
+      if (opts.strictPropFields === true) missing.push(...lock.missingFields);
+    }
+    if (opts.sceneSheet) {
+      const sheet = validateSceneSheetPrompt(prompt);
+      for (const i of sheet.issues) if (i.severity === 'error') missing.push({ code: i.code, field: 'scene_sheet', entity: resolvedScene?.name || '场景', message: i.message });
+    }
+    const totalChecks = resolvedChars.length * 3 + (resolvedScene ? 3 : 0) + propInputs.length;
+    const passedChecks = checkedItems.length;
+    const consistencyScore = totalChecks > 0 ? Math.round((passedChecks / totalChecks) * 100) : 100;
+    const hasCharacterLock = /\[\[CHAR_LOCK:[\s\S]*?\]\]/i.test(prompt);
+    const hasSceneLock = /\[\[SCENE_LOCK:[\s\S]*?\]\]/i.test(prompt);
+    const sortedCharHashes = [...resolvedChars].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map((c) => `${c.name}:${c.lockHash}`);
+    const sortedPropHashes = [...resolvedProps].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map((p) => `${p.name}:${p.lockHash}`);
+    const lockHash = computeLockHash([
+      resolvedScene ? `S:${resolvedScene.name}:${resolvedScene.lockHash}` : 'S:',
+      ...sortedCharHashes.map((h) => `C:${h}`),
+      ...sortedPropHashes.map((h) => `P:${h}`),
+    ].join('|'));
+    const contractValidation = validatePromptContracts(prompt, {
+      kind: opts.contractKind || 'image',
+      ...(opts.propLocks !== undefined ? { propLocks: opts.propLocks } : {}),
+      ...(opts.props !== undefined ? { props: opts.props } : {}),
+      ...(opts.propCount !== undefined ? { propCount: opts.propCount } : {}),
+      ...(opts.hasProps !== undefined ? { hasProps: opts.hasProps } : {}),
+      ...(opts.refCount !== undefined ? { refCount: opts.refCount } : {}),
+      ...(opts.referenceImages !== undefined ? { referenceImages: opts.referenceImages } : {}),
+      ...(opts.refSlots !== undefined ? { refSlots: opts.refSlots } : {}),
+      ...(opts.isGridSheet !== undefined ? { isGridSheet: opts.isGridSheet } : {}),
+      ...(opts.sheetType !== undefined ? { sheetType: opts.sheetType } : {}),
+      ...(opts.era !== undefined ? { era: opts.era } : {}),
+    });
+    const locksOk = missing.length === 0;
+    const contractsOk = contractValidation.ok;
+    return {
+      ok: locksOk, locksOk, contractsOk, allOk: locksOk && contractsOk,
+      consistencyScore, totalChecks, passedChecks,
+      hasCharacterLock, hasSceneLock, lockHash,
+      missing, warnings: [...missing, ...contractValidation.warnings],
+      contractValidation, contractWarnings: contractValidation.warnings,
+    };
+  }
+
+  function composeLockedImagePrompt(basePrompt = '', opts = {}) {
+    const rawBase = stripImagePromptLocks(basePrompt);
+    const charInputs = Array.isArray(opts.characters) ? opts.characters : [];
+    const seenCharKeys = new Set();
+    const characterLocks = [];
+    for (const ch of charInputs) {
+      const lock = resolveCharacterLock(ch, opts);
+      const key = normKey(lock.name);
+      if (!key || seenCharKeys.has(key)) continue;
+      seenCharKeys.add(key);
+      characterLocks.push(lock);
+    }
+    const sceneLock = opts.scene ? resolveSceneLock(opts.scene, opts) : null;
+    const propInputs = Array.isArray(opts.props) ? opts.props : (Array.isArray(opts.manifest?.props) ? opts.manifest.props : []);
+    const propLocks = mergePropRecords(propInputs.map((pr) => (typeof pr === 'string' ? { name: pr } : pr)))
+      .map((pr) => resolvePropLock(pr, opts)).filter((pr) => pr.name);
+    const lockBlocks = [
+      ...(sceneLock && sceneLock.block ? [sceneLock.block] : []),
+      ...characterLocks.map((c) => c.block).filter(Boolean),
+      ...propLocks.map((pr) => pr.block).filter(Boolean),
+    ];
+    let image_prompt = rawBase;
+    if (lockBlocks.length > 0) {
+      const headerRegex = /^(\[首帧静态画面\s*\/\s*image_prompt\][^\n]*)/;
+      if (headerRegex.test(rawBase)) image_prompt = rawBase.replace(headerRegex, `$1\n${lockBlocks.join('\n')}`);
+      else if (rawBase) image_prompt = `${lockBlocks.join('\n')}\n${rawBase}`;
+      else image_prompt = lockBlocks.join('\n');
+    }
+    const sortedCharHashes = [...characterLocks].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map((c) => `${c.name}:${c.lockHash}`);
+    const sortedPropHashes = [...propLocks].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')).map((p) => `${p.name}:${p.lockHash}`);
+    const lockHash = computeLockHash([
+      sceneLock ? `S:${sceneLock.name}:${sceneLock.lockHash}` : 'S:',
+      ...sortedCharHashes.map((h) => `C:${h}`),
+      ...sortedPropHashes.map((h) => `P:${h}`),
+    ].join('|'));
+    const warnings = [
+      ...(sceneLock ? sceneLock.missingFields : []),
+      ...(sceneLock?.warnings || []),
+      ...characterLocks.flatMap((c) => c.missingFields),
+      ...propLocks.flatMap((p) => p.missingFields),
+    ];
+    const validation = validateImagePromptLocks(image_prompt, { ...opts, characters: charInputs, scene: opts.scene || null });
+    return { image_prompt, characterLocks, sceneLock, propLocks, lockHash, warnings, validation };
+  }
+
+  function checkCrossShotLockConsistency(shotLockResults = []) {
+    const byCharacter = {};
+    const byScene = {};
+    const byProp = {};
+    const drifts = [];
+    shotLockResults.forEach((res, idx) => {
+      const shotLabel = res.shotId || `shot_${idx + 1}`;
+      for (const ch of (res.characterLocks || [])) {
+        const key = normKey(ch.name);
+        if (!key) continue;
+        if (!byCharacter[key]) byCharacter[key] = { name: ch.name, lockHash: ch.lockHash, block: ch.block, shots: [shotLabel] };
+        else {
+          byCharacter[key].shots.push(shotLabel);
+          if (byCharacter[key].lockHash !== ch.lockHash || byCharacter[key].block !== ch.block) {
+            drifts.push({ entityType: 'character', name: ch.name, shot: shotLabel, expectedHash: byCharacter[key].lockHash, actualHash: ch.lockHash, message: `角色「${ch.name}」在 ${shotLabel} 中的锁定指纹发生漂移（${byCharacter[key].lockHash} -> ${ch.lockHash}）` });
+          }
+        }
+      }
+      for (const pr of (res.propLocks || [])) {
+        const key = normKey(pr.name);
+        if (!key) continue;
+        if (!byProp[key]) byProp[key] = { name: pr.name, lockHash: pr.lockHash, block: pr.block, shots: [shotLabel] };
+        else {
+          byProp[key].shots.push(shotLabel);
+          if (byProp[key].lockHash !== pr.lockHash || byProp[key].block !== pr.block) {
+            drifts.push({ entityType: 'prop', name: pr.name, shot: shotLabel, expectedHash: byProp[key].lockHash, actualHash: pr.lockHash, message: `道具「${pr.name}」在 ${shotLabel} 中的锁定指纹发生漂移（${byProp[key].lockHash} -> ${pr.lockHash}）` });
+          }
+        }
+      }
+      if (res.sceneLock && res.sceneLock.name) {
+        const key = `${normKey(res.sceneLock.name)}|${timeBucketOf(res.sceneLock.timeOfDay || '')}`;
+        if (!byScene[key]) byScene[key] = { name: res.sceneLock.name, lockHash: res.sceneLock.lockHash, block: res.sceneLock.block, shots: [shotLabel] };
+        else {
+          byScene[key].shots.push(shotLabel);
+          if (byScene[key].lockHash !== res.sceneLock.lockHash || byScene[key].block !== res.sceneLock.block) {
+            drifts.push({ entityType: 'scene', name: res.sceneLock.name, shot: shotLabel, expectedHash: byScene[key].lockHash, actualHash: res.sceneLock.lockHash, message: `场景「${res.sceneLock.name}」在 ${shotLabel} 中的锁定指纹发生漂移（${byScene[key].lockHash} -> ${res.sceneLock.lockHash}）` });
+          }
+        }
+      }
+    });
+    return { consistent: drifts.length === 0, drifts, byCharacter, byScene, byProp };
+  }
+
+  // Mirrors src/core/protocolPromptCompiler.js (SSOT)
+  const _PPC_LEFT_BOUNDARY_RE = /^$|[\s,，。；;！!？?：:、（）()「」『』“”"'@与和及跟由让被向朝对把给将替为从找见看望陪拉扶拦追随等着过]/;
+  const _PPC_RIGHT_BOUNDARY_RE = /^$|[\s,，。；;！!？?：:、（）()「」『』“”"'的在正已刚将把被向朝对与和及跟也又还只就都却仍并从于到去来坐站立蹲跪跑走停转伸抬低皱眨张闭微轻猛突忽缓制冷沉淡默笑说道问答喊叫推拉拿握抱盯看望转身点头摇头嘴手眼脸眉身旁身后身边面前手里手中手上心中离退进出起落回开关]/;
+  const _PPC_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const SEEDANCE_BLOCK_ORDER = Object.freeze([
+    Object.freeze({ index: 1, key: 'scene_bg', label: '场景背景', optional: false }),
+    Object.freeze({ index: 2, key: 'active_refs', label: '激活参考', optional: true }),
+    Object.freeze({ index: 3, key: 'shoot_mode', label: '拍摄模式', optional: false }),
+    Object.freeze({ index: 4, key: 'spatial_geo', label: '空间地理', optional: true }),
+    Object.freeze({ index: 5, key: 'opening_state', label: '开场状态', optional: false }),
+    Object.freeze({ index: 6, key: 'optics', label: '光学镜头', optional: true }),
+    Object.freeze({ index: 7, key: 'style', label: '风格', optional: true }),
+    Object.freeze({ index: 8, key: 'camera_move', label: '运镜', optional: false }),
+    Object.freeze({ index: 9, key: 'action_timeline', label: '动作时间轴', optional: false }),
+    Object.freeze({ index: 10, key: 'lighting', label: '光照', optional: false }),
+    Object.freeze({ index: 11, key: 'physics', label: '物理', optional: true }),
+    Object.freeze({ index: 12, key: 'audio', label: '音频', optional: false }),
+    Object.freeze({ index: 13, key: 'positive_locks', label: '正向锁定', optional: false }),
+  ]);
+  const SEEDANCE_CAMERA_NON_INHERIT_LINE = '机位角度不继承——场景参考仅提供环境与空间结构，机位与构图由提示词独立指定。';
+  const SEEDANCE_REF_SCOPE_LINE = '图片与视频参考仅约束主体身份与外观结构，不接管构图、裁切与机位角度。';
+  const H3_TASK_TYPES = Object.freeze([
+    'keyframe completion',
+    'reference generation',
+    'video editing',
+    'video continuation',
+    'audio reuse',
+    'audio reference',
+  ]);
+  const H3_RETENTION_TERMS = Object.freeze({
+    visual: Object.freeze(['fully_preserved', 'partially_preserved', 'attribute_transfer', 'weak_reference']),
+    audio: Object.freeze(['fully_copy', 'partially_copy', 'reference', 'weak_reference']),
+  });
+  const H3_CAMERA_MOVEMENTS = Object.freeze({
+    zoom_in: 'Zoom In', zoom_out: 'Zoom Out',
+    push_in: 'Push In', push: 'Push In',
+    pull_out: 'Pull Out', pull: 'Pull Out',
+    truck_left: 'Truck Left', truck_right: 'Truck Right',
+    pedestal_up: 'Pedestal Up', pedestal_down: 'Pedestal Down',
+    pan_left: 'Pan Left', pan_right: 'Pan Right',
+    tilt_up: 'Tilt Up', tilt_down: 'Tilt Down',
+    arc: 'Arc Shot', orbit: 'Arc Shot',
+    tracking: 'Tracking Shot', track: 'Tracking Shot', follow: 'Tracking Shot',
+    pov: 'POV',
+    roll_cw: 'Roll Clockwise', roll_ccw: 'Roll Counterclockwise',
+    shake_slight: 'Shake Slightly', shake_strong: 'Shake Strongly',
+    static: 'Static Shot', fixed: 'Static Shot',
+  });
+  const _H3_CAMERA_ZH_ALIASES = Object.freeze([
+    ['推镜头', 'Push In'], ['缓推', 'Push In'], ['推近', 'Push In'],
+    ['拉镜头', 'Pull Out'], ['拉远', 'Pull Out'],
+    ['左横移', 'Truck Left'], ['右横移', 'Truck Right'],
+    ['升镜头', 'Pedestal Up'], ['降镜头', 'Pedestal Down'],
+    ['左摇', 'Pan Left'], ['右摇', 'Pan Right'],
+    ['上摇', 'Tilt Up'], ['下摇', 'Tilt Down'],
+    ['环绕', 'Arc Shot'], ['跟拍', 'Tracking Shot'], ['跟随', 'Tracking Shot'],
+    ['主观', 'POV'], ['轻抖', 'Shake Slightly'], ['剧烈抖动', 'Shake Strongly'],
+    ['固定', 'Static Shot'], ['静止', 'Static Shot'],
+    ['变焦拉近', 'Zoom In'], ['变焦拉远', 'Zoom Out'],
+  ]);
+  const _H3_VALID_CAMERA_SET = new Set(Object.values(H3_CAMERA_MOVEMENTS));
+  function mapH3CameraMovement(raw = '') {
+    const s = cleanStr(raw);
+    if (!s) return 'Static Shot';
+    if (_H3_VALID_CAMERA_SET.has(s)) return s;
+    const key = s.toLowerCase().replace(/[\s-]+/g, '_');
+    if (H3_CAMERA_MOVEMENTS[key]) return H3_CAMERA_MOVEMENTS[key];
+    for (const [zh, term] of _H3_CAMERA_ZH_ALIASES) {
+      if (s.includes(zh)) return term;
+    }
+    const lower = s.toLowerCase();
+    for (const [k, term] of Object.entries(H3_CAMERA_MOVEMENTS)) {
+      if (lower.includes(k.replace(/_/g, ' ')) || lower.includes(k)) return term;
+    }
+    return 'Static Shot';
+  }
+  function mapH3RetentionTerm(raw = '', kind = 'visual') {
+    const allowed = kind === 'audio' ? H3_RETENTION_TERMS.audio : H3_RETENTION_TERMS.visual;
+    const s = cleanStr(raw).toLowerCase().replace(/[\s-]+/g, '_');
+    if (allowed.includes(s)) return s;
+    return kind === 'audio' ? 'reference' : 'fully_preserved';
+  }
+  function _escapeRegexLit(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  function _namesOfCut(cut, opts) {
+    const list = [...((opts && opts.characterNames) || []), ...((cut && cut.characters) || []).map((c) => (typeof c === 'string' ? c : c?.name))]
+      .map(cleanStr)
+      .filter(Boolean);
+    return [...new Set(list)];
+  }
+  function _ppcPlaceholder(index, mode) {
+    if (mode === 'subject') return `<Subject ${index + 1}>`;
+    return `角色${_PPC_ALPHA[index] || String(index + 1)}`;
+  }
+  function _replaceNameWithBoundary(text, name, placeholder) {
+    if (!name) return text;
+    const isSingleChar = Array.from(name).length < 2;
+    const escaped = _escapeRegexLit(name);
+    const out = text.replace(new RegExp(`@${escaped}(?![A-Za-z0-9_])`, 'g'), placeholder);
+    const re = new RegExp(escaped, 'g');
+    let result = '';
+    let lastIndex = 0;
+    let m;
+    while ((m = re.exec(out)) !== null) {
+      const idx = m.index;
+      const prev = idx > 0 ? out[idx - 1] : '';
+      const nextIdx = idx + name.length;
+      const next = nextIdx < out.length ? out[nextIdx] : '';
+      const bounded = _PPC_LEFT_BOUNDARY_RE.test(prev) && _PPC_RIGHT_BOUNDARY_RE.test(next);
+      const shouldReplace = isSingleChar ? bounded : (bounded || (!/[\u4e00-\u9fff]/.test(prev) && !/[\u4e00-\u9fff]/.test(next)));
+      result += out.slice(lastIndex, idx) + (shouldReplace ? placeholder : m[0]);
+      lastIndex = nextIdx;
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+    return result + out.slice(lastIndex);
+  }
+  function stripCharacterNames(text = '', names = [], opts = {}) {
+    let out = cleanStr(text);
+    const mode = cleanStr(opts && (opts.mode || opts.placeholderMode) || 'zh').toLowerCase();
+    const uniqueNames = [...new Set((Array.isArray(names) ? names : []).map(cleanStr).filter(Boolean))];
+    const placeholderMap = new Map();
+    uniqueNames.forEach((n, idx) => {
+      const custom = opts && opts.placeholders && opts.placeholders[n];
+      placeholderMap.set(n, cleanStr(custom) || _ppcPlaceholder(idx, mode));
+    });
+    const sortedNames = [...uniqueNames].sort((a, b) => Array.from(b).length - Array.from(a).length);
+    for (const n of sortedNames) {
+      out = _replaceNameWithBoundary(out, n, placeholderMap.get(n));
+    }
+    const mentionFallback = cleanStr(opts && opts.mentionPlaceholder) || (mode === 'subject' ? '<Subject 1>' : '角色');
+    return out.replace(/@[^\s，。；、：:！？（）()]+/g, mentionFallback);
+  }
+  function _hasBoundedNameOccurrence(text, name) {
+    if (!name || !text.includes(name)) return false;
+    const isSingleChar = Array.from(name).length < 2;
+    const re = new RegExp(_escapeRegexLit(name), 'g');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const prev = m.index > 0 ? text[m.index - 1] : '';
+      const nextIdx = m.index + name.length;
+      const next = nextIdx < text.length ? text[nextIdx] : '';
+      if (_PPC_LEFT_BOUNDARY_RE.test(prev) && _PPC_RIGHT_BOUNDARY_RE.test(next)) return true;
+      if (!isSingleChar && (!/[\u4e00-\u9fff]/.test(prev) || !/[\u4e00-\u9fff]/.test(next))) return true;
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+    return false;
+  }
+  function validateVideoBodyNoNames(text = '', names = []) {
+    const outside = cleanStr(text).replace(/<d>[\s\S]*?<\/d>/g, '').replace(/\{[^}]*\}/g, '');
+    const hits = [...new Set((Array.isArray(names) ? names : []).map(cleanStr).filter(Boolean))]
+      .filter((n) => _hasBoundedNameOccurrence(outside, n));
+    return { ok: hits.length === 0, hits };
+  }
+  function compileH3Ref2VA(cut = {}, opts = {}) {
+    const names = _namesOfCut(cut, opts);
+    const dialogue = cleanStr(cut.dialogue);
+    const refs = Array.isArray(opts.referenceImages) ? opts.referenceImages : [];
+    if (refs.length > 9) throw new Error(`H3 Ref2VA reference images ${refs.length} exceeds cap 9`);
+    const refVideos = Array.isArray(opts.referenceVideos) ? opts.referenceVideos : [];
+    const refAudio = Array.isArray(opts.referenceAudio) ? opts.referenceAudio : [];
+    const cameraMovement = mapH3CameraMovement(opts.cameraMovement || cut.movement || cut.camera || '');
+    const rawTaskType = cleanStr(opts.taskType || (refs.length > 0 || refVideos.length > 0 ? 'reference generation' : 'keyframe completion')).toLowerCase();
+    const taskType = H3_TASK_TYPES.includes(rawTaskType) ? rawTaskType : 'reference generation';
+    const visualRetention = mapH3RetentionTerm(opts.visualRetention || 'fully_preserved', 'visual');
+    const audioRetention = mapH3RetentionTerm(opts.audioRetention || 'reference', 'audio');
+    const body = stripCharacterNames(cut.action || cut.visual || '', names, { mode: 'subject' });
+    const closingAction = cleanStr(opts.closingAction || cut.closingAction || '微微收眼停顿');
+    const cleanDlg = dialogue.replace(/^[^：:]+[：:]/, '').replace(/[“”「」]/g, '').trim();
+    const dlgLang = cleanStr(opts.dialogueLanguage || 'Chinese');
+    const closedLipsPhrase = cleanDlg ? `${closingAction}，嘴唇闭合` : '无台词，嘴唇全程闭合';
+    const speakerTag = '(S1)';
+    const dlgSegment = cleanDlg
+      ? ` ${speakerTag}: <d>[${dlgLang}] ${cleanDlg}</d> ${closedLipsPhrase}。${names.length >= 2 ? ' 其余出镜角色嘴唇闭合。' : ''}`
+      : ` ${closedLipsPhrase}。`;
+    const twin = (cut.characters?.length || names.length) >= 2
+      ? ' No identical twins: every person must differ in face, outfit and accessories.'
+      : '';
+    const soundscape = cleanStr(cut.sfx) || 'Natural ambient sound.';
+    const bgm = cleanStr(cut.bgm) || 'N/A';
+    const forceThreeKey = opts.schemaKeys === 3 || (opts.autoKeyMode === true && refs.length === 0 && refVideos.length === 0 && refAudio.length === 0 && opts.schemaKeys !== 6);
+    const keyMode = forceThreeKey ? '3-key' : '6-key';
+    let prompt;
+    let keys;
+    if (forceThreeKey) {
+      keys = ['integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music'];
+      prompt = [
+        `integrated_multimodal_description: [Shot 1] ${cameraMovement}. ${body}${dlgSegment}${twin} No subtitles, no on-screen text.`,
+        `overall_soundscape: ${soundscape}`,
+        `non_diegetic_music: ${bgm}`,
+      ].join('\n');
+    } else {
+      keys = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
+      const subjects = names.length
+        ? names.map((_, i) => `<Subject ${i + 1}> generic identity reference from <Picture ${i + 1}>, appears in [Shot 1]`).join('\n')
+        : '<Subject 1> generic identity reference, appears in [Shot 1]';
+      const retentionLines = [`${visualRetention}: identity, outfit, scene anchors.`];
+      if (refAudio.length > 0) retentionLines.push(`<Audio 1> ${audioRetention}: speaker timbre.`);
+      prompt = [
+        'subject_definitions:', subjects,
+        'summary:', `[${taskType}] A single continuous shot.`,
+        'retention_analysis:', retentionLines.join(' '),
+        'detailed_description:', `[Shot 1] ${cameraMovement}. ${body}${dlgSegment}${twin} No subtitles, no on-screen text.`,
+        'overall_soundscape:', soundscape,
+        'non_diegetic_music:', bgm,
+      ].join('\n');
+    }
+    return {
+      protocol: 'h3-ref2va',
+      keyMode,
+      keys,
+      taskType,
+      cameraMovement,
+      retention: { visual: visualRetention, ...(refAudio.length > 0 ? { audio: audioRetention } : {}) },
+      lipLock: {
+        hasDialogue: Boolean(cleanDlg),
+        speakerTag: cleanDlg ? speakerTag : null,
+        closingAction: cleanDlg ? closingAction : null,
+        closedLipsPhrase,
+      },
+      prompt,
+      validation: validateVideoBodyNoNames(prompt, names),
+    };
+  }
+  function _inferDiagonalFovDeg(cut = {}, opts = {}) {
+    const explicit = Number(opts.fovDeg ?? cut.fovDeg);
+    if (Number.isFinite(explicit) && explicit >= 10 && explicit <= 120) return Math.round(explicit);
+    const scaleText = `${cleanStr(cut.shotSize)} ${cleanStr(cut.camera)} ${cleanStr(opts.shotSize)}`;
+    if (/特写|近景|长焦|close/i.test(scaleText)) return 29;
+    if (/全景|远景|广角|wide/i.test(scaleText)) return 63;
+    return 47;
+  }
+  function compileSeedance(cut = {}, opts = {}) {
+    const names = _namesOfCut(cut, opts);
+    const body = stripCharacterNames(cut.action || cut.visual || '', names, { mode: 'zh' })
+      .replace(/\d+\s*[-~]\s*\d+\s*秒/g, '')
+      .replace(/【镜头\d+】/g, '')
+      .replace(/@[^\s，。；、：:！？（）()]+/g, '角色')
+      .replace(/[{}<>]/g, '');
+    const dialogue = cleanStr(cut.dialogue).replace(/^[^：:]+[：:]/, '').replace(/[“”「」]/g, '').trim();
+    const sfx = cleanStr(cut.sfx) || '环境同期声';
+    const bgm = cleanStr(cut.bgm) || '无配乐';
+    const durationSec = Math.max(1, Math.round(Number(opts.durationSec ?? cut.durationSec ?? 5) || 5));
+    const refs = Array.isArray(opts.referenceImages) ? opts.referenceImages : [];
+    const hasSceneRef = Boolean(opts.hasSceneRef || cleanStr(cut.scene));
+    const fovDeg = _inferDiagonalFovDeg(cut, opts);
+    const fovLockLine = `镜头锁：约 ${fovDeg}° 对角视角`;
+    const fovCheckLine = `镜头检查：${fovDeg}° 保持，无漂移`;
+    const multiChar = (cut.characters?.length || names.length) >= 2;
+    const refSummaryItems = refs.map((_, idx) => `{{ref ${idx + 1}}}`);
+    const activeRefsContent = refSummaryItems.length > 0
+      ? `本段共 ${refSummaryItems.length} 个参考：${refSummaryItems.join('、')}。${SEEDANCE_REF_SCOPE_LINE} ${SEEDANCE_CAMERA_NON_INHERIT_LINE}`
+      : (hasSceneRef ? SEEDANCE_CAMERA_NON_INHERIT_LINE : '');
+    const positiveLocks = [
+      multiChar ? '同框角色外形、着装、配饰彼此明确区分' : '画面主体身份与服装保持一致',
+      '保持无字幕无水印',
+      '机位与视角锁保持稳定不继承场景参考图角度',
+    ];
+    if (dialogue && multiChar) positiveLocks.push('说话角色开口时其余角色嘴唇闭合');
+    if (Array.isArray(opts.positiveLocks)) {
+      for (const item of opts.positiveLocks) {
+        const s = cleanStr(item);
+        if (s && !positiveLocks.includes(s)) positiveLocks.push(s);
+      }
+    }
+    const repeatSymptomCount = Number(opts.repeatSymptomCount || 0);
+    const repeatedSymptoms = Array.isArray(opts.repeatedSymptoms) ? opts.repeatedSymptoms.map(cleanStr).filter(Boolean) : [];
+    const negativeBlock = repeatSymptomCount >= 3 && repeatedSymptoms.length > 0
+      ? `【负向】${repeatedSymptoms.join(' · ')}`
+      : null;
+    const blockValues = {
+      scene_bg: cleanStr(cut.sceneBg || cut.scene || body.slice(0, 60)) || '单一连续场次画面交付',
+      active_refs: activeRefsContent,
+      shoot_mode: `1 镜。总时长约 ${durationSec} 秒。`,
+      spatial_geo: cleanStr(cut.spatialGeo || cut.scene || ''),
+      opening_state: `主体已就位：${body || '画面主体保持开场站位'}`,
+      optics: `${fovLockLine}。${fovCheckLine}。`,
+      style: cleanStr(cut.style || ''),
+      camera_move: cleanStr(cut.movement || cut.camera || '机位固定'),
+      action_timeline: `${body || '动作连贯展开'}${dialogue ? ` {${dialogue}}` : ''}`,
+      lighting: cleanStr(cut.lighting || '单一动机主光，明暗层次清晰，允许合理暗部'),
+      physics: cleanStr(cut.physics || ''),
+      audio: `底噪与现场声：${sfx}。音乐：${bgm}。`,
+      positive_locks: positiveLocks.join(' · '),
+    };
+    const blocks = SEEDANCE_BLOCK_ORDER
+      .map((def) => ({ index: def.index, key: def.key, label: def.label, content: blockValues[def.key] || '' }))
+      .filter((b) => Boolean(b.content));
+    const promptParts = blocks.map((b) => `【${b.label}】${b.content}`);
+    if (negativeBlock) promptParts.push(negativeBlock);
+    const prompt = promptParts.join('\n');
+    return {
+      protocol: 'seedance',
+      prompt,
+      blocks,
+      blockOrder: SEEDANCE_BLOCK_ORDER.map((b) => b.key),
+      diagonalFovLock: { fovDeg, lockLine: fovLockLine, checkLine: fovCheckLine },
+      cameraNonInheritLine: SEEDANCE_CAMERA_NON_INHERIT_LINE,
+      positiveLocks,
+      negativeBlock,
+      validation: validateVideoBodyNoNames(prompt, names),
+    };
+  }
+  function compileFlow(cut = {}, opts = {}) {
+    const dialogue = cleanStr(cut.dialogue);
+    const twin = (cut.characters?.length || 0) >= 2 ? ' 禁止双胞胎：同框人物外形着装必须不同。' : '';
+    return { protocol: 'flow', prompt: `${cleanStr(cut.action || cut.visual)}${dialogue ? ` 对白：${dialogue}` : ''} 无字幕无水印。${twin}`.trim(), validation: { ok: true, hits: [] } };
+  }
+  function compileVideoPrompt(cut = {}, opts = {}) {
+    const p = cleanStr(opts.protocol || opts.targetEngine || 'flow').toLowerCase();
+    if (p.includes('h3')) return compileH3Ref2VA(cut, opts);
+    if (p.includes('seedance')) return compileSeedance(cut, opts);
+    return compileFlow(cut, opts);
+  }
+  function validateVoiceReferences(text = '', boundCharacters = []) {
+    const bound = new Set(boundCharacters.map((c) => cleanStr(typeof c === 'string' ? c : c?.name || c?.characterId)));
+    const refs = [...cleanStr(text).matchAll(/#([^\s#，。；、]+)/g)].map((m) => m[1]).filter((r) => !/^\d+$/.test(r));
+    const missing = refs.filter((r) => !bound.has(r));
+    return { ok: missing.length === 0, refs, missing };
+  }
+
   function buildPropSheetPrompt(prop, opts) {
     const detailed = buildPropSheetPromptDetailed(prop, opts);
     if (opts && opts.detailed === true) return detailed;
@@ -556,7 +1434,7 @@
       if (!hasPropScale) missingParts.push('prop_real_scale');
       if (!hasSecondaryRule) missingParts.push('secondary_non_competing');
       checks.prop_scale_secondary = { ok: missingParts.length === 0, hasPropScale, hasSecondaryRule, missingParts };
-      if (missingParts.length) warnings.push({ code: 'contract_missing_prop_scale_secondary', severity: 'warning', contractId: PROMPT_CONTRACTS.propScaleSecondary.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.propScaleSecondary.label}」（缺失：${missingParts.join('、')}）` });
+      if (missingParts.length) warnings.push({ code: 'contract_missing_prop_scale_secondary', severity: 'warning', contractId: PROMPT_CONTRACTS.propScaleSecondary.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.propScaleSecondary.label}」（缺失：${missingParts.join('、')}）——应写明道具按真实尺寸比例且次要元素不抢主体` });
     }
     if (required.includes('anti_split_screen')) {
       const hasNegDirective = _ANTI_SPLIT_NEG_RE.test(src);
@@ -567,7 +1445,7 @@
       if (!hasNegDirective || matchedTerms.length < 2) missingParts.push('anti_split_negative_terms');
       if (!hasRefOnly) missingParts.push('ref_slot_no_collage');
       checks.anti_split_screen = { ok: missingParts.length === 0, hasNegDirective, matchedTerms, hasRefOnly, missingParts };
-      if (missingParts.length) warnings.push({ code: 'contract_missing_anti_split_screen', severity: 'warning', contractId: PROMPT_CONTRACTS.antiSplitScreen.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.antiSplitScreen.label}」（缺失：${missingParts.join('、')}）` });
+      if (missingParts.length) warnings.push({ code: 'contract_missing_anti_split_screen', severity: 'warning', contractId: PROMPT_CONTRACTS.antiSplitScreen.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.antiSplitScreen.label}」（缺失：${missingParts.join('、')}）——应禁止分屏/拼贴/多宫格/边框并声明 [图N]/{{ref N}} 只作参考不拼版` });
     }
     if (required.includes('first_to_last_motion')) {
       const hasEvolution = _FIRST_TO_LAST_EVO_RE.test(src);
@@ -578,13 +1456,13 @@
       if (!hasContinuity) missingParts.push('continuous_action');
       if (!hasAntiFreezeCut) missingParts.push('anti_freeze_anti_jumpcut');
       checks.first_to_last_motion = { ok: missingParts.length === 0, hasEvolution, hasContinuity, hasAntiFreezeCut, missingParts };
-      if (missingParts.length) warnings.push({ code: 'contract_missing_first_to_last_motion', severity: 'warning', contractId: PROMPT_CONTRACTS.firstToLastMotion.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.firstToLastMotion.label}」（缺失：${missingParts.join('、')}）` });
+      if (missingParts.length) warnings.push({ code: 'contract_missing_first_to_last_motion', severity: 'warning', contractId: PROMPT_CONTRACTS.firstToLastMotion.id, missingParts, message: `缺少「${PROMPT_CONTRACTS.firstToLastMotion.label}」（缺失：${missingParts.join('、')}）——应描述镜头如何从首帧演化到尾帧、主体动作连续、防定格防跳切` });
     }
     const detectedEra = detectEraFromText(o.era || '') !== 'unknown' ? detectEraFromText(o.era) : detectEraFromText(`${o.contextText || ''} ${src}`);
     if (o.checkModernProps === true || detectedEra === 'ancient') {
       const mp = detectModernPropBoilerplate(src);
       checks.modern_prop_boilerplate = { ok: !mp.hasHits, era: detectedEra, hits: mp.hits };
-      if (mp.hasHits) warnings.push({ code: 'modern_prop_boilerplate', severity: 'warning', era: detectedEra, hits: mp.hits, message: `检测到跨时代现代道具套话：${mp.hits.join('、')}` });
+      if (mp.hasHits) warnings.push({ code: 'modern_prop_boilerplate', severity: 'warning', era: detectedEra, hits: mp.hits, message: `检测到跨时代现代道具套话：${mp.hits.join('、')}（古代/古风场景应剥离或改写为符合时代的器物）` });
     }
     return { ok: warnings.length === 0, kind, required, checks, warnings, missingCodes: warnings.map((w) => w.code) };
   }
@@ -719,7 +1597,7 @@
       : '';
     return { name, age, appearance, outfit, missing, complete: missing.length === 0, lockHash, block: blockText };
   }
-  function resolveSceneLock(sceneRef, block) {
+  function resolveBlockSceneLock(sceneRef, block) {
     const name = stripAt(sceneRef);
     const prof = (block && block.sceneProfile) || {};
     let nodeCard = null;
@@ -823,7 +1701,7 @@
       seen.add(k);
       characterLocks.push(resolveCharLock(c, block));
     });
-    const sceneLock = sceneRef ? resolveSceneLock(sceneRef, block) : null;
+    const sceneLock = sceneRef ? resolveBlockSceneLock(sceneRef, block) : null;
     const propRaw = Array.isArray(o.props) ? o.props : (Array.isArray(block && block.props) ? block.props : normalizePropsInput(block && block.props));
     const seenProps = new Set();
     const propLocks = [];
@@ -914,10 +1792,32 @@
   const _SCENE_APPEARANCE_RES = [
     /高挺鼻梁|单眼皮|双眼皮|剑眉|柳叶眉|浓眉|左眉尾.{0,4}疤|右眉尾.{0,4}疤|眉尾.{0,4}疤|瓜子脸|方脸|圆脸|下颌线|五官[\u4e00-\u9fff]{1,6}|眼神[\u4e00-\u9fff]{1,6}|眸光[\u4e00-\u9fff]{1,6}/g,
     /长发披肩|利落短发|高马尾|低马尾|乌黑长发|黑发|白发|短发|长发|鬓角[\u4e00-\u9fff]{0,4}|胡茬/g,
-    /(?:穿着|身穿|身着)[\u4e00-\u9fff]{1,10}(?:衣|袍|衫|裙|装|甲|服|靴|帽)?/g,
+    /(?:穿着|身穿|身着)[\u4e00-\u9fff]{1,10}(?:衣|袍|衫|裙|装|甲|服|靴|帽)/g,
     /一身[\u4e00-\u9fff]{1,8}(?:衣|袍|衫|裙|装|甲|服)/g,
   ];
   const _DEFAULT_PLACEHOLDER_CHAR_NAMES = new Set(['角色', '场景', '道具', '四视图', '锚点', '未命名', '默认角色']);
+  const _COMMON_WORD_NAME_GUARD = new Set(['明亮', '小心', '微风', '月光', '树林', '阳光', '灯光', '天空', '风雨', '雨水', '清晨', '深夜', '黄昏', '夕阳', '山林', '清风', '明月']);
+  function _classifyUnlistedNameMatch(clause, name) {
+    if (!name || !clause.includes(name)) return { matched: false, action: 'none', reason: null };
+    if (Array.from(name).length < 2) return { matched: true, action: 'warn', reason: 'single_char_name' };
+    const escaped = _escapeRegexLit(name);
+    if (new RegExp(`@${escaped}(?![A-Za-z0-9_])`).test(clause)) return { matched: true, action: 'remove', reason: 'at_mention' };
+    if (_COMMON_WORD_NAME_GUARD.has(name)) return { matched: true, action: 'warn', reason: 'common_word_name' };
+    const re = new RegExp(escaped, 'g');
+    let m;
+    let sawUnbounded = false;
+    while ((m = re.exec(clause)) !== null) {
+      const prev = m.index > 0 ? clause[m.index - 1] : '';
+      const nextIdx = m.index + name.length;
+      const next = nextIdx < clause.length ? clause[nextIdx] : '';
+      if (_PPC_LEFT_BOUNDARY_RE.test(prev) && _PPC_RIGHT_BOUNDARY_RE.test(next)) {
+        return { matched: true, action: 'remove', reason: 'bounded_name' };
+      }
+      sawUnbounded = true;
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+    return sawUnbounded ? { matched: true, action: 'warn', reason: 'ambiguous_boundary' } : { matched: false, action: 'none', reason: null };
+  }
   let _hbShieldNonce = 0;
 
   function _shieldBlocks(text) {
@@ -964,10 +1864,12 @@
     const { shielded, blocks, tag } = _shieldBlocks(text);
     const listed = new Set((Array.isArray(o.listedCharacters) ? o.listedCharacters : []).map((c) => normKey(typeof c === 'string' ? c : (c && c.name) || '')).filter(Boolean));
     const known = uniqueList((Array.isArray(o.knownCharacters) ? o.knownCharacters : []).map(_normalizeKnownCharName).filter(Boolean));
-    const unlisted = known.filter((n) => !listed.has(normKey(n)));
-    if (!unlisted.length) return { text: String(text ?? ''), hits: [], removed: [] };
+    const unlisted = known.filter((n) => !listed.has(normKey(n))).sort((a, b) => Array.from(b).length - Array.from(a).length);
+    if (!unlisted.length) return { text: String(text ?? ''), hits: [], removed: [], ambiguous: [], warnings: [] };
     const hits = [];
     const removed = [];
+    const ambiguous = [];
+    const warnings = [];
     const lines = shielded.split('\n').map((line) => {
       const trimmed = line.trim();
       if (!trimmed || _ANY_HB_SHIELD_RE.test(trimmed) || _SANITIZE_HEADER_SKIP_RE.test(trimmed)) return line;
@@ -977,20 +1879,47 @@
       const clauses = body.split(/(?<=[，。！？；])/).filter((s) => s !== '');
       const kept = [];
       clauses.forEach((clause) => {
-        const hitName = unlisted.find((n) => clause.includes(n));
-        if (hitName) {
+        let removeMatch = null;
+        const warnMatches = [];
+        for (const n of unlisted) {
+          const res = _classifyUnlistedNameMatch(clause, n);
+          if (res.action === 'remove') {
+            removeMatch = { name: n, reason: res.reason };
+            break;
+          }
+          if (res.action === 'warn') warnMatches.push({ name: n, reason: res.reason });
+        }
+        if (removeMatch) {
           const c = clause.trim();
-          hits.push({ character: hitName, clause: c });
+          hits.push({ character: removeMatch.name, clause: c, reason: removeMatch.reason });
           removed.push(c);
         } else {
           kept.push(clause);
+          warnMatches.forEach((wm) => {
+            const c = clause.trim();
+            ambiguous.push({ character: wm.name, clause: c, reason: wm.reason });
+            warnings.push({
+              code: 'sanitizer_ambiguous_character_match',
+              severity: 'warning',
+              character: wm.name,
+              reason: wm.reason,
+              clause: c,
+              message: `未自动删除疑似未出场角色「${wm.name}」匹配（${wm.reason}）：${c}`,
+            });
+          });
         }
       });
       const nextBody = kept.join('').replace(/^[，,、；;\s]+|[，,、；;]+$/g, '').trim();
       if (prefix && !nextBody) return '';
       return prefix ? `${prefix}${nextBody}` : nextBody;
     });
-    return { text: _cleanupSanitizePunct(_restoreBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag)), hits, removed: uniqueList(removed) };
+    return {
+      text: _cleanupSanitizePunct(_restoreBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag)),
+      hits,
+      removed: uniqueList(removed),
+      ambiguous,
+      warnings,
+    };
   }
   function stripOrphanPositionClauses(text, opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
@@ -1074,6 +2003,7 @@
     const unlistedRes = stripUnlistedCharacterClauses(working, o);
     working = unlistedRes.text;
     if (unlistedRes.removed.length) warnings.push({ code: 'sanitizer_unlisted_character', severity: 'warning', hits: unlistedRes.removed, message: `帧提示词清洗器已剔除未出场角色子句：${unlistedRes.removed.join(' | ')}` });
+    if (Array.isArray(unlistedRes.warnings) && unlistedRes.warnings.length) warnings.push(...unlistedRes.warnings);
     const orphanRes = stripOrphanPositionClauses(working, o);
     working = orphanRes.text;
     if (orphanRes.removed.length) warnings.push({ code: 'sanitizer_orphan_position', severity: 'warning', hits: orphanRes.removed, message: `帧提示词清洗器已剔除孤立站位句：${orphanRes.removed.join(' | ')}` });
@@ -1090,7 +2020,12 @@
       warnings,
       report: {
         modernPropBoilerplate: modernReport,
-        unlistedCharacter: { hits: unlistedRes.hits, removed: unlistedRes.removed },
+        unlistedCharacter: {
+          hits: unlistedRes.hits,
+          removed: unlistedRes.removed,
+          ambiguous: unlistedRes.ambiguous || [],
+          warnings: unlistedRes.warnings || [],
+        },
         orphanPosition: { hits: orphanRes.hits, removed: orphanRes.removed },
         sceneAppearance: { hits: sceneAppRes.hits, removed: sceneAppRes.removed },
       },
@@ -1607,6 +2542,50 @@
     return { ok: true, persisted: true, nodeId: target.id };
   }
 
+  function applyDualPromptsToNode(targetNodeOrId, dualResult) {
+    let target = null;
+    if (targetNodeOrId !== undefined && targetNodeOrId !== null) {
+      if (typeof targetNodeOrId === 'object') target = targetNodeOrId;
+      else if (typeof state !== 'undefined' && state && Array.isArray(state.nodes)) {
+        target = state.nodes.find((n) => n && String(n.id) === String(targetNodeOrId)) || null;
+      }
+    } else {
+      target = resolveActiveNode();
+    }
+    if (!target || typeof target !== 'object') {
+      return { ok: false, applied: false, reason: 'NO_ACTIVE_NODE' };
+    }
+    const res = (dualResult && typeof dualResult === 'object')
+      ? dualResult
+      : generateDualPrompts(currentBlock);
+    activeNodeId = target.id;
+    const d = target.data || (target.data = {});
+    const imgP = typeof res.image_prompt === 'string' ? res.image_prompt : '';
+    const vidP = typeof res.video_prompt === 'string' ? res.video_prompt : '';
+    d.image_prompt = imgP;
+    d.video_prompt = vidP;
+    d.prompt = target.type === 'image' ? (imgP || vidP) : (vidP || imgP);
+    if (typeof res.lastFramePrompt === 'string' && res.lastFramePrompt.trim()) {
+      d.lastFramePrompt = res.lastFramePrompt.trim();
+    }
+    saveCanvasState();
+    if (typeof updateNodePatch === 'function') {
+      try { updateNodePatch(target.id); } catch (_) {}
+    } else if (typeof rerenderSingleNode === 'function') {
+      try { rerenderSingleNode(target.id); } catch (_) {}
+    } else if (typeof renderNodes === 'function') {
+      try { renderNodes(); } catch (_) {}
+    }
+    return {
+      ok: true,
+      applied: true,
+      nodeId: target.id,
+      prompt: d.prompt,
+      image_prompt: d.image_prompt,
+      video_prompt: d.video_prompt,
+    };
+  }
+
   function copyText(text, label) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(() => {
@@ -1805,7 +2784,10 @@
         <div class="hb-preview-card">
           <div class="hb-preview-head">
             <span>image_prompt（首帧静态画面）</span>
-            <button class="btn" id="btnCopyImgPrompt" type="button" style="padding:2px 8px;font-size:11px;">复制 image_prompt</button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button class="btn" id="btnApplyPromptsToNode" type="button" style="padding:2px 8px;font-size:11px;">写入当前节点</button>
+              <button class="btn" id="btnCopyImgPrompt" type="button" style="padding:2px 8px;font-size:11px;">复制 image_prompt</button>
+            </div>
           </div>
           <pre class="hb-pre" id="hbImagePromptOut">${safeHtml(res.image_prompt)}</pre>
         </div>
@@ -1843,6 +2825,14 @@
     });
     body.querySelector('#btnCopyImgPrompt')?.addEventListener('click', () => copyText(res.image_prompt, 'image_prompt'));
     body.querySelector('#btnCopyVidPrompt')?.addEventListener('click', () => copyText(res.video_prompt, 'video_prompt'));
+    body.querySelector('#btnApplyPromptsToNode')?.addEventListener('click', () => {
+      const applied = applyDualPromptsToNode(undefined, res);
+      if (applied.ok) {
+        if (typeof toast === 'function') toast(`已写入节点 ${applied.nodeId} 的 prompt / image_prompt / video_prompt`, 'ok');
+      } else {
+        if (typeof toast === 'function') toast('请先在画布中选中一个视频或剧本节点', 'warn');
+      }
+    });
     body.querySelector('#btnHbRebuildLocks')?.addEventListener('click', () => {
       renderModal();
       if (typeof toast === 'function') toast('已重新组装 image_prompt 锁定块', 'ok');
@@ -2001,12 +2991,36 @@
   window.ReelNodeHuobaoPrompt = {
     generateDualPrompts,
     composeImagePromptLocks,
+    composeLockedImagePrompt,
     computeLockHash,
     estimateDialogueDuration,
     stripNonComplianceMetadata,
     stripImagePromptLocks,
+    CHAR_LOCK_BLOCK_REGEX,
+    SCENE_LOCK_BLOCK_REGEX,
+    PROP_LOCK_BLOCK_REGEX,
     PROMPT_CONTRACTS,
+    FRAME_CONSTRAINT,
     ANTI_SPLIT_NEGATIVE_PROMPT,
+    SEEDANCE_BLOCK_ORDER,
+    SEEDANCE_CAMERA_NON_INHERIT_LINE,
+    SEEDANCE_REF_SCOPE_LINE,
+    H3_TASK_TYPES,
+    H3_RETENTION_TERMS,
+    H3_CAMERA_MOVEMENTS,
+    mapH3CameraMovement,
+    mapH3RetentionTerm,
+    timeBucketOf,
+    deriveWardrobeFromLock,
+    extractPropsFromText,
+    mergePropRecords,
+    resolveCharacterLock,
+    resolveSceneLock,
+    resolvePropLock,
+    validateImagePromptLocks,
+    checkCrossShotLockConsistency,
+    validateSceneSheetPrompt,
+    markShotStaleOnActionChange,
     formatFirstToLastMotionRule,
     getPromptContractLines,
     formatPropScaleContract,
@@ -2023,14 +3037,21 @@
     buildPropSheetPrompt,
     buildPropSheetPromptDetailed,
     inferPhotographyParams,
-    resolvePropLock,
     isGridSheetContext,
     isStaticCamera,
+    stripCharacterNames,
+    validateVideoBodyNoNames,
+    compileH3Ref2VA,
+    compileSeedance,
+    compileFlow,
+    compileVideoPrompt,
+    validateVoiceReferences,
     openModal,
     closeModal,
     renderModal,
     loadBlockFromNode,
     persistCurrentBlockToNode,
+    applyDualPromptsToNode,
     getCurrentBlock: () => JSON.parse(JSON.stringify(currentBlock)),
     setCurrentBlock: (next, nodeOrId) => {
       if (next && typeof next === 'object') currentBlock = JSON.parse(JSON.stringify(next));

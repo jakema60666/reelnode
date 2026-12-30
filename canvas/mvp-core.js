@@ -17,6 +17,43 @@ const NODE_META = {
   anchor_grid:    { label: '锚点格', color: '#2dd4bf', width: 340 },
 };
 
+// P1-8: Typed Port Compatibility Matrix (node type -> in/out semantic data types)
+const NODE_PORT_TYPES = {
+  script:         { in: ['TEXT', 'CHARACTER', 'SCENE', 'PROP'], out: ['SCRIPT', 'TEXT'] },
+  text:           { in: ['SCRIPT', 'TEXT', 'CHARACTER', 'SCENE', 'PROP'], out: ['TEXT'] },
+  image:          { in: ['SCRIPT', 'TEXT', 'IMAGE', 'CHARACTER', 'SCENE', 'PROP', 'TURNAROUND', 'ANCHOR'], out: ['IMAGE'] },
+  video:          { in: ['SCRIPT', 'TEXT', 'IMAGE', 'CHARACTER', 'SCENE', 'PROP', 'TURNAROUND', 'ANCHOR', 'VIDEO'], out: ['VIDEO'] },
+  audio:          { in: ['SCRIPT', 'TEXT', 'CHARACTER'], out: ['AUDIO'] },
+  compose:        { in: ['VIDEO', 'AUDIO', 'IMAGE'], out: ['VIDEO'] },
+  character_card: { in: ['TEXT', 'IMAGE'], out: ['CHARACTER', 'IMAGE'] },
+  scene_card:     { in: ['TEXT', 'IMAGE'], out: ['SCENE', 'IMAGE'] },
+  prop_card:      { in: ['TEXT', 'IMAGE'], out: ['PROP', 'IMAGE'] },
+  turnaround_4:   { in: ['TEXT', 'CHARACTER', 'SCENE', 'PROP', 'IMAGE'], out: ['TURNAROUND', 'IMAGE'] },
+  anchor_grid:    { in: ['TEXT', 'CHARACTER', 'SCENE', 'PROP', 'IMAGE', 'TURNAROUND'], out: ['ANCHOR', 'IMAGE'] },
+};
+
+function getNodePortSpec(type) {
+  return NODE_PORT_TYPES[type] || { in: [], out: [] };
+}
+
+function isPortTypeCompatible(fromType, toType) {
+  const src = getNodePortSpec(fromType);
+  const dst = getNodePortSpec(toType);
+  if (!src.out.length || !dst.in.length) return false;
+  return src.out.some((t) => dst.in.includes(t));
+}
+
+function getCompatibleTargetTypes(fromType) {
+  return Object.keys(NODE_META).filter((toType) => isPortTypeCompatible(fromType, toType));
+}
+
+if (typeof window !== 'undefined') {
+  window.NODE_PORT_TYPES = NODE_PORT_TYPES;
+  window.getNodePortSpec = getNodePortSpec;
+  window.isPortTypeCompatible = isPortTypeCompatible;
+  window.getCompatibleTargetTypes = getCompatibleTargetTypes;
+}
+
 const SHOT_SIZES = ['ECU', 'CU', 'MCU', 'MS', 'LS'];
 const SHOT_SIZE_LABELS = {
   ECU: 'ECU 大特写', CU: 'CU 特写', MCU: 'MCU 中近景', MS: 'MS 中景', LS: 'LS 远景'
@@ -238,10 +275,36 @@ function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+const RUNTIME_NODE_DATA_KEYS = new Set([
+  'selected', 'dragging', 'isDragging', 'dimensions', 'measured',
+  '_polling', '_temp', '_loading', '_transientError',
+]);
+
+function stripRuntimeFieldsFromNode(node) {
+  if (!node || typeof node !== 'object') return node;
+  const copy = deepClone(node);
+  delete copy.selected;
+  delete copy.dragging;
+  delete copy.isDragging;
+  delete copy.dimensions;
+  delete copy.measured;
+  if (copy.data && typeof copy.data === 'object') {
+    RUNTIME_NODE_DATA_KEYS.forEach((k) => { delete copy.data[k]; });
+  }
+  return copy;
+}
+
+function buildHistorySnapshot() {
+  return JSON.stringify({
+    nodes: (Array.isArray(state.nodes) ? state.nodes : []).map(stripRuntimeFieldsFromNode),
+    edges: state.edges,
+    groups: state.groups,
+    timelineOrder: state.timelineOrder,
+  });
+}
+
 function pushHistory() {
-  historyStack.push(JSON.stringify({
-    nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder
-  }));
+  historyStack.push(buildHistorySnapshot());
   if (historyStack.length > 40) historyStack.shift();
   redoStack = [];
   saveLocal();

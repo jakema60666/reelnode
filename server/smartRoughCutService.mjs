@@ -33,7 +33,7 @@ import {
   resolveTrustedMediaBinary,
   hasUntrustedExplicitBinary,
 } from './episodeRenderer.mjs';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, readJsonStrictSync, writeJsonAtomicSync } from './securityR2.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -50,11 +50,7 @@ function tryReadEpisodeSpec(dataDir, projectId) {
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) {
-      try {
-        return JSON.parse(fs.readFileSync(p, 'utf-8'));
-      } catch {
-        return null;
-      }
+      return readJsonStrictSync(p);
     }
   }
   return null;
@@ -370,9 +366,20 @@ export function planRoughCutForProject(dataDir, projectId = 'default', body = {}
   let spec = null;
 
   if (!shots.length) {
-    spec = tryReadEpisodeSpec(dataDir, safeId);
-    if (spec && Array.isArray(spec.shots)) {
-      shots = spec.shots;
+    try {
+      spec = tryReadEpisodeSpec(dataDir, safeId);
+      if (spec && Array.isArray(spec.shots)) {
+        shots = spec.shots;
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        status: 500,
+        error: 'CORRUPT_EPISODE_SPEC_JSON',
+        code: err?.code || 'CORRUPT_JSON',
+        backupPath: err?.backupPath || null,
+        detail: err?.message,
+      };
     }
   }
   if (!shots.length) {
@@ -475,9 +482,7 @@ export function applyRoughCutForProject(dataDir, projectId = 'default', body = {
       roughCutMeta: applied.timeline.roughCutMeta,
       undoSnapshot: applied.timeline.undoSnapshot,
     };
-    const tmpPath = `${saved.path}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(fullState, null, 2), 'utf-8');
-    fs.renameSync(tmpPath, saved.path);
+    writeJsonAtomicSync(saved.path, fullState);
     saved.timeline = fullState;
   } catch (err) {
     return {
@@ -538,8 +543,17 @@ export async function synthesizeBgmPresetWav({
     '-af', `lowpass=f=${preset.lowpassHz},aformat=sample_fmts=s16:sample_rates=${sampleRate}:channel_layouts=stereo`,
     '-y', absOut,
   ];
+  if (hasUntrustedExplicitBinary(ffmpegBin, 'ffmpeg')) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'UNTRUSTED_FFMPEG_BINARY',
+      retryHint: '显式传入的 ffmpegBin 不受信任，已按 fail-closed 拒绝。',
+    };
+  }
+  const trustedFfmpeg = resolveTrustedMediaBinary(ffmpegBin, 'ffmpeg');
   try {
-    await execFileAsync(String(ffmpegBin), args, {
+    await execFileAsync(trustedFfmpeg, args, {
       timeout: 30000,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,

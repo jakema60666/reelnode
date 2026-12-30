@@ -1,6 +1,8 @@
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import readline from 'node:readline';
 import { parseEnvConfig, createJsonProjectStore, createMcpHandlers } from './core.mjs';
+import { withProjectLock } from './concurrency.mjs';
 import { createAgentMcpHandlers } from './agentRuntime.mjs';
 import { createConsistencyMcpHandlers } from './consistencyEngine.mjs';
 import { createProductionMcpHandlers } from './productionGuards.mjs';
@@ -266,9 +268,17 @@ function startStdioMcp() {
     ...createH3McpHandlers(),
   };
 
+  const lockDir = path.join(config.dataDir, 'locks');
+  const AGENT_RUNTIME_TOOLS = new Set([
+    'list_pending_tasks',
+    'claim_task',
+    'report_progress',
+    'submit_asset',
+    'request_review',
+  ]);
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
-  rl.on('line', async (line) => {
+  const handleLine = async (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
     let req;
@@ -297,7 +307,11 @@ function startStdioMcp() {
         return;
       }
       try {
-        const out = await fn(params?.arguments || {});
+        const toolArgs = params?.arguments || {};
+        const lockKey = AGENT_RUNTIME_TOOLS.has(params?.name)
+          ? '_agent_runtime'
+          : String(toolArgs.projectId || 'default');
+        const out = await withProjectLock(lockDir, lockKey, () => fn(toolArgs));
         const isError = Boolean(out && typeof out === 'object' && out.ok === false);
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
@@ -312,6 +326,19 @@ function startStdioMcp() {
         }) + '\n');
       }
     }
+  };
+
+  let lineQueue = Promise.resolve();
+  rl.on('line', (line) => {
+    lineQueue = lineQueue
+      .then(() => handleLine(line))
+      .catch((err) => {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32603, message: err?.message || String(err) },
+        }) + '\n');
+      });
   });
 }
 

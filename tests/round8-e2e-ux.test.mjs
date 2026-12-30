@@ -23,6 +23,7 @@ async function startServer(dataDir) {
         HOST: LOOPBACK_IPV4,
         DATA_DIR: dataDir,
         REELNODE_ACCESS_TOKEN: 'test-token-r8',
+        REELNODE_HUMAN_REVIEW_TOKEN: 'human-token-r8',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -52,12 +53,13 @@ async function startServer(dataDir) {
   });
 }
 
-async function api(baseUrl, method, urlPath, body) {
+async function api(baseUrl, method, urlPath, body, extraHeaders = {}) {
   const res = await fetch(`${baseUrl}${urlPath}`, {
     method,
     headers: {
       Authorization: 'Bearer test-token-r8',
       'Content-Type': 'application/json',
+      ...extraHeaders,
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -170,7 +172,9 @@ test('Round 8 E2E: story import -> enqueue -> Muse lifecycle -> reject/rework ->
     projectId,
     decision: 'reject',
     feedback: '霓虹高光再增强一点',
-  });
+    reviewerType: 'human',
+    reviewerId: 'director-r8',
+  }, { 'x-reelnode-human-review-token': 'human-token-r8' });
   assert.equal(rej.status, 200);
   assert.equal(rej.json.task.status, 'pending');
   assert.equal(rej.json.task.lastFeedback, '霓虹高光再增强一点');
@@ -197,7 +201,9 @@ test('Round 8 E2E: story import -> enqueue -> Muse lifecycle -> reject/rework ->
     projectId,
     decision: 'approve',
     feedback: '通过，可以入轨',
-  });
+    reviewerType: 'human',
+    reviewerId: 'director-r8',
+  }, { 'x-reelnode-human-review-token': 'human-token-r8' });
   assert.equal(app.status, 200);
   assert.equal(app.json.task.status, 'done');
 

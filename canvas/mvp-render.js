@@ -1590,16 +1590,74 @@ function renderGroups() {
       box.dataset.groupId = gid;
       const lbl = document.createElement('div');
       lbl.className = 'group-label';
-      lbl.title = '点击选中编组及其全部节点';
-      lbl.innerHTML = `<span class="group-label-text">${escapeHtml(g.label)}</span>`
+      lbl.title = '点击选中编组 · 双击名称重命名';
+      lbl.innerHTML = `<span class="group-label-text" title="双击重命名编组">${escapeHtml(g.label)}</span>`
+        + `<div class="group-color-palette nodrag" title="编组色板">${['#8b5cf6', '#38bdf8', '#10b981', '#f59e0b', '#f43f5e', '#94a3b8'].map((col) => `<button type="button" class="group-color-swatch nodrag" data-act="group-color" data-color="${col}" style="background:${col};" aria-label="设置编组颜色 ${col}"></button>`).join('')}</div>`
         + `<button type="button" class="group-rerun-btn nodrag" data-act="rerun-group" title="${escapeAttr(fullTitle)}" ${canRunFull ? '' : 'disabled'} style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(167,139,250,0.45);background:rgba(139,92,246,0.28);color:#ede9fe;opacity:${canRunFull ? '1' : '0.45'};cursor:${canRunFull ? 'pointer' : 'not-allowed'};">重跑组</button>`
         + `<button type="button" class="group-rerun-stale-btn nodrag" data-act="rerun-group-stale" title="${escapeAttr(staleTitle)}" ${canRunStale ? '' : 'disabled'} style="font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid rgba(251,191,36,0.45);background:rgba(245,158,11,0.22);color:#fde68a;opacity:${canRunStale ? '1' : '0.45'};cursor:${canRunStale ? 'pointer' : 'not-allowed'};">仅STALE/失败</button>`
         + `<button type="button" class="group-disband-btn nodrag" data-act="disband-group" title="解散编组">✕</button>`;
 
       lbl.addEventListener('click', (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, input, .group-color-palette')) return;
         e.stopPropagation();
         selectGroup(g.id);
+      });
+      const txtSpan = lbl.querySelector('.group-label-text');
+      if (txtSpan) {
+        txtSpan.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          const curSpan = e.currentTarget;
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.className = 'input group-rename-input nodrag nowheel';
+          inp.value = g.label || '';
+          inp.style.height = '20px';
+          inp.style.width = '140px';
+          inp.style.padding = '0 5px';
+          inp.style.fontSize = '11px';
+          curSpan.replaceWith(inp);
+          inp.focus();
+          inp.select();
+          let done = false;
+          const restore = () => {
+            curSpan.textContent = g.label;
+            if (inp.parentNode) inp.replaceWith(curSpan);
+          };
+          const commit = () => {
+            if (done) return;
+            done = true;
+            const nextVal = inp.value.trim();
+            if (nextVal && nextVal !== g.label) {
+              pushHistory();
+              g.label = nextVal;
+              saveLocal();
+            }
+            restore();
+            renderGroups();
+          };
+          inp.addEventListener('blur', commit);
+          inp.addEventListener('keydown', (ev) => {
+            if (ev.isComposing || ev.keyCode === 229) return;
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              commit();
+            } else if (ev.key === 'Escape') {
+              if (done) return;
+              done = true;
+              restore();
+            }
+          });
+        });
+      }
+      lbl.querySelectorAll('[data-act="group-color"]').forEach((sw) => {
+        sw.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const col = sw.dataset.color || '#8b5cf6';
+          pushHistory();
+          g.color = col;
+          saveLocal();
+          renderGroups();
+        });
       });
       const btnRunAll = lbl.querySelector('[data-act="rerun-group"]');
       if (btnRunAll) {
@@ -1657,8 +1715,21 @@ function renderGroups() {
     box.style.transform = `translate(${minX - pad}px, ${minY - pad}px)`;
     box.style.width = `${(maxX - minX) + pad * 2}px`;
     box.style.height = `${(maxY - minY) + pad * 2}px`;
-    box.style.borderColor = isSel ? 'rgba(167,139,250,0.9)' : '';
-    box.style.background = isSel ? 'rgba(139,92,246,0.1)' : '';
+    const gColor = g.color || '';
+    if (gColor && /^#[0-9a-fA-F]{6}$/.test(gColor)) {
+      const r = parseInt(gColor.slice(1, 3), 16);
+      const gg = parseInt(gColor.slice(3, 5), 16);
+      const b = parseInt(gColor.slice(5, 7), 16);
+      box.style.borderColor = `rgba(${r},${gg},${b},${isSel ? '0.95' : '0.58'})`;
+      box.style.background = `rgba(${r},${gg},${b},${isSel ? '0.14' : '0.06'})`;
+      box.dataset.groupColor = gColor;
+      const lblEl = box.querySelector('.group-label');
+      if (lblEl) lblEl.style.borderColor = `rgba(${r},${gg},${b},0.65)`;
+    } else {
+      box.style.borderColor = isSel ? 'rgba(167,139,250,0.9)' : '';
+      box.style.background = isSel ? 'rgba(139,92,246,0.1)' : '';
+      delete box.dataset.groupColor;
+    }
   });
 
   existingMap.forEach((el, gid) => {
@@ -1744,14 +1815,20 @@ function renderEdges() {
       path.setAttribute('data-edge-id', eid);
       path.setAttribute('marker-end', 'url(#edge-arrow-end)');
       path.setAttribute('class', 'edge-path edge-animated');
-      path.setAttribute('title', '点击断开连线');
+      path.setAttribute('title', '点击显示断开连线按钮');
       path.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        pushHistory();
-        state.edges = state.edges.filter(x => x.id !== e.id);
-        renderEdges();
-        syncTimelineFromGraph(true);
-        toast('已断开连线');
+        if (typeof window !== 'undefined' && typeof window.showEdgeDisconnectButton === 'function') {
+          window.showEdgeDisconnectButton(e, ev.clientX, ev.clientY);
+        } else {
+          const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function') ? window.confirm.bind(window) : null;
+          if (confirmFn && !confirmFn('确认断开这条连线？')) return;
+          pushHistory();
+          state.edges = state.edges.filter(x => x.id !== e.id);
+          renderEdges();
+          syncTimelineFromGraph(true);
+          toast('已断开连线');
+        }
       });
       svg.appendChild(path);
     }
@@ -1799,15 +1876,21 @@ function buildCanvasNodeEl(node) {
   el.style.width = `${meta.width}px`;
 
   // Ports
+  const portSpec = typeof getNodePortSpec === 'function' ? getNodePortSpec(node.type) : { in: [], out: [] };
   const portIn = document.createElement('div');
   portIn.className = 'port port-in';
   portIn.dataset.nodeId = node.id;
+  portIn.dataset.nodeType = node.type;
   portIn.dataset.side = 'in';
-  portIn.title = '输入端口（拖入连线）';
+  portIn.dataset.acceptTypes = (portSpec.in || []).join(',');
+  portIn.title = `输入端口（接收: ${(portSpec.in || []).join('/') || '通用'}）`;
   portIn.addEventListener('mouseup', (e) => {
     if (interaction && interaction.type === 'wire' && interaction.fromId !== node.id) {
       e.stopPropagation();
       connectNodes(interaction.fromId, node.id);
+      if (typeof window !== 'undefined' && typeof window.clearPortCompatibilityHighlights === 'function') {
+        window.clearPortCompatibilityHighlights();
+      }
       interaction = null; tempWire = null; renderEdges();
     }
   });
@@ -1815,13 +1898,18 @@ function buildCanvasNodeEl(node) {
   const portOut = document.createElement('div');
   portOut.className = 'port port-out';
   portOut.dataset.nodeId = node.id;
+  portOut.dataset.nodeType = node.type;
   portOut.dataset.side = 'out';
-  portOut.title = '输出端口（拖出连线）';
+  portOut.dataset.emitTypes = (portSpec.out || []).join(',');
+  portOut.title = `输出端口（输出: ${(portSpec.out || []).join('/') || '通用'}，拖出连线）`;
   portOut.addEventListener('mousedown', (e) => {
     e.stopPropagation();
     const pt = screenToWorld(e.clientX, e.clientY);
-    interaction = { type: 'wire', fromId: node.id };
+    interaction = { type: 'wire', fromId: node.id, fromType: node.type };
     tempWire = { fromId: node.id, x2: pt.x, y2: pt.y };
+    if (typeof window !== 'undefined' && typeof window.highlightCompatiblePorts === 'function') {
+      window.highlightCompatiblePorts(node.id, node.type);
+    }
     renderEdges();
   });
 
@@ -2197,10 +2285,19 @@ function buildTextBody(body, node) {
       <div class="chips">${TEXT_TEMPLATES.map((t, i) => `<span class="chip" data-tpl="${i}">${t.name}</span>`).join('')}</div>
     </div>
   `;
-  const voiceSel = body.querySelector('[data-k=voice]');
-  if (voiceSel) voiceSel.addEventListener('change', () => { node.data.voice = voiceSel.value; saveLocal(); });
   const ta = body.querySelector('textarea');
-  ta.addEventListener('input', () => { node.data.prompt = ta.value; saveLocal(); if (selectedIds.has(node.id)) renderInspector(); });
+  let _textInspTimer = null;
+  ta.addEventListener('input', () => {
+    node.data.prompt = ta.value;
+    saveLocal();
+    if (selectedIds.has(node.id)) {
+      if (_textInspTimer) clearTimeout(_textInspTimer);
+      _textInspTimer = setTimeout(() => {
+        _textInspTimer = null;
+        if (selectedIds.has(node.id)) renderInspector();
+      }, 150);
+    }
+  });
   body.querySelectorAll('[data-slash]').forEach(ch => {
     ch.addEventListener('click', () => {
       node.data.prompt = ((node.data.prompt || '') + ' ' + ch.dataset.slash).trim();
@@ -2241,6 +2338,7 @@ function buildImageBody(body, node) {
   const imgOverride = typeof normalizeImageEngineOverride === 'function' ? normalizeImageEngineOverride(node.data.engineOverride) : (node.data.engineOverride === 'gpt-image' ? 'gpt-image' : '');
   const imgEngineTag = imgOverride === 'gpt-image' ? 'Override · GPT 生图' : '默认 · Gemini';
 
+  const hasImgApi = isApiConfigured() && Boolean((settings.geminiKey && settings.geminiKey.trim()) || (settings.llmKey && settings.llmKey.trim()));
   body.innerHTML = `
     <div class="media-box ${ratioClass}" title="点击或拖拽本地图片导入">
       ${cachedImg ? `<img src="${escapeAttr(cachedImg)}" alt="${escapeAttr(node.title)}"><span class="media-overlay-tag">${escapeHtml(ratio)}</span>`
@@ -2257,7 +2355,7 @@ function buildImageBody(body, node) {
     </div>
     <div class="row" style="align-items:center;justify-content:space-between;gap:6px;">
       <span class="node-badge" data-node-engine="${imgOverride || 'gemini'}" style="font-size:9.5px;${imgOverride === 'gpt-image' ? 'background:rgba(245,158,11,0.22);color:#fcd34d;border:1px solid rgba(245,158,11,0.45);' : 'background:rgba(56,189,248,0.16);color:#7dd3fc;'}">${imgEngineTag}</span>
-      <button class="btn btn-sm btn-primary" data-act="gen">${isApiConfigured() && settings.imgKey ? 'API 生成图像' : '演示生成图像'}</button>
+      <button class="btn btn-sm btn-primary" data-act="gen">${hasImgApi ? 'API 生成图像' : '演示生成图像'}</button>
     </div>
   `;
   const box = body.querySelector('.media-box');
@@ -2285,7 +2383,7 @@ function buildImageBody(body, node) {
     delete (mediaCache[node.id] || {}).imgUrl;
     saveLocal();
     if (!rerenderSingleNode(node.id)) renderNodes();
-    toast(isApiConfigured() && settings.imgKey ? '已触发 API 图像适配器（预览中以本地帧占位）' : '已生成本地演示关键帧');
+    toast(hasImgApi ? '已触发 API 图像适配器（预览中以本地帧占位）' : '已生成本地演示关键帧');
   });
 }
 

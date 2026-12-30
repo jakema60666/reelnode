@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { wouldCreateCycle, topoSortLayers } from '../src/core/graphEngine.js';
 import { estimateBatchCost, buildFfmpegFilterComplexArgs } from '../src/core/studioFeatures.js';
+import { resolveSafeMediaRealpath, readJsonStrictSync, writeJsonAtomicSync } from './securityR2.mjs';
 
 export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
@@ -57,19 +58,14 @@ export function isAuthorizedRequest(headers = {}, config) {
 }
 
 /**
- * 严格的项目媒体文件路径穿越防御
+ * @deprecated Prefer `resolveSafeMediaRealpath` from `./securityR2.mjs` directly.
+ * Hardened wrapper that enforces segment validation, symlink escape checks, and realpath containment.
  */
 export function resolveSafeProjectMedia(dataDir, projectId, relFile) {
   if (!dataDir || !projectId || !relFile) return null;
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(String(projectId))) return null;
-  let decoded;
-  try { decoded = decodeURIComponent(String(relFile)); } catch { return null; }
-  if (decoded.includes('\0') || decoded.startsWith('/') || /^[a-zA-Z]:/.test(decoded)) return null;
-  const projectMediaRoot = path.resolve(dataDir, 'projects', projectId, 'media');
-  const target = path.resolve(projectMediaRoot, decoded);
-  const rel = path.relative(projectMediaRoot, target);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  return target;
+  const checked = resolveSafeMediaRealpath(dataDir, String(projectId), String(relFile));
+  return checked.ok ? checked.path : null;
 }
 
 /**
@@ -104,14 +100,11 @@ export function createJsonProjectStore(dataDir) {
       if (!fs.existsSync(p)) {
         return { version: '2.0.0', id, nodes: [], edges: [], timelineOrder: [] };
       }
-      return JSON.parse(fs.readFileSync(p, 'utf-8'));
+      return readJsonStrictSync(p);
     },
     save(id, data) {
       const p = fileFor(id);
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      const tmp = `${p}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ ...data, id, updatedAt: new Date().toISOString() }, null, 2), 'utf-8');
-      fs.renameSync(tmp, p);
+      writeJsonAtomicSync(p, { ...data, id, updatedAt: new Date().toISOString() });
       return p;
     },
   };

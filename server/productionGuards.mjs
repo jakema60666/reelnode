@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertSafeSegment, resolveSafeMediaRealpath } from './securityR2.mjs';
+import {
+  assertSafeSegment,
+  checkSymlinkEscape,
+  readJsonStrictSync,
+  resolveSafeMediaRealpath,
+  writeJsonAtomicSync,
+} from './securityR2.mjs';
 import { loadConsistencyState } from './consistencyEngine.mjs';
 
 function cleanStr(v) {
@@ -30,7 +36,16 @@ export function loadProductionState(dataDir, projectId = 'default') {
     return { ok: true, projectId: loc.projectId, state: empty };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const parsed = readJsonStrictSync(loc.filePath);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        status: 500,
+        error: 'CORRUPT_PRODUCTION_STATE',
+        code: 'CORRUPT_JSON',
+        projectId: loc.projectId,
+      };
+    }
     return {
       ok: true,
       projectId: loc.projectId,
@@ -44,16 +59,22 @@ export function loadProductionState(dataDir, projectId = 'default') {
         updatedAt: parsed.updatedAt || null,
       },
     };
-  } catch {
-    return { ok: true, projectId: loc.projectId, corruptedRecovered: true, state: empty };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: 'CORRUPT_PRODUCTION_STATE',
+      code: err?.code || 'CORRUPT_JSON',
+      backupPath: err?.backupPath || null,
+      detail: err?.message || 'production.json 解析失败',
+      projectId: loc.projectId,
+    };
   }
 }
 
 export function saveProductionState(dataDir, projectId, state) {
   const loc = productionFileFor(dataDir, projectId);
   if (!loc.ok) return { ok: false, error: loc.error };
-  fs.mkdirSync(path.dirname(loc.filePath), { recursive: true });
-  const tmp = `${loc.filePath}.${process.pid}.${Date.now()}.tmp`;
   const payload = {
     version: '1.0.0',
     projectId: loc.projectId,
@@ -63,8 +84,7 @@ export function saveProductionState(dataDir, projectId, state) {
     inFlight: state?.inFlight || {},
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8');
-  fs.renameSync(tmp, loc.filePath);
+  writeJsonAtomicSync(loc.filePath, payload);
   return { ok: true, projectId: loc.projectId, path: loc.filePath, state: payload };
 }
 
@@ -128,10 +148,27 @@ function resolveMediaCandidate(dataDir, projectId, mediaPath) {
   const raw = String(mediaPath || '').trim();
   if (!raw) return { ok: false, status: 400, error: 'MEDIA_PATH_EMPTY' };
   if (path.isAbsolute(raw)) {
-    const projectMediaRoot = path.resolve(dataDir, 'projects', projectId, 'media');
+    const projectRoot = path.resolve(dataDir, 'projects', projectId);
+    const projectMediaRoot = path.resolve(projectRoot, 'media');
+    const rootSym = checkSymlinkEscape(projectMediaRoot, projectRoot);
+    if (!rootSym.ok) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+    }
     const resolved = path.resolve(raw);
     if (!resolved.startsWith(projectMediaRoot + path.sep)) {
       return { ok: false, status: 400, error: 'MEDIA_OUTSIDE_PROJECT_ROOT' };
+    }
+    const sym = checkSymlinkEscape(resolved, projectMediaRoot);
+    if (!sym.ok) {
+      return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+    }
+    const realRoot = fs.existsSync(projectMediaRoot) ? fs.realpathSync(projectMediaRoot) : projectMediaRoot;
+    if (fs.existsSync(resolved)) {
+      const realTarget = fs.realpathSync(resolved);
+      if (!realTarget.startsWith(realRoot + path.sep)) {
+        return { ok: false, status: 403, error: 'PATH_TRAVERSAL_BLOCKED' };
+      }
+      return { ok: true, path: realTarget, relPath: path.relative(realRoot, realTarget).replace(/\\/g, '/') };
     }
     return { ok: true, path: resolved, relPath: path.relative(projectMediaRoot, resolved).replace(/\\/g, '/') };
   }

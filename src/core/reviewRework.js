@@ -379,3 +379,151 @@ export function rejectReworkTask(taskInput, actor, options = {}) {
   task.rejectedAt = options.rejectedAt ?? null;
   return deepFreeze({ ok: true, task, diagnostics: [] });
 }
+
+/**
+ * 5 档返修分诊阶梯 + 同词 3 次止损规则（供质检/返工环节结构化调用）。
+ */
+export const REWORK_STOP_LOSS_SAME_PROMPT_LIMIT = 3;
+export const REWORK_ABANDON_SHOT_FAILURE_LIMIT = 10;
+
+export const REWORK_TRIAGE_TIERS = Object.freeze([
+  Object.freeze({
+    tier: 1,
+    code: 'rewrite_prompt',
+    label: '改词',
+    action: '调整描述措辞、视角、单位或锁定句，仅局部修补失败段落，禁止整条重写',
+  }),
+  Object.freeze({
+    tier: 2,
+    code: 'update_reference',
+    label: '改参考或资产',
+    action: '回看并替换冲突参考图或资产板，排查旧板光污染与多视图误绑',
+  }),
+  Object.freeze({
+    tier: 3,
+    code: 'adjust_params',
+    label: '改参数',
+    action: '调整时长、条数、焦段/视角参数，或临时关闭问题通道（如生成音频）',
+  }),
+  Object.freeze({
+    tier: 4,
+    code: 'adjust_content',
+    label: '改内容',
+    action: '回到分镜降低单镜动作负荷，拆镜或将过程动作改为到达态',
+  }),
+  Object.freeze({
+    tier: 5,
+    code: 'workaround_prior',
+    label: '只能绕',
+    action: '命中模型先验边界，切换机位/构图/夜景或后期兜底方案，停止继续叠形容词',
+  }),
+]);
+
+const ISSUE_LAYER_MAP = Object.freeze({
+  identity_drift: { layer: 'identity', checkFirst: '检查是否仅绑定单张有效身份参考、外貌描述是否与参考图冲突、身份锁是否齐全', isModelPrior: false },
+  face_drift: { layer: 'identity', checkFirst: '检查面部参考清晰度与跨景别身份锁', isModelPrior: false },
+  optics_distortion: { layer: 'optics', checkFirst: '检查每镜是否锁死单一对角视角与距离，避免模糊超广角拍脸', isModelPrior: false },
+  lens_drift: { layer: 'optics', checkFirst: '检查首尾镜头锁角度是否同值且无镜内变焦', isModelPrior: false },
+  flat_lighting: { layer: 'lighting', checkFirst: '检查曝光优先、明暗比、高光范围与光向是否明确', isModelPrior: true },
+  physics_float: { layer: 'motion_physics', checkFirst: '检查接触点、重量转移与单镜动作总量是否超时长', isModelPrior: false },
+  space_axis_break: { layer: 'spatial_scale', checkFirst: '检查空间地图、轴线侧别、地标距离与道具数量', isModelPrior: false },
+  stiff_performance: { layer: 'performance', checkFirst: '检查目标/阻力/微事件密度与视线动作物理化', isModelPrior: false },
+  lip_sync_drift: { layer: 'dialogue_audio', checkFirst: '检查台词是否进 <d>、每镜最多一句、台词后是否收尾锁嘴', isModelPrior: false },
+  context_leak: { layer: 'context', checkFirst: '检查正文是否残留跨镜指代或误挂本镜未出场参考', isModelPrior: false },
+  negative_backfire: { layer: 'negative_prompt', checkFirst: '检查正文是否出现否定式指令，改写为正面可检查状态', isModelPrior: true },
+  board_lighting_leak: { layer: 'asset_boundary', checkFirst: '检查参考资产板是否带边缘光/影棚光污染镜头光效', isModelPrior: false },
+  crowd_collapse: { layer: 'model_prior', checkFirst: '大群像易被压缩，改为人群资产+前景配角局部构图', isModelPrior: true },
+  compound_move_averaged: { layer: 'model_prior', checkFirst: '一镜保留一条主运镜轴，复合运镜拆镜', isModelPrior: true },
+  singing_refused: { layer: 'model_prior', checkFirst: '先录轨再关生成音频锁嘴型，后期铺轨', isModelPrior: true },
+  model_prior: { layer: 'model_prior', checkFirst: '命中模型先验限制，切换结构或拍法绕开', isModelPrior: true },
+});
+
+export function classifyReworkIssueLayer(issueType = '') {
+  const key = cleanString(issueType).toLowerCase().replace(/[\s-]+/g, '_');
+  if (ISSUE_LAYER_MAP[key]) return deepFreeze({ issueType: key, ...ISSUE_LAYER_MAP[key] });
+  if (/face|identity|twin|脸|身份|换人|双胞胎/.test(key)) return deepFreeze({ issueType: key || 'identity_drift', ...ISSUE_LAYER_MAP.identity_drift });
+  if (/optic|lens|fov|广角|畸变|焦段/.test(key)) return deepFreeze({ issueType: key || 'optics_distortion', ...ISSUE_LAYER_MAP.optics_distortion });
+  if (/light|平光|补亮|光向/.test(key)) return deepFreeze({ issueType: key || 'flat_lighting', ...ISSUE_LAYER_MAP.flat_lighting });
+  if (/physic|float|漂浮|穿模|重量/.test(key)) return deepFreeze({ issueType: key || 'physics_float', ...ISSUE_LAYER_MAP.physics_float });
+  if (/space|axis|越轴|瞬移|空间/.test(key)) return deepFreeze({ issueType: key || 'space_axis_break', ...ISSUE_LAYER_MAP.space_axis_break });
+  if (/perf|stiff|僵硬|死眼|表演/.test(key)) return deepFreeze({ issueType: key || 'stiff_performance', ...ISSUE_LAYER_MAP.stiff_performance });
+  if (/lip|voice|audio|口型|嘴|音色|台词/.test(key)) return deepFreeze({ issueType: key || 'lip_sync_drift', ...ISSUE_LAYER_MAP.lip_sync_drift });
+  if (/leak|context|串镜|多出|误入/.test(key)) return deepFreeze({ issueType: key || 'context_leak', ...ISSUE_LAYER_MAP.context_leak });
+  if (/neg|反效果|越禁/.test(key)) return deepFreeze({ issueType: key || 'negative_backfire', ...ISSUE_LAYER_MAP.negative_backfire });
+  if (/board|轮廓光|影棚光|板光/.test(key)) return deepFreeze({ issueType: key || 'board_lighting_leak', ...ISSUE_LAYER_MAP.board_lighting_leak });
+  if (/prior|先验/.test(key)) return deepFreeze({ issueType: key || 'model_prior', ...ISSUE_LAYER_MAP.model_prior });
+  return deepFreeze({ issueType: key || 'unknown', layer: 'general', checkFirst: '核对参考素材与当前提示词差异，先定位具体失败层', isModelPrior: false });
+}
+
+/**
+ * 返修分诊结构化函数：根据问题类型、同词重试次数、失败模式与历史档位输出下一档动作与止损结论。
+ */
+export function triageReworkFailure(input = {}) {
+  if (!isPlainObject(input)) throw new TypeError('triageReworkFailure input must be an object');
+  const layerInfo = classifyReworkIssueLayer(input.issueType ?? input.symptom ?? '');
+  const samePromptRetries = Math.max(0, Math.floor(Number(input.samePromptRetries ?? 0) || 0));
+  const failureCount = Math.max(samePromptRetries, Math.floor(Number(input.failureCount ?? samePromptRetries) || 0));
+  const previousTier = Math.max(0, Math.min(5, Math.floor(Number(input.previousTier ?? 0) || 0)));
+  const failurePattern = cleanString(input.failurePattern || 'same').toLowerCase() === 'varied' ? 'varied' : 'same';
+  const repeatedAcrossVersions = Boolean(input.repeatedAcrossVersions);
+  const explicitPrior = Boolean(input.isModelPrior) || (layerInfo.isModelPrior && repeatedAcrossVersions);
+
+  const reasons = [];
+  const mustStopSamePrompt = samePromptRetries >= REWORK_STOP_LOSS_SAME_PROMPT_LIMIT;
+  let stopLoss = mustStopSamePrompt;
+  const abandonShot = failureCount >= REWORK_ABANDON_SHOT_FAILURE_LIMIT;
+
+  let tier = 1;
+  if (abandonShot) {
+    tier = 5;
+    stopLoss = true;
+    reasons.push(`累计失败 ${failureCount} 次已达止损上限（${REWORK_ABANDON_SHOT_FAILURE_LIMIT}），建议换镜/重构镜头而非继续修词`);
+  } else if (explicitPrior) {
+    tier = 5;
+    stopLoss = true;
+    reasons.push('跨版本重复命中模型先验限制，直接升至第 5 档采用绕行方案');
+  } else if (failurePattern === 'varied' && failureCount >= 3) {
+    tier = Math.max(previousTier, 4);
+    stopLoss = true;
+    reasons.push('失败形态每次不同（不同形），说明单镜复杂度超载，应升至第 4 档拆镜/减动作');
+  } else if (mustStopSamePrompt) {
+    const baseNext = previousTier >= 1 ? previousTier + 1 : 1;
+    tier = Math.min(5, Math.max(1, baseNext === 1 && failureCount >= REWORK_STOP_LOSS_SAME_PROMPT_LIMIT && previousTier === 0 ? 1 : baseNext));
+    if (previousTier === 0 && input.promptAlreadyEdited === true) tier = 2;
+    reasons.push(`同一提示词已连续重试 ${samePromptRetries} 次（达到 ${REWORK_STOP_LOSS_SAME_PROMPT_LIMIT} 次止损线），禁止继续原词重抽`);
+  } else if (previousTier >= 1) {
+    tier = Math.min(5, previousTier + (failureCount >= 2 ? 1 : 0));
+    if (tier > previousTier) reasons.push(`第 ${previousTier} 档未解决同形问题，一次只升一档至第 ${tier} 档`);
+  } else if (failureCount >= 2) {
+    tier = 2;
+    reasons.push('同一处已失败 2 次，可从第 1 档改词升级到第 2 档核查参考与资产');
+  } else {
+    tier = 1;
+    reasons.push('首次失败优先执行最低成本第 1 档：局部改词');
+  }
+
+  const tierDef = REWORK_TRIAGE_TIERS[Math.max(0, Math.min(4, tier - 1))];
+  return deepFreeze({
+    ok: true,
+    issueType: layerInfo.issueType,
+    layer: layerInfo.layer,
+    checkFirst: layerInfo.checkFirst,
+    tier: tierDef.tier,
+    tierCode: tierDef.code,
+    tierLabel: tierDef.label,
+    action: tierDef.action,
+    samePromptRetries,
+    samePromptLimit: REWORK_STOP_LOSS_SAME_PROMPT_LIMIT,
+    failureCount,
+    failurePattern,
+    escalateFromTier: previousTier || null,
+    stopLoss,
+    mustStopSamePrompt,
+    abandonShot,
+    allowSamePromptRetry: !mustStopSamePrompt && !abandonShot && !explicitPrior,
+    recommendedNextAction: abandonShot
+      ? '停止投入并更换镜头设计'
+      : (mustStopSamePrompt ? `停止原词重试，执行第 ${tierDef.tier} 档：${tierDef.label}` : `执行第 ${tierDef.tier} 档：${tierDef.label}`),
+    reasons,
+  });
+}

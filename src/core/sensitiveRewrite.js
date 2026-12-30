@@ -13,6 +13,8 @@
  *     what dramatic/cinematic function it keeps.
  */
 
+import { computeLockHash, resolveCharacterLock } from './imagePromptLock.js';
+
 export const SENSITIVE_CATEGORIES = Object.freeze({
   violence_gore: Object.freeze({
     id: 'violence_gore',
@@ -441,11 +443,172 @@ export function detectSensitivePhrases(inputText = '', options = {}) {
   };
 }
 
+const CHAR_LOCK_BLOCK_RE = /\[\[CHAR_LOCK:([\s\S]*?)\]\]/gi;
+
+function findEnclosingCharLock(source, start, end) {
+  const re = new RegExp(CHAR_LOCK_BLOCK_RE.source, CHAR_LOCK_BLOCK_RE.flags);
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    const bStart = m.index;
+    const bEnd = bStart + m[0].length;
+    if (start >= bStart && end <= bEnd) {
+      return { start: bStart, end: bEnd, block: m[0], inner: m[1] };
+    }
+    if (m.index === re.lastIndex) re.lastIndex += 1;
+  }
+  return null;
+}
+
+function parseCanonicalCharLock(inner) {
+  const parts = String(inner || '').split('|').map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 4) return null;
+  const name = parts[0];
+  let age = null;
+  let appearance = null;
+  let outfit = null;
+  let fp = null;
+  for (let i = 1; i < parts.length; i += 1) {
+    const seg = parts[i];
+    if (/^年龄\s*[:：]/.test(seg)) age = seg.replace(/^年龄\s*[:：]\s*/, '');
+    else if (/^外观\s*[:：]/.test(seg)) appearance = seg.replace(/^外观\s*[:：]\s*/, '');
+    else if (/^服装\s*[:：]/.test(seg)) outfit = seg.replace(/^服装\s*[:：]\s*/, '');
+    else if (/^fp\s*=\s*/i.test(seg)) fp = seg.replace(/^fp\s*=\s*/i, '');
+  }
+  if (!name || age === null || appearance === null || outfit === null) return null;
+  return { name, age, appearance, outfit, fp };
+}
+
+function findMatchingCard(cards, name) {
+  const norm = String(name || '').trim().toLowerCase();
+  for (let i = 0; i < cards.length; i += 1) {
+    const c = cards[i];
+    if (!c || typeof c !== 'object') continue;
+    const candidates = [c.name, c.characterId, c.id, c.slotTag, c.data?.name, c.data?.slotTag]
+      .filter(Boolean)
+      .map((s) => String(s).trim().toLowerCase());
+    if (candidates.includes(norm)) return i;
+  }
+  return -1;
+}
+
+function collectCharacterCards(options = {}) {
+  if (Array.isArray(options.characters)) return options.characters.map((c) => (c && typeof c === 'object' ? { ...c } : c));
+  if (Array.isArray(options.characterCards)) return options.characterCards.map((c) => (c && typeof c === 'object' ? { ...c } : c));
+  if (options.characterCard && typeof options.characterCard === 'object') return [{ ...options.characterCard }];
+  return null;
+}
+
+function replaceWithoutDupSuffix(str, match, replacement) {
+  const idx = str.indexOf(match);
+  if (idx < 0) return str;
+  const after = str.slice(idx + match.length);
+  const effReplacement = (replacement === '少年' && after.startsWith('少年')) ? '' : replacement;
+  return str.slice(0, idx) + effReplacement + after;
+}
+
+function applyCharLockRewrite(source, target, options = {}) {
+  const enclosing = findEnclosingCharLock(source, target.start, target.end);
+  if (!enclosing) return null;
+
+  const replacement = typeof target.suggestion === 'string' ? target.suggestion : '';
+  const blockMsg = '检测到敏感词位于 CHAR_LOCK 锁定块内：请先修改角色卡年龄/外观字段并重新生成 CHAR_LOCK，或在调用改写时传入 options.characterCard / options.characters 以联动更新角色卡并重算 lockHash。';
+
+  if (options.allowCharLockRewrite === false) {
+    return {
+      text: source,
+      applied: false,
+      reason: 'char_lock_requires_card_update',
+      message: blockMsg,
+    };
+  }
+
+  const parsed = parseCanonicalCharLock(enclosing.inner);
+  const cards = collectCharacterCards(options);
+  if (!parsed || !cards || cards.length === 0) {
+    return {
+      text: source,
+      applied: false,
+      reason: 'char_lock_requires_card_update',
+      message: blockMsg,
+    };
+  }
+
+  const cardIdx = findMatchingCard(cards, parsed.name);
+  if (cardIdx < 0) {
+    return {
+      text: source,
+      applied: false,
+      reason: 'char_lock_requires_card_update',
+      message: `未找到角色「${parsed.name}」对应角色卡：${blockMsg}`,
+    };
+  }
+
+  const nextCard = { ...cards[cardIdx] };
+  const nextAge = parsed.age.includes(target.match)
+    ? replaceWithoutDupSuffix(parsed.age, target.match, replacement)
+    : parsed.age;
+  const nextAppearance = parsed.appearance.includes(target.match)
+    ? replaceWithoutDupSuffix(parsed.appearance, target.match, replacement)
+    : parsed.appearance;
+  const nextOutfit = parsed.outfit.includes(target.match)
+    ? replaceWithoutDupSuffix(parsed.outfit, target.match, replacement)
+    : parsed.outfit;
+
+  if (nextCard.data && typeof nextCard.data === 'object') {
+    nextCard.data = {
+      ...nextCard.data,
+      ...(nextAge !== parsed.age ? { age: nextAge } : {}),
+      ...(nextAppearance !== parsed.appearance ? { appearance: nextAppearance } : {}),
+      ...(nextOutfit !== parsed.outfit ? { outfit: nextOutfit } : {}),
+    };
+  } else {
+    if (nextAge !== parsed.age) nextCard.age = nextAge;
+    if (nextAppearance !== parsed.appearance) nextCard.appearance = nextAppearance;
+    if (nextOutfit !== parsed.outfit) nextCard.outfit = nextOutfit;
+  }
+  if (typeof nextCard.lock === 'string' && nextCard.lock.includes(target.match)) {
+    nextCard.lock = replaceWithoutDupSuffix(nextCard.lock, target.match, replacement);
+  }
+  if (nextCard.data && typeof nextCard.data.lock === 'string' && nextCard.data.lock.includes(target.match)) {
+    nextCard.data = {
+      ...nextCard.data,
+      lock: replaceWithoutDupSuffix(nextCard.data.lock, target.match, replacement),
+    };
+  }
+
+  const resolved = resolveCharacterLock(nextCard);
+  const nextLockHash = resolved.lockHash || computeLockHash(`CHAR|${parsed.name}|age=${nextAge}|appearance=${nextAppearance}|outfit=${nextOutfit}`);
+  const nextBlock = resolved.block || `[[CHAR_LOCK: ${parsed.name} | 年龄:${nextAge || '待填'} | 外观:${nextAppearance || '待填'} | 服装:${nextOutfit || '待填'} | fp=${nextLockHash}]]`;
+  nextCard.lockHash = nextLockHash;
+  cards[cardIdx] = nextCard;
+
+  const nextText = source.slice(0, enclosing.start) + nextBlock + source.slice(enclosing.end);
+  return {
+    text: nextText,
+    applied: true,
+    findingId: target.id || null,
+    match: target.match,
+    replacement,
+    start: target.start,
+    end: target.end,
+    lockHashRecomputed: true,
+    oldLockHash: parsed.fp || null,
+    lockHash: nextLockHash,
+    updatedBlock: nextBlock,
+    updatedCharacterCard: nextCard,
+    updatedCharacters: cards,
+    syncedCharacterNames: [parsed.name],
+  };
+}
+
 /**
  * Pure opt-in single-finding rewrite helper.
  * Replaces ONLY the exact user-selected occurrence verified by start/end/match.
+ * For findings inside [[CHAR_LOCK:...]], requires character card linkage to sync
+ * age/appearance/outfit and recompute lockHash; otherwise explicitly blocks so
+ * prompt and lockHash can never drift out of sync.
  */
-export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = []) {
+export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = [], options = {}) {
   const source = typeof text === 'string' ? text : text == null ? '' : String(text);
   const target = typeof findingIdOrObject === 'string'
     ? allFindings.find((f) => f && f.id === findingIdOrObject)
@@ -467,6 +630,10 @@ export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = []
     return { text: source, applied: false, reason: 'offset_mismatch' };
   }
 
+  // Handle findings inside [[CHAR_LOCK:...]] atomically with card sync + lockHash recompute
+  const lockOutcome = applyCharLockRewrite(source, target, options);
+  if (lockOutcome) return lockOutcome;
+
   const nextText = source.slice(0, target.start) + replacement + source.slice(target.end);
   return {
     text: nextText,
@@ -479,15 +646,97 @@ export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = []
   };
 }
 
+function applyCharLockRewriteBatch(source, lockBlock, targetFindings, options = {}) {
+  const blockMsg = '检测到敏感词位于 CHAR_LOCK 锁定块内：请先修改角色卡年龄/外观字段并重新生成 CHAR_LOCK，或在调用改写时传入 options.characterCard / options.characters 以联动更新角色卡并重算 lockHash。';
+  if (options.allowCharLockRewrite === false) {
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', message: blockMsg };
+  }
+  const parsed = parseCanonicalCharLock(lockBlock.inner);
+  const cards = collectCharacterCards(options);
+  if (!parsed || !cards || cards.length === 0) {
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', message: blockMsg };
+  }
+  const cardIdx = findMatchingCard(cards, parsed.name);
+  if (cardIdx < 0) {
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', message: `未找到角色「${parsed.name}」对应角色卡：${blockMsg}` };
+  }
+
+  let nextAge = parsed.age;
+  let nextAppearance = parsed.appearance;
+  let nextOutfit = parsed.outfit;
+  const nextCard = { ...cards[cardIdx] };
+  const appliedIds = [];
+  for (const target of targetFindings) {
+    const replacement = typeof target.suggestion === 'string' ? target.suggestion : '';
+    if (!replacement) continue;
+    let changed = false;
+    if (nextAge.includes(target.match)) {
+      nextAge = replaceWithoutDupSuffix(nextAge, target.match, replacement);
+      changed = true;
+    }
+    if (nextAppearance.includes(target.match)) {
+      nextAppearance = replaceWithoutDupSuffix(nextAppearance, target.match, replacement);
+      changed = true;
+    }
+    if (nextOutfit.includes(target.match)) {
+      nextOutfit = replaceWithoutDupSuffix(nextOutfit, target.match, replacement);
+      changed = true;
+    }
+    if (typeof nextCard.lock === 'string' && nextCard.lock.includes(target.match)) {
+      nextCard.lock = replaceWithoutDupSuffix(nextCard.lock, target.match, replacement);
+    }
+    if (nextCard.data && typeof nextCard.data.lock === 'string' && nextCard.data.lock.includes(target.match)) {
+      nextCard.data = { ...nextCard.data, lock: replaceWithoutDupSuffix(nextCard.data.lock, target.match, replacement) };
+    }
+    if (changed && target.id) appliedIds.push(target.id);
+  }
+
+  if (nextCard.data && typeof nextCard.data === 'object') {
+    nextCard.data = {
+      ...nextCard.data,
+      ...(nextAge !== parsed.age ? { age: nextAge } : {}),
+      ...(nextAppearance !== parsed.appearance ? { appearance: nextAppearance } : {}),
+      ...(nextOutfit !== parsed.outfit ? { outfit: nextOutfit } : {}),
+    };
+  } else {
+    if (nextAge !== parsed.age) nextCard.age = nextAge;
+    if (nextAppearance !== parsed.appearance) nextCard.appearance = nextAppearance;
+    if (nextOutfit !== parsed.outfit) nextCard.outfit = nextOutfit;
+  }
+
+  const resolved = resolveCharacterLock(nextCard);
+  const nextLockHash = resolved.lockHash || computeLockHash(`CHAR|${parsed.name}|age=${nextAge}|appearance=${nextAppearance}|outfit=${nextOutfit}`);
+  const nextBlock = resolved.block || `[[CHAR_LOCK: ${parsed.name} | 年龄:${nextAge || '待填'} | 外观:${nextAppearance || '待填'} | 服装:${nextOutfit || '待填'} | fp=${nextLockHash}]]`;
+  nextCard.lockHash = nextLockHash;
+  cards[cardIdx] = nextCard;
+
+  const nextText = source.slice(0, lockBlock.start) + nextBlock + source.slice(lockBlock.end);
+  return {
+    text: nextText,
+    applied: true,
+    appliedIds,
+    lockHashRecomputed: true,
+    oldLockHash: parsed.fp || null,
+    lockHash: nextLockHash,
+    updatedBlock: nextBlock,
+    updatedCharacterCard: nextCard,
+    updatedCharacters: cards,
+    syncedCharacterNames: [parsed.name],
+  };
+}
+
 /**
  * Pure opt-in batch rewrite helper.
  * Replaces all non-ignored findings descending by offset so positions never drift.
+ * Lock-block findings in the same [[CHAR_LOCK:...]] block are grouped and synced
+ * with provided character cards, recomputing lockHash once per block; otherwise
+ * they are blocked explicitly without corrupting lockHash.
  */
 export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
   const source = typeof text === 'string' ? text : text == null ? '' : String(text);
   const ignoredSet = normalizeIgnoredSet(options.ignoredIds);
   if (!Array.isArray(findings) || findings.length === 0) {
-    return { text: source, appliedCount: 0, appliedIds: [], skippedCount: 0 };
+    return { text: source, appliedCount: 0, appliedIds: [], skippedCount: 0, blockedFindings: [] };
   }
 
   const candidates = findings
@@ -501,24 +750,75 @@ export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
     .slice()
     .sort((a, b) => b.start - a.start);
 
+  // Separate body findings from CHAR_LOCK-enclosed findings (grouped by lock block start)
+  const lockGroups = new Map();
+  const bodyCandidates = [];
+  for (const f of candidates) {
+    if (source.slice(f.start, f.end) !== f.match) continue;
+    const enc = findEnclosingCharLock(source, f.start, f.end);
+    if (enc) {
+      if (!lockGroups.has(enc.start)) lockGroups.set(enc.start, { block: enc, findings: [] });
+      lockGroups.get(enc.start).findings.push(f);
+    } else {
+      bodyCandidates.push(f);
+    }
+  }
+
+  // Build unified descending operations (lock blocks + plain body findings)
+  const ops = [
+    ...bodyCandidates.map((f) => ({ kind: 'body', start: f.start, end: f.end, finding: f })),
+    ...Array.from(lockGroups.values()).map((g) => ({ kind: 'lock', start: g.block.start, end: g.block.end, group: g })),
+  ].sort((a, b) => b.start - a.start);
+
   let nextText = source;
   let lastAppliedStart = Infinity;
   const appliedIds = [];
-  let skippedCount = 0;
+  const blockedFindings = [];
+  const syncedCharacterNames = [];
+  let skippedCount = candidates.length - (bodyCandidates.length + Array.from(lockGroups.values()).reduce((s, g) => s + g.findings.length, 0));
+  let currentCards = collectCharacterCards(options);
+  let lockHashRecomputed = false;
 
-  for (let i = 0; i < candidates.length; i += 1) {
-    const f = candidates[i];
-    if (f.end > lastAppliedStart) {
-      skippedCount += 1;
+  for (const op of ops) {
+    if (op.end > lastAppliedStart) {
+      skippedCount += op.kind === 'lock' ? op.group.findings.length : 1;
       continue;
     }
-    if (nextText.slice(f.start, f.end) !== f.match) {
-      skippedCount += 1;
-      continue;
+    if (op.kind === 'lock') {
+      const lockRes = applyCharLockRewriteBatch(nextText, op.group.block, op.group.findings, {
+        ...options,
+        ...(currentCards ? { characters: currentCards } : {}),
+      });
+      if (!lockRes || !lockRes.applied) {
+        skippedCount += op.group.findings.length;
+        for (const f of op.group.findings) {
+          blockedFindings.push({
+            id: f.id || null,
+            ruleId: f.ruleId || null,
+            reason: lockRes?.reason || 'char_lock_requires_card_update',
+            message: lockRes?.message || '请先修改角色卡再重锁',
+          });
+        }
+        continue;
+      }
+      nextText = lockRes.text;
+      currentCards = lockRes.updatedCharacters;
+      lockHashRecomputed = true;
+      for (const n of lockRes.syncedCharacterNames || []) {
+        if (!syncedCharacterNames.includes(n)) syncedCharacterNames.push(n);
+      }
+      appliedIds.push(...lockRes.appliedIds);
+      lastAppliedStart = op.start;
+    } else {
+      const f = op.finding;
+      if (nextText.slice(f.start, f.end) !== f.match) {
+        skippedCount += 1;
+        continue;
+      }
+      nextText = nextText.slice(0, f.start) + f.suggestion + nextText.slice(f.end);
+      lastAppliedStart = f.start;
+      if (f.id) appliedIds.push(f.id);
     }
-    nextText = nextText.slice(0, f.start) + f.suggestion + nextText.slice(f.end);
-    lastAppliedStart = f.start;
-    if (f.id) appliedIds.push(f.id);
   }
 
   return {
@@ -526,6 +826,9 @@ export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
     appliedCount: appliedIds.length,
     appliedIds,
     skippedCount,
+    blockedFindings,
+    lockHashRecomputed,
+    ...(currentCards && lockHashRecomputed ? { updatedCharacters: currentCards, syncedCharacterNames } : {}),
   };
 }
 

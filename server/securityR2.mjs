@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -238,6 +240,7 @@ export function isBlockedIp(rawIp) {
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
@@ -271,21 +274,212 @@ export function assertSafeOutboundUrl(rawUrl, allowHosts = null) {
   return { ok: true, url: parsed.toString(), hostname: host };
 }
 
-export async function assertSafeOutboundUrlWithDns(rawUrl, allowHosts = null) {
+export async function assertSafeOutboundUrlWithDns(rawUrl, allowHosts = null, opts = {}) {
   const basic = assertSafeOutboundUrl(rawUrl, allowHosts);
   if (!basic.ok) return basic;
-  if (net.isIP(basic.hostname)) return basic;
+  const ipFamily = net.isIP(basic.hostname);
+  if (ipFamily) {
+    return { ...basic, addresses: [{ address: basic.hostname, family: ipFamily }] };
+  }
+  const lookupFn = typeof opts.lookupFn === 'function'
+    ? opts.lookupFn
+    : (h) => dns.lookup(h, { all: true });
   try {
-    const records = await dns.lookup(basic.hostname, { all: true });
-    for (const r of records) {
-      if (isBlockedIp(r.address)) {
-        return { ok: false, error: `DNS 解析至受限内网 IP（${r.address}），已拦截` };
-      }
+    const records = await lookupFn(basic.hostname);
+    if (!Array.isArray(records) || records.length === 0) {
+      return { ok: false, error: 'DNS 解析结果为空' };
     }
+    const addresses = [];
+    for (const r of records) {
+      const addr = typeof r === 'string' ? r : r?.address;
+      if (!addr || isBlockedIp(addr)) {
+        return { ok: false, error: `DNS 解析至受限内网 IP（${addr || 'unknown'}），已拦截` };
+      }
+      const fam = (typeof r === 'object' && (r.family === 4 || r.family === 6)) ? r.family : (net.isIP(addr) || 4);
+      addresses.push({ address: addr, family: fam });
+    }
+    return { ...basic, addresses };
   } catch {
     return { ok: false, error: 'DNS 解析失败' };
   }
-  return basic;
+}
+
+/**
+ * Reads a Node Readable stream enforcing a strict maximum byte limit.
+ * Destroys the stream immediately upon exceeding `maxBytes`.
+ */
+export function readStreamWithLimit(stream, maxBytes = 8 * 1024 * 1024) {
+  const limit = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.floor(Number(maxBytes)) : 8 * 1024 * 1024;
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      if (typeof stream.destroy === 'function') stream.destroy();
+      reject(err);
+    };
+    stream.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > limit) {
+        const err = new Error(`RESPONSE_TOO_LARGE: 响应体超过上限 ${limit} 字节`);
+        err.code = 'RESPONSE_TOO_LARGE';
+        err.statusCode = 502;
+        fail(err);
+        return;
+      }
+      chunks.push(buf);
+    });
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const buffer = Buffer.concat(chunks);
+      resolve({ buffer, text: buffer.toString('utf-8'), bytes: buffer.length });
+    });
+    stream.on('error', (err) => fail(err));
+    stream.on('aborted', () => {
+      const err = new Error('UPSTREAM_ABORTED: 上游响应中断');
+      err.code = 'UPSTREAM_ABORTED';
+      err.statusCode = 502;
+      fail(err);
+    });
+  });
+}
+
+/**
+ * DNS-pinned HTTP/HTTPS outbound request:
+ * - Resolves DNS once and rejects if ANY returned IP is private/internal/loopback.
+ * - Connects directly to the validated IP (preventing DNS rebinding TOCTOU).
+ * - Preserves original `Host` header and TLS `servername` (SNI).
+ * - Never follows redirects (returns 3xx status to caller for explicit rejection).
+ * - Enforces request timeout and streaming response byte limit.
+ */
+export async function fetchPinnedSafeUrl(rawUrl, opts = {}) {
+  const {
+    method = 'GET',
+    headers = {},
+    body = undefined,
+    timeoutMs = 60000,
+    maxBytes = 8 * 1024 * 1024,
+    allowHosts = null,
+    requireHttps = false,
+    lookupFn = null,
+  } = opts;
+
+  const check = await assertSafeOutboundUrlWithDns(rawUrl, allowHosts, { lookupFn });
+  if (!check.ok) {
+    const err = new Error(check.error);
+    err.code = 'SSRF_BLOCKED';
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const parsed = new URL(check.url);
+  if (requireHttps && parsed.protocol !== 'https:') {
+    const err = new Error('仅允许 https 协议');
+    err.code = 'SSRF_BLOCKED';
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (!['GET', 'POST', 'HEAD'].includes(upperMethod)) {
+    const err = new Error(`不支持的请求方法：${upperMethod}`);
+    err.code = 'METHOD_NOT_ALLOWED';
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pinned = check.addresses[0];
+  const isHttps = parsed.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const payload = body === undefined || body === null
+    ? undefined
+    : (Buffer.isBuffer(body) || typeof body === 'string' ? body : JSON.stringify(body));
+
+  const reqHeaders = { ...headers, Host: parsed.host };
+  if (payload !== undefined && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+    reqHeaders['Content-Length'] = String(Buffer.byteLength(payload));
+  }
+
+  const effTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.floor(Number(timeoutMs)) : 60000;
+  const port = parsed.port ? Number(parsed.port) : (isHttps ? 443 : 80);
+  const reqPath = `${parsed.pathname}${parsed.search}`;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const reqOpts = {
+      protocol: parsed.protocol,
+      hostname: pinned.address,
+      port,
+      path: reqPath,
+      method: upperMethod,
+      headers: reqHeaders,
+      lookup: (_h, _o, cb) => cb(null, pinned.address, pinned.family),
+      ...(isHttps && !net.isIP(check.hostname) ? { servername: check.hostname } : {}),
+    };
+
+    const req = transport.request(reqOpts, (res) => {
+      const status = res.statusCode || 0;
+      const respHeaders = res.headers || {};
+      if (status >= 300 && status < 400) {
+        res.resume();
+        if (settled) return;
+        settled = true;
+        resolve({
+          ok: false,
+          status,
+          headers: respHeaders,
+          buffer: Buffer.alloc(0),
+          text: '',
+          redirected: true,
+        });
+        return;
+      }
+      readStreamWithLimit(res, maxBytes)
+        .then(({ buffer, text }) => {
+          if (settled) return;
+          settled = true;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: respHeaders,
+            buffer,
+            text,
+            redirected: false,
+          });
+        })
+        .catch((err) => {
+          req.destroy();
+          finishErr(err);
+        });
+    });
+
+    req.setTimeout(effTimeout, () => {
+      const err = new Error(`UPSTREAM_TIMEOUT: 上游请求超时（${effTimeout}ms）`);
+      err.code = 'UPSTREAM_TIMEOUT';
+      err.statusCode = 504;
+      req.destroy(err);
+      finishErr(err);
+    });
+
+    req.on('error', (err) => {
+      if (!err.statusCode) err.statusCode = 502;
+      finishErr(err);
+    });
+
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
 }
 
 export function shouldAttachGeminiKey(targetUrl, extraAllowedHosts = []) {
@@ -328,4 +522,228 @@ export class RingBuffer64K {
   toString() {
     return this.buf;
   }
+}
+
+/**
+ * Atomic file write: unique UUID temp file created with O_EXCL ('wx'), mode 0600,
+ * file fsync, atomic rename, best-effort parent directory fsync, and cleanup on error.
+ */
+export function writeFileAtomicSync(filePath, content, opts = {}) {
+  const target = path.resolve(String(filePath));
+  const dir = path.dirname(target);
+  const mode = Number.isInteger(opts.mode) ? opts.mode : 0o600;
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(target)}.${process.pid}.${crypto.randomUUID()}.tmp`);
+  let fd = null;
+  let renamed = false;
+  try {
+    fd = fs.openSync(tmp, 'wx', mode);
+    if (Buffer.isBuffer(content)) {
+      let offset = 0;
+      while (offset < content.length) {
+        offset += fs.writeSync(fd, content, offset, content.length - offset);
+      }
+    } else {
+      fs.writeFileSync(fd, String(content), 'utf-8');
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, target);
+    renamed = true;
+    try {
+      const dirFd = fs.openSync(dir, 'r');
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch {
+      // Directory fsync is unsupported on some filesystems/platforms (e.g. Windows).
+    }
+    return target;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    if (!renamed) {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  }
+}
+
+export function writeJsonAtomicSync(filePath, data, opts = {}) {
+  const spaces = Number.isInteger(opts.spaces) ? opts.spaces : 2;
+  return writeFileAtomicSync(filePath, JSON.stringify(data, null, spaces), opts);
+}
+
+/**
+ * Strict JSON reader: NEVER silently returns empty state on corruption.
+ * Backs up corrupt files to `<filePath>.corrupt.<ts>` and throws an Error with `code='CORRUPT_JSON'`.
+ */
+export function readJsonStrictSync(filePath) {
+  const target = path.resolve(String(filePath));
+  const raw = fs.readFileSync(target, 'utf-8');
+  try {
+    return JSON.parse(raw);
+  } catch (parseErr) {
+    const backupPath = `${target}.corrupt.${Date.now()}.${crypto.randomBytes(2).toString('hex')}`;
+    try {
+      fs.copyFileSync(target, backupPath);
+    } catch {
+      // best effort backup; still throw explicit error below
+    }
+    const err = new Error(`CORRUPT_JSON: ${path.basename(target)} 解析失败（已备份至 ${path.basename(backupPath)}）`);
+    err.code = 'CORRUPT_JSON';
+    err.statusCode = 500;
+    err.filePath = target;
+    err.backupPath = backupPath;
+    err.cause = parseErr;
+    throw err;
+  }
+}
+
+const MIME_MAP = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.bmp': 'image/bmp',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+});
+
+export function getMimeType(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  return MIME_MAP[ext] || 'application/octet-stream';
+}
+
+/**
+ * Strictly parses a single HTTP Range header.
+ * Supports `bytes=start-end`, `bytes=start-`, and suffix `bytes=-N`.
+ * Rejects multi-range, malformed, NaN, empty-file, or out-of-bounds ranges with 416.
+ */
+export function parseHttpRange(rangeHeader, totalSize) {
+  const size = Number(totalSize);
+  const unsatisfiable = () => ({ ok: false, status: 416, contentRange: `bytes */${Number.isFinite(size) && size >= 0 ? size : 0}` });
+  if (!Number.isFinite(size) || size <= 0) return unsatisfiable();
+  const raw = String(rangeHeader || '').trim();
+  if (!raw || raw.includes(',')) return unsatisfiable();
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(raw);
+  if (!match) return unsatisfiable();
+  const [, startStr, endStr] = match;
+  if (!startStr && !endStr) return unsatisfiable();
+
+  let start;
+  let end;
+  if (!startStr && endStr) {
+    // Suffix byte range: last N bytes
+    const suffixLen = Number(endStr);
+    if (!Number.isInteger(suffixLen) || suffixLen <= 0) return unsatisfiable();
+    start = Math.max(0, size - suffixLen);
+    end = size - 1;
+  } else if (startStr && !endStr) {
+    start = Number(startStr);
+    end = size - 1;
+  } else {
+    start = Number(startStr);
+    end = Number(endStr);
+    if (!Number.isInteger(end) || end < 0) return unsatisfiable();
+    end = Math.min(end, size - 1);
+  }
+  if (!Number.isInteger(start) || start < 0 || start >= size || start > end) {
+    return unsatisfiable();
+  }
+  return { ok: true, start, end };
+}
+
+export function parseOriginAllowlist(raw) {
+  const out = new Set();
+  for (const part of String(raw || '').split(',')) {
+    const t = part.trim();
+    if (!t || t === '*') continue;
+    try {
+      const u = new URL(t);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        out.add(u.origin.toLowerCase());
+      }
+    } catch {
+      // ignore invalid origin entries
+    }
+  }
+  return out;
+}
+
+export function isTrustedLoopbackOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
+  } catch {
+    return false;
+  }
+}
+
+export function resolveCorsOrigin(origin, allowlist = null) {
+  if (!origin || typeof origin !== 'string') return null;
+  let normalized;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    normalized = u.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (isTrustedLoopbackOrigin(normalized)) return normalized;
+  if (allowlist instanceof Set && allowlist.has(normalized)) return normalized;
+  if (Array.isArray(allowlist) && allowlist.map((x) => String(x).toLowerCase()).includes(normalized)) return normalized;
+  return null;
+}
+
+export function isTrustedHostHeader(hostHeader, extraTrustedHosts = []) {
+  const raw = String(hostHeader || '').trim().toLowerCase();
+  if (!raw) return false;
+  let hostOnly = raw;
+  if (raw.startsWith('[')) {
+    const closeIdx = raw.indexOf(']');
+    if (closeIdx === -1) return false;
+    hostOnly = raw.slice(1, closeIdx);
+  } else {
+    const colonIdx = raw.indexOf(':');
+    if (colonIdx !== -1) hostOnly = raw.slice(0, colonIdx);
+  }
+  if (hostOnly === '127.0.0.1' || hostOnly === 'localhost' || hostOnly === '::1') return true;
+  if (Array.isArray(extraTrustedHosts)) {
+    for (const h of extraTrustedHosts) {
+      const clean = String(h || '').trim().toLowerCase();
+      if (clean && (hostOnly === clean || raw === clean)) return true;
+    }
+  }
+  return false;
 }

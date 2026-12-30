@@ -1831,7 +1831,7 @@ const EMPTY_CAST_INTERACTION_RE = /(?:二人对视|两人对视|面对面站立|
 const SCENE_APPEARANCE_FRAGMENT_RES = Object.freeze([
   /高挺鼻梁|单眼皮|双眼皮|剑眉|柳叶眉|浓眉|左眉尾.{0,4}疤|右眉尾.{0,4}疤|眉尾.{0,4}疤|瓜子脸|方脸|圆脸|下颌线|五官[\u4e00-\u9fff]{1,6}|眼神[\u4e00-\u9fff]{1,6}|眸光[\u4e00-\u9fff]{1,6}/g,
   /长发披肩|利落短发|高马尾|低马尾|乌黑长发|黑发|白发|短发|长发|鬓角[\u4e00-\u9fff]{0,4}|胡茬/g,
-  /(?:穿着|身穿|身着)[\u4e00-\u9fff]{1,10}(?:衣|袍|衫|裙|装|甲|服|靴|帽)?/g,
+  /(?:穿着|身穿|身着)[\u4e00-\u9fff]{1,10}(?:衣|袍|衫|裙|装|甲|服|靴|帽)/g,
   /一身[\u4e00-\u9fff]{1,8}(?:衣|袍|衫|裙|装|甲|服)/g,
 ]);
 
@@ -1872,6 +1872,48 @@ function cleanupPunctuation(text) {
 }
 
 const DEFAULT_PLACEHOLDER_CHAR_NAMES = new Set(['角色', '场景', '道具', '四视图', '锚点', '未命名', '默认角色']);
+const COMMON_WORD_NAME_GUARD = new Set(['明亮', '小心', '微风', '月光', '树林', '阳光', '灯光', '天空', '风雨', '雨水', '清晨', '深夜', '黄昏', '夕阳', '山林', '清风', '明月']);
+const NAME_LEFT_BOUNDARY_RE = /^$|[\s,，。；;！!？?：:、（）()「」『』“”"'@与和及跟由让被向朝对把给将替为从找见看望陪拉扶拦追随等]/;
+const NAME_RIGHT_BOUNDARY_RE = /^$|[\s,，。；;！!？?：:、（）()「」『』“”"'的在正已刚将把被向朝对与和及跟也又还只就都却仍并从于到去来坐站立蹲跪跑走停转伸抬低皱眨张闭微轻猛突忽缓制冷沉淡默笑说道问答喊叫推拉拿握抱盯看望转身点头摇头嘴手眼脸眉身旁身后身边面前手里手中手上心中离退进出起落回开关]/;
+
+function escapeRegexLiteral(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function classifyUnlistedNameMatch(clause, name) {
+  if (!name || !clause.includes(name)) return { matched: false, action: 'none', reason: null };
+  // Single-char names (e.g. 明/小/风/月/林) must NEVER auto-delete clauses
+  if (Array.from(name).length < 2) {
+    return { matched: true, action: 'warn', reason: 'single_char_name' };
+  }
+  const escaped = escapeRegexLiteral(name);
+  // Explicit @mention is unambiguous
+  if (new RegExp(`@${escaped}(?![A-Za-z0-9_])`).test(clause)) {
+    return { matched: true, action: 'remove', reason: 'at_mention' };
+  }
+  // Common Chinese nouns used as character names require @mention to auto-strip
+  if (COMMON_WORD_NAME_GUARD.has(name)) {
+    return { matched: true, action: 'warn', reason: 'common_word_name' };
+  }
+  // Multi-char full name requires boundary/callout context on both sides
+  const re = new RegExp(escaped, 'g');
+  let m;
+  let sawUnbounded = false;
+  while ((m = re.exec(clause)) !== null) {
+    const prev = m.index > 0 ? clause[m.index - 1] : '';
+    const nextIdx = m.index + name.length;
+    const next = nextIdx < clause.length ? clause[nextIdx] : '';
+    if (NAME_LEFT_BOUNDARY_RE.test(prev) && NAME_RIGHT_BOUNDARY_RE.test(next)) {
+      return { matched: true, action: 'remove', reason: 'bounded_name' };
+    }
+    sawUnbounded = true;
+    if (m.index === re.lastIndex) re.lastIndex += 1;
+  }
+  if (sawUnbounded) {
+    return { matched: true, action: 'warn', reason: 'ambiguous_boundary' };
+  }
+  return { matched: false, action: 'none', reason: null };
+}
 
 function normalizeKnownCharacterName(raw) {
   const s = stripAt(typeof raw === 'string' ? raw : (raw?.name || ''))
@@ -1883,7 +1925,9 @@ function normalizeKnownCharacterName(raw) {
 
 /**
  * Strips clauses that mention characters present in knownCharacters but absent
- * from listedCharacters. Lock blocks are shielded and never modified.
+ * from listedCharacters. Uses boundary/context matching so single-char or
+ * common-word names never cause substring false-positives; uncertain matches
+ * emit warnings without deleting text. Lock blocks are shielded verbatim.
  */
 export function stripUnlistedCharacterClauses(text = '', opts = {}) {
   const { shielded, blocks, tag } = shieldProtectedBlocks(text);
@@ -1897,13 +1941,17 @@ export function stripUnlistedCharacterClauses(text = '', opts = {}) {
       .map(normalizeKnownCharacterName)
       .filter(Boolean),
   );
-  const unlisted = known.filter((name) => !listed.has(normalizeKey(name)));
+  const unlisted = known
+    .filter((name) => !listed.has(normalizeKey(name)))
+    .sort((a, b) => Array.from(b).length - Array.from(a).length);
   if (unlisted.length === 0) {
-    return { text: String(text ?? ''), hits: [], removed: [] };
+    return { text: String(text ?? ''), hits: [], removed: [], ambiguous: [], warnings: [] };
   }
 
   const hits = [];
   const removed = [];
+  const ambiguous = [];
+  const warnings = [];
   const lines = shielded.split('\n').map((line) => {
     const trimmed = line.trim();
     if (!trimmed || ANY_SHIELD_LINE_RE.test(trimmed) || SANITIZE_HEADER_SKIP_RE.test(trimmed)) {
@@ -1915,13 +1963,36 @@ export function stripUnlistedCharacterClauses(text = '', opts = {}) {
     const clauses = splitPreservingDelim(body);
     const kept = [];
     for (const clause of clauses) {
-      const matchedName = unlisted.find((n) => clause.includes(n));
-      if (matchedName) {
+      let removeMatch = null;
+      const warnMatches = [];
+      for (const name of unlisted) {
+        const res = classifyUnlistedNameMatch(clause, name);
+        if (res.action === 'remove') {
+          removeMatch = { name, reason: res.reason };
+          break;
+        }
+        if (res.action === 'warn') {
+          warnMatches.push({ name, reason: res.reason });
+        }
+      }
+      if (removeMatch) {
         const cleanedClause = clause.trim();
-        hits.push({ character: matchedName, clause: cleanedClause });
+        hits.push({ character: removeMatch.name, clause: cleanedClause, reason: removeMatch.reason });
         removed.push(cleanedClause);
       } else {
         kept.push(clause);
+        for (const wm of warnMatches) {
+          const cleanedClause = clause.trim();
+          ambiguous.push({ character: wm.name, clause: cleanedClause, reason: wm.reason });
+          warnings.push({
+            code: 'sanitizer_ambiguous_character_match',
+            severity: 'warning',
+            character: wm.name,
+            reason: wm.reason,
+            clause: cleanedClause,
+            message: `未自动删除疑似未出场角色「${wm.name}」匹配（${wm.reason}）：${cleanedClause}`,
+          });
+        }
       }
     }
     const nextBody = kept.join('').replace(/^[，,、；;\s]+|[，,、；;]+$/g, '').trim();
@@ -1930,7 +2001,13 @@ export function stripUnlistedCharacterClauses(text = '', opts = {}) {
   });
 
   const restored = restoreProtectedBlocks(lines.filter((l) => l !== '').join('\n'), blocks, tag);
-  return { text: cleanupPunctuation(restored), hits, removed: uniqueStrings(removed) };
+  return {
+    text: cleanupPunctuation(restored),
+    hits,
+    removed: uniqueStrings(removed),
+    ambiguous,
+    warnings,
+  };
 }
 
 /**
@@ -2073,6 +2150,9 @@ export function sanitizeFramePrompt(text = '', opts = {}) {
       message: `帧提示词清洗器已剔除未出场角色子句：${unlistedRes.removed.join(' | ')}`,
     });
   }
+  if (Array.isArray(unlistedRes.warnings) && unlistedRes.warnings.length > 0) {
+    warnings.push(...unlistedRes.warnings);
+  }
 
   // 3. Orphan position clauses
   const orphanRes = stripOrphanPositionClauses(working, opts);
@@ -2112,7 +2192,12 @@ export function sanitizeFramePrompt(text = '', opts = {}) {
     warnings,
     report: {
       modernPropBoilerplate: modernReport,
-      unlistedCharacter: { hits: unlistedRes.hits, removed: unlistedRes.removed },
+      unlistedCharacter: {
+        hits: unlistedRes.hits,
+        removed: unlistedRes.removed,
+        ambiguous: unlistedRes.ambiguous || [],
+        warnings: unlistedRes.warnings || [],
+      },
       orphanPosition: { hits: orphanRes.hits, removed: orphanRes.removed },
       sceneAppearance: { hits: sceneAppRes.hits, removed: sceneAppRes.removed },
     },
