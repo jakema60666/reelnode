@@ -11,6 +11,7 @@ import {
   countDialogueUnits,
 } from '../src/core/huobaoRules.js';
 import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
+import { validateVoiceIdentity } from '../src/core/voicePipeline.js';
 
 export const EPISODE_SPEC_VERSION = '1.0';
 export const VALID_ENTRY_KINDS = ['idea', 'novel', 'script', 'storyboard'];
@@ -594,8 +595,18 @@ export function validateEpisodeSpec(spec, opts = {}) {
       name,
       stage: cleanStr(c.stage || 'base'),
       visualSummary: cleanStr(c.visualSummary),
-      voiceId: cleanStr(c.voiceId),
-      refAudioPath: cleanStr(c.refAudioPath),
+      voiceId: cleanStr(c.voiceId || c.ttsVoiceId),
+      ttsVoiceId: cleanStr(c.ttsVoiceId || c.voiceId),
+      voiceDescription: cleanStr(c.voiceDescription),
+      voiceDescriptionLabel: cleanStr(c.voiceDescriptionLabel),
+      waveformAnchor: cleanStr(c.waveformAnchor),
+      reuseVoiceFrom: cleanStr(c.reuseVoiceFrom),
+      voice_audio_url: cleanStr(c.voice_audio_url || c.voiceSampleUrl || c.refAudioPath),
+      voice_audio_name: cleanStr(c.voice_audio_name),
+      voiceSampleUrl: cleanStr(c.voiceSampleUrl || c.voice_audio_url),
+      voiceSampleLabel: cleanStr(c.voiceSampleLabel),
+      dubbingInstruction: cleanStr(c.dubbingInstruction),
+      refAudioPath: cleanStr(c.refAudioPath || c.voice_audio_url || c.voiceSampleUrl),
       voiceMode: VALID_VOICE_MODES.includes(voiceMode) ? voiceMode : 'native',
       defaultStyle,
     };
@@ -641,8 +652,11 @@ export function validateEpisodeSpec(spec, opts = {}) {
             errors.push(`voiceMap["${k}"].voiceMode must be one of ${VALID_VOICE_MODES.join(', ')} (got "${vmMode}")`);
           }
           vmEntries.push([k, {
-            voiceId: cleanStr(rawVal.voiceId),
-            refAudioPath: cleanStr(rawVal.refAudioPath),
+            voiceId: cleanStr(rawVal.voiceId || rawVal.ttsVoiceId),
+            ttsVoiceId: cleanStr(rawVal.ttsVoiceId || rawVal.voiceId),
+            voice_audio_url: cleanStr(rawVal.voice_audio_url || rawVal.refAudioPath),
+            voice_audio_name: cleanStr(rawVal.voice_audio_name),
+            refAudioPath: cleanStr(rawVal.refAudioPath || rawVal.voice_audio_url),
             voiceMode: VALID_VOICE_MODES.includes(vmMode) ? vmMode : 'native',
           }]);
         } else {
@@ -1478,6 +1492,25 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
         ok: false, status: 422, code: 'STORYBOARD_GATE_BLOCKED',
         error: storyboardGate.summary,
         errors: storyboardGate.issues.filter((i) => i.severity === 'error').map((i) => i.message),
+        storyboardGate,
+      };
+    }
+    // Voice identity gate (laoli strip): production specs must carry the
+    // sheet bottom strip fields per character; missing strip blocks the write.
+    // Reference audio / TTS ID double-missing stays a warning (not blocking).
+    const voiceErrors = [];
+    const voiceWarnings = [];
+    for (const c of spec0.characters) {
+      const check = validateVoiceIdentity(c, { production: true });
+      for (const msg of check.errors) voiceErrors.push(`角色「${c.name || c.id}」${msg}`);
+      for (const msg of check.warnings) voiceWarnings.push(`角色「${c.name || c.id}」${msg}`);
+    }
+    if (voiceErrors.length > 0) {
+      return {
+        ok: false, status: 422, code: 'VOICE_STRIP_GATE_BLOCKED',
+        error: voiceErrors.join('; '),
+        errors: voiceErrors,
+        warnings: voiceWarnings,
         storyboardGate,
       };
     }

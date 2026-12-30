@@ -59,6 +59,9 @@ import {
   validateVoiceSample,
   syncVoiceBetweenCanvasAndSpec,
   runVoiceQc,
+  saveVoiceReferenceAudio,
+  resolveVoiceReferenceFile,
+  unbindVoiceReference,
 } from './voicePipeline.mjs';
 import {
   getTurnaroundStatus,
@@ -392,7 +395,7 @@ function serveStaticFile(res, targetPath, rootDir, extraHeaders = {}) {
   return fs.createReadStream(realTarget).pipe(res);
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -400,7 +403,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       if (rejected) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         const err = new Error('Payload Too Large');
         err.statusCode = 413;
         rejected = true;
@@ -1555,6 +1558,32 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
+  }
+
+  if (url.pathname === '/api/voice-pipeline/reference-audio' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req, 28 * 1024 * 1024);
+      const result = saveVoiceReferenceAudio(config.dataDir, String(body.projectId || 'default'), body);
+      return sendJson(res, result.status || (result.ok ? 201 : 400), result);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/voice-pipeline/reference-audio' && req.method === 'DELETE') {
+    return sendJson(res, 200, unbindVoiceReference());
+  }
+
+  const voiceRefFileMatch = url.pathname.match(/^\/api\/voice-pipeline\/reference-audio\/([^/]+)\/([^/]+)$/);
+  if (voiceRefFileMatch && req.method === 'GET') {
+    const file = resolveVoiceReferenceFile(
+      config.dataDir,
+      decodeURIComponent(voiceRefFileMatch[1]),
+      decodeURIComponent(voiceRefFileMatch[2]),
+    );
+    if (!file) return sendJson(res, 404, { ok: false, error: 'reference audio not found' });
+    res.writeHead(200, { 'Content-Type': file.mime, 'Content-Length': fs.statSync(file.path).size });
+    return fs.createReadStream(file.path).pipe(res);
   }
 
   if (url.pathname === '/api/voice-pipeline/qc' && req.method === 'POST') {

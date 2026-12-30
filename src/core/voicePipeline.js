@@ -201,6 +201,123 @@ export function validateVoiceSample(input = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// 1b. Voice Identity: laoli sheet strip + huobao reference audio + TTS voice ID
+// ---------------------------------------------------------------------------
+
+export const VOICE_STRIP_MAX_LABEL_WORDS = 8;
+export const VOICE_REFERENCE_MAX_BYTES = 20 * 1024 * 1024;
+export const VOICE_REFERENCE_FORMATS = Object.freeze(['mp3', 'wav', 'm4a', 'aac']);
+
+function voiceDataOf(charOrNode = {}) {
+  return charOrNode && charOrNode.data && typeof charOrNode.data === 'object'
+    ? charOrNode.data
+    : (charOrNode || {});
+}
+
+/**
+ * Normalizes the three-part voice identity binding:
+ *  - laoli strip: voiceDescription (2-4 English sentences, text-only, never
+ *    rendered into the sheet) + voiceDescriptionLabel (<=8 English words,
+ *    the only text allowed in the sheet bottom strip) + waveformAnchor.
+ *  - huobao reference audio: voice_audio_url / voice_audio_name.
+ *  - TTS voice ID: voiceId (alias ttsVoiceId).
+ * Wardrobe variants set reuseVoiceFrom/baseCharacterId and reuse the base
+ * waveform without re-rendering the label.
+ */
+export function normalizeVoiceIdentity(charOrNode = {}) {
+  const d = voiceDataOf(charOrNode);
+  const voiceAudioUrl = cleanStr(
+    d.voice_audio_url ?? d.voiceAudioUrl ?? d.voiceSampleUrl ?? d.refAudioPath ?? '',
+  );
+  const voiceId = cleanStr(d.voiceId ?? d.ttsVoiceId ?? d.tts_voice_id ?? '');
+  return {
+    voiceDescription: cleanStr(d.voiceDescription ?? ''),
+    voiceDescriptionLabel: cleanStr(d.voiceDescriptionLabel ?? d.voiceLabel ?? ''),
+    waveformAnchor: cleanStr(d.waveformAnchor ?? d.waveformRef ?? ''),
+    reuseVoiceFrom: cleanStr(d.reuseVoiceFrom ?? d.baseCharacterId ?? ''),
+    voice_audio_url: voiceAudioUrl,
+    voice_audio_name: cleanStr(d.voice_audio_name ?? d.voiceAudioName ?? ''),
+    voiceId,
+    ttsVoiceId: voiceId,
+    hasReferenceAudio: Boolean(voiceAudioUrl),
+    hasTtsVoiceId: Boolean(voiceId),
+  };
+}
+
+function countEnglishWords(text) {
+  return cleanStr(text).split(/\s+/).filter(Boolean).length;
+}
+
+function countSentences(text) {
+  return cleanStr(text).split(/[.!?]+/).map((s) => s.trim()).filter(Boolean).length;
+}
+
+/**
+ * Validates the laoli strip fields. In production mode a missing strip is an
+ * error (blocks persistence); otherwise it is a warning. Malformed fields
+ * (label >8 words / non-English, description not 2-4 English sentences) are
+ * always errors. Missing reference audio AND missing TTS ID together is a
+ * warning only; either one present satisfies voice locking.
+ */
+export function validateVoiceIdentity(charOrNode = {}, { production = false } = {}) {
+  const idn = normalizeVoiceIdentity(charOrNode);
+  const errors = [];
+  const warnings = [];
+  const isWardrobeReuse = Boolean(idn.reuseVoiceFrom);
+
+  if (!isWardrobeReuse) {
+    if (!idn.voiceDescriptionLabel) {
+      (production ? errors : warnings).push('缺少图底音色速览标签 voiceDescriptionLabel（≤8 词英文，唯一入图文字）');
+    } else {
+      if (countEnglishWords(idn.voiceDescriptionLabel) > VOICE_STRIP_MAX_LABEL_WORDS) {
+        errors.push(`voiceDescriptionLabel 超过 ${VOICE_STRIP_MAX_LABEL_WORDS} 词：${idn.voiceDescriptionLabel}`);
+      }
+      if (/[\u3400-\u9fff]/.test(idn.voiceDescriptionLabel)) {
+        errors.push('voiceDescriptionLabel 必须为英文（入图中文易崩字）');
+      }
+    }
+    if (!idn.voiceDescription) {
+      (production ? errors : warnings).push('缺少完整 Voice Description（2–4 句英文，纯文本不进图）');
+    } else {
+      const n = countSentences(idn.voiceDescription);
+      if (n < 2 || n > 4) errors.push(`voiceDescription 须为 2–4 句英文（当前 ${n} 句）`);
+      if (/[\u3400-\u9fff]/.test(idn.voiceDescription)) {
+        errors.push('voiceDescription 必须为英文纯文本');
+      }
+    }
+  }
+  if (!idn.waveformAnchor) {
+    (production ? errors : warnings).push(
+      isWardrobeReuse
+        ? '换装造型缺少 waveformAnchor（须沿用第一套同一条声纹波形）'
+        : '缺少图底声纹波形锚 waveformAnchor',
+    );
+  }
+  if (!idn.hasReferenceAudio && !idn.hasTtsVoiceId) {
+    warnings.push('无参考音频（voice_audio_url）且无 TTS 音频 ID（voiceId），声线未锁定');
+  }
+  return { ok: errors.length === 0, errors, warnings, identity: idn };
+}
+
+/**
+ * Compiles the laoli bottom-strip prompt lines for a character sheet.
+ * The full voiceDescription is deliberately NOT included (text-only handoff).
+ */
+export function compileVoiceStripPromptLines(charOrNode = {}) {
+  const idn = normalizeVoiceIdentity(charOrNode);
+  if (idn.reuseVoiceFrom) {
+    return [
+      '图底横向细节条（换装造型，高度≤画面6%）：仅沿用第一套造型同一条声纹波形/频谱可视化图形（非文字视觉锚），不重复渲染音色速览标签，全图零文字（no text at all in this wardrobe variant）。',
+    ];
+  }
+  const label = idn.voiceDescriptionLabel || '<voiceDescriptionLabel ≤8 English words>';
+  return [
+    `图底横向细节条（高度≤画面6%）：左侧声纹波形/频谱可视化图形（voiceprint waveform anchor, non-text visual anchor），右侧英文音色速览标签「${label}」——这是全图唯一允许入图的文字（the ONLY text allowed in the image），须清晰正确渲染于图底部。`,
+    '除图底条外无字无水印（全图零其他文字）：不标角色名/编号/视角名，不加水印/logo（no other text, no labels, no watermark）；完整 Voice Description 为纯文本交接，禁止渲染进图。',
+  ];
+}
+
+// ---------------------------------------------------------------------------
 // 2. Dubbing Instruction & Emotion Markup
 // ---------------------------------------------------------------------------
 
@@ -408,7 +525,7 @@ export function normalizeCharacterVoice(charOrNode = {}) {
   const characterId = cleanStr(charOrNode.characterId || charOrNode.id || d.characterId || d.id);
   const name = cleanStr(charOrNode.title || charOrNode.name || d.name || d.slotTag || characterId);
   const sample = validateVoiceSample({
-    voiceSampleUrl: d.voiceSampleUrl ?? d.refAudioPath ?? '',
+    voiceSampleUrl: d.voiceSampleUrl ?? d.voice_audio_url ?? d.voiceAudioUrl ?? d.refAudioPath ?? '',
     voiceSampleLabel: d.voiceSampleLabel ?? '',
     voiceSampleDurationSec: d.voiceSampleDurationSec ?? d.sampleDurationSec ?? null,
     format: d.voiceSampleFormat ?? '',
@@ -416,9 +533,11 @@ export function normalizeCharacterVoice(charOrNode = {}) {
   const dubbingConfig = normalizeDubbingInstruction(d.dubbingConfig ?? d.dubbingInstruction ?? d.defaultStyle ?? '');
   const dubbingInstruction = cleanStr(typeof d.dubbingInstruction === 'string' ? d.dubbingInstruction : '') || formatDubbingPromptText(dubbingConfig);
 
+  const identity = normalizeVoiceIdentity(d);
   return {
     characterId,
     name,
+    ...identity,
     voiceSampleUrl: sample.url,
     voiceSampleLabel: sample.label,
     voiceSampleFormat: sample.format,
@@ -537,6 +656,16 @@ export function syncVoiceBetweenCanvasAndSpec(nodes = [], episodeSpec = {}) {
     if (nodeDub) c.dubbingInstruction = nodeDub;
     else if (specDub) n.data.dubbingInstruction = specDub;
 
+    for (const f of ['voiceDescription','voiceDescriptionLabel','waveformAnchor','reuseVoiceFrom','voice_audio_url','voice_audio_name','voiceId','ttsVoiceId']) {
+      const nv = cleanStr(n.data[f]);
+      const sv = cleanStr(c[f]);
+      if (nv) c[f] = nv;
+      else if (sv) n.data[f] = sv;
+    }
+    if (cleanStr(c.voice_audio_url) && !cleanStr(c.voiceSampleUrl)) {
+      c.voiceSampleUrl = cleanStr(c.voice_audio_url);
+      c.refAudioPath = cleanStr(c.voice_audio_url);
+    }
     if (n.data.dubbingConfig) c.dubbingConfig = n.data.dubbingConfig;
     else if (c.dubbingConfig) n.data.dubbingConfig = c.dubbingConfig;
 
@@ -593,6 +722,21 @@ export function syncVoiceBetweenCanvasAndSpec(nodes = [], episodeSpec = {}) {
         n.data.boundSampleUrl = s.boundSampleUrl;
         n.data.boundSampleLabel = s.boundSampleLabel;
       }
+      if (char) {
+        const refUrl = cleanStr(char.voice_audio_url || char.voiceSampleUrl);
+        if (refUrl && !cleanStr(s.voice_audio_url)) {
+          s.voice_audio_url = refUrl;
+          s.voice_audio_name = cleanStr(char.voice_audio_name);
+          n.data.voice_audio_url = s.voice_audio_url;
+          n.data.voice_audio_name = s.voice_audio_name;
+        }
+        const ttsId = cleanStr(char.voiceId || char.ttsVoiceId);
+        if (ttsId && !cleanStr(s.ttsVoiceId)) {
+          s.ttsVoiceId = ttsId;
+          if (!cleanStr(s.voiceId)) s.voiceId = ttsId;
+          n.data.ttsVoiceId = ttsId;
+        }
+      }
     }
     syncedShots += 1;
   }
@@ -636,6 +780,13 @@ export function buildVoiceDubbingQueueTask(shotInput = {}, characterInput = {}) 
       speakerId: shot.speakerId || char.characterId,
       voiceSampleUrl: shot.boundSampleUrl || char.voiceSampleUrl,
       voiceSampleLabel: shot.boundSampleLabel || char.voiceSampleLabel,
+      voice_audio_url: char.voice_audio_url || shot.boundSampleUrl || '',
+      voice_audio_name: char.voice_audio_name || '',
+      referenceAudioUrls: [char.voice_audio_url || shot.boundSampleUrl].filter(Boolean),
+      voiceId: char.voiceId || '',
+      ttsVoiceId: char.ttsVoiceId || char.voiceId || '',
+      voiceDescription: char.voiceDescription || '',
+      voiceDescriptionLabel: char.voiceDescriptionLabel || '',
       emotionMarkup: shot.emotionMarkup,
       targetDurationSec: shot.shotDurationSec,
     },
@@ -665,7 +816,28 @@ export function runVoiceQc(input = {}) {
   const addIssue = (issue) => issues.push(issue);
 
   for (const c of characters) {
-    if (c.availability === 'missing') {
+    const identityCheck = validateVoiceIdentity(c, { production: Boolean(input.production) });
+    for (const msg of identityCheck.errors) {
+      addIssue({
+        code: 'VOICE_STRIP_INVALID',
+        severity: 'error',
+        scope: 'character',
+        characterId: c.characterId,
+        shotId: null,
+        message: `角色「${c.name || c.characterId}」${msg}`,
+      });
+    }
+    if (!c.hasReferenceAudio && !c.hasTtsVoiceId) {
+      addIssue({
+        code: 'VOICE_IDENTITY_UNLOCKED',
+        severity: 'warn',
+        scope: 'character',
+        characterId: c.characterId,
+        shotId: null,
+        message: `角色「${c.name || c.characterId}」无参考音频且无 TTS 音频 ID，声线未锁定`,
+      });
+    }
+    if (c.availability === 'missing' && !c.hasTtsVoiceId) {
       addIssue({
         code: 'VOICE_SAMPLE_MISSING',
         severity: 'warn',
@@ -751,7 +923,7 @@ export function runVoiceQc(input = {}) {
         shotIssues.push(issue);
       }
 
-      if (s.speakerId && !effectiveSampleUrl) {
+      if (s.speakerId && !effectiveSampleUrl && !(char && char.hasTtsVoiceId)) {
         const alreadyWarnedChar = issues.some(
           (it) => it.code === 'VOICE_SAMPLE_MISSING' && it.characterId === s.speakerId
         );
