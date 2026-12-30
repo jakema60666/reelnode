@@ -31,6 +31,10 @@ import {
   validateReferenceOrderSlots,
   hasRealReferenceBinding,
 } from '../src/core/tailFrameRelay.js';
+import {
+  triageReworkFailure,
+  classifyReworkIssueLayer,
+} from '../src/core/reviewRework.js';
 
 export const ALLOWED_INBOX_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav',
@@ -907,12 +911,20 @@ export function formatClipboardPrompt({
   return lines.filter(Boolean).join('\n');
 }
 
+export function buildBridgeDispatchParams({ ext = 'png', cameraSpecs = '', params = null } = {}) {
+  return {
+    expectedExt: ext,
+    cameraSpecs,
+    ...(params && typeof params === 'object' ? params : {}),
+  };
+}
+
 /**
  * 统一编译/附加契约/槽位校验管线（单一事实源）：
  *   rawPrompt -> (optional protocolPromptCompiler / huobaoPrompt) -> applyBridgePromptContracts (仅1次)
  *   -> finalPrompt -> sanitizeReport (只读) + validateReferenceOrderSlots (硬阻断，无供应商白名单)
  */
-export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = 'nano-banana-3-web', ext = 'png') {
+export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = 'nano-banana-3-web', ext = 'png', opts = {}) {
   const entityTags = Array.isArray(payload.entityTags)
     ? payload.entityTags.map((t) => String(t).trim()).filter(Boolean)
     : [];
@@ -1093,6 +1105,20 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         sanitizeReport,
       };
     }
+    // Never trust client-supplied role='user' alone: require server-side verification flag passed via opts
+    // after verifying independent credential or same-origin human review intent in the HTTP route.
+    if (!opts || opts.humanConfirmationVerified !== true) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'TAIL_FRAME_HUMAN_PROOF_REQUIRED',
+        code: 'TAIL_FRAME_HUMAN_PROOF_REQUIRED',
+        message: '尾帧接力的人工确认必须经服务端独立凭据或同源人工意图校验（拒绝请求体自报 role=user）',
+        finalPrompt,
+        rawPrompt,
+        sanitizeReport,
+      };
+    }
     const candidateFrame = relayInput?.tailFrame || payload.tailFrame || null;
     const isRealTailFrame = hasRealReferenceBinding(candidateFrame);
     if (!isRealTailFrame) {
@@ -1106,6 +1132,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
           confirmation: {
             role: 'user',
             confirmed: true,
+            humanConfirmationVerified: true,
             confirmedBy: confirmation.confirmedBy || null,
             confirmedAt: confirmation.confirmedAt || null,
           },
@@ -1116,7 +1143,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
           status: 400,
           error: 'TAIL_FRAME_MISSING',
           code: 'TAIL_FRAME_MISSING',
-          message: '已确认启用尾帧接力，但缺少真实尾帧附件（id/path/url），已阻断派发且未伪造尾帧',
+          message: '已确认启用尾帧接力，但缺少真实尾帧定位符（path/url/mediaUrl/relPath/uri/outputPath），已阻断派发且未伪造尾帧',
           finalPrompt,
           rawPrompt,
           sanitizeReport,
@@ -1129,6 +1156,11 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         ...(candidateFrame.id ? { id: String(candidateFrame.id).trim() } : {}),
         ...(candidateFrame.path ? { path: String(candidateFrame.path).trim() } : {}),
         ...(candidateFrame.url ? { url: String(candidateFrame.url).trim() } : {}),
+        ...(candidateFrame.uri ? { uri: String(candidateFrame.uri).trim() } : {}),
+        ...(candidateFrame.mediaUrl ? { mediaUrl: String(candidateFrame.mediaUrl).trim() } : {}),
+        ...(candidateFrame.relPath ? { relPath: String(candidateFrame.relPath).trim() } : {}),
+        ...(candidateFrame.outputPath ? { outputPath: String(candidateFrame.outputPath).trim() } : {}),
+        ...(candidateFrame.sha256 ? { sha256: String(candidateFrame.sha256).trim() } : {}),
         name: String(candidateFrame.name || '上一段真实尾帧').trim(),
       };
       const baseOrder = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
@@ -1137,7 +1169,10 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         && (
           (tailEntry.path && entry.path === tailEntry.path)
           || (tailEntry.url && entry.url === tailEntry.url)
-          || (tailEntry.id && entry.id === tailEntry.id)
+          || (tailEntry.uri && entry.uri === tailEntry.uri)
+          || (tailEntry.mediaUrl && entry.mediaUrl === tailEntry.mediaUrl)
+          || (tailEntry.relPath && entry.relPath === tailEntry.relPath)
+          || (tailEntry.outputPath && entry.outputPath === tailEntry.outputPath)
         ));
       if (!alreadyBound) baseOrder.unshift(tailEntry);
       effectiveRawOrder = baseOrder;
@@ -1151,6 +1186,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         confirmation: {
           role: 'user',
           confirmed: true,
+          humanConfirmationVerified: true,
           confirmedBy: confirmation.confirmedBy || null,
           confirmedAt: confirmation.confirmedAt || null,
         },
@@ -1300,6 +1336,7 @@ export function upsertBridgeAccount(dataDir, input = {}) {
   const checked = validateAccountSlot(input);
   if (!checked.ok) return checked;
   const state = listBridgeAccounts(dataDir);
+  if (!state.ok) return state;
   const idx = state.accounts.findIndex((a) => a.id === checked.account.id);
   if (idx >= 0) {
     state.accounts[idx] = { ...state.accounts[idx], ...checked.account };
@@ -1322,6 +1359,7 @@ export function upsertBridgeAccount(dataDir, input = {}) {
 
 export function setActiveBridgeAccount(dataDir, accountId) {
   const state = listBridgeAccounts(dataDir);
+  if (!state.ok) return state;
   const found = state.accounts.find((a) => a.id === accountId);
   if (!found) return { ok: false, error: `UNKNOWN_ACCOUNT:${accountId}` };
   saveAccountsState(dataDir, { activeAccountId: found.id, accounts: state.accounts });
@@ -1345,7 +1383,7 @@ export function buildAccountRoutedUrl(baseUrl, authUserIndex = 0, providerId = '
   return parsed.toString();
 }
 
-export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = process.env) {
+export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = process.env, opts = {}) {
   const dirs = getBridgeDirs(dataDir, projectId);
   if (!dirs.ok) return dirs;
 
@@ -1402,7 +1440,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   const targetId = String(payload.targetId || nodeCheck.value).trim();
   const basisHash = String(payload.basisHash ?? payload.preview?.basisHash ?? '').trim();
 
-  const prepared = prepareBridgeDispatchPrompt(payload, resolved.providerId, ext);
+  const prepared = prepareBridgeDispatchPrompt(payload, resolved.providerId, ext, opts);
   if (!prepared.ok) {
     return prepared;
   }
@@ -1425,11 +1463,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     tailFrameRelay,
   } = prepared;
 
-  const params = {
-    expectedExt: ext,
-    cameraSpecs,
-    ...(payload.params && typeof payload.params === 'object' ? payload.params : {}),
-  };
+  const params = buildBridgeDispatchParams({ ext, cameraSpecs, params: payload.params });
   const inputHash = payload.inputHash
     ? String(payload.inputHash).trim()
     : computeInputHash({
@@ -1677,7 +1711,8 @@ export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
 
   const scanLockResult = withReceiptsLockSync(dataDir, dirs.projectId, () => {
     const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
-    let ledger = ledgerLoaded.ok ? ledgerLoaded.ledger : createReceiptLedger();
+    if (!ledgerLoaded.ok) return ledgerLoaded;
+    let ledger = ledgerLoaded.ledger;
     let ledgerDirty = false;
 
     for (const entry of fs.readdirSync(dirs.inboxDir)) {
@@ -1867,7 +1902,8 @@ export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
     }
 
     if (ledgerDirty) {
-      saveReceiptsLedger(dataDir, dirs.projectId, ledger);
+      const saved = saveReceiptsLedger(dataDir, dirs.projectId, ledger);
+      if (saved && !saved.ok) return saved;
     }
     return { ok: true };
   });
@@ -1943,7 +1979,9 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
           };
         }
         const ext = String(j.expectedExt || resolved.meta.defaultExt || 'png').replace(/^\./, '').toLowerCase();
-        const prepared = prepareBridgeDispatchPrompt(j, resolved.providerId, ext);
+        const prepared = prepareBridgeDispatchPrompt(j, resolved.providerId, ext, {
+          humanConfirmationVerified: options.humanConfirmationVerified === true,
+        });
         if (!prepared.ok) {
           return {
             ...prepared,
@@ -1953,6 +1991,11 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
             results: [],
           };
         }
+        const batchParams = buildBridgeDispatchParams({
+          ext,
+          cameraSpecs: prepared.cameraSpecs,
+          params: j.params,
+        });
         const inputHash = j.inputHash
           ? String(j.inputHash).trim()
           : computeInputHash({
@@ -1962,7 +2005,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
               protocol: 'web_bridge',
               basisHash,
               references: prepared.references,
-              params: j.params && typeof j.params === 'object' ? j.params : {},
+              params: batchParams,
               ...(prepared.explicitReferenceOrder || prepared.referenceOrder.length > 0 ? { referenceOrder: prepared.referenceOrder } : {}),
             });
         computedTargets.push({
@@ -2005,6 +2048,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
   let duplicateCount = 0;
   for (const jobPayload of jobs) {
     const accState = listBridgeAccounts(dataDir);
+    if (!accState.ok) return accState;
     const picked = selectNextAvailableAccount(accState.accounts, strategy);
     if (!picked.ok) {
       return {
@@ -2020,11 +2064,15 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
       dataDir,
       projectId,
       { ...jobPayload, accountId: jobPayload.accountId || picked.account.id },
-      env
+      env,
+      { humanConfirmationVerified: options.humanConfirmationVerified === true }
     );
     if (!res.ok) {
       return {
         ok: false,
+        ...(Number.isInteger(res.status) ? { status: res.status } : {}),
+        ...(res.code ? { code: res.code } : {}),
+        ...(res.message ? { message: res.message } : {}),
         error: res.error,
         dispatchedCount,
         duplicateCount,
@@ -2087,8 +2135,8 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
 /**
  * 异步包装器：通过 Promise 队列互斥锁 + 非阻塞文件锁执行（零 Atomics.wait）。
  */
-export async function dispatchBridgeJobAsync(dataDir, projectId, payload = {}, env = process.env) {
-  return withReceiptsLockAsync(dataDir, projectId, () => dispatchBridgeJob(dataDir, projectId, payload, env));
+export async function dispatchBridgeJobAsync(dataDir, projectId, payload = {}, env = process.env, opts = {}) {
+  return withReceiptsLockAsync(dataDir, projectId, () => dispatchBridgeJob(dataDir, projectId, payload, env, opts));
 }
 
 export async function settleBridgeReceiptAsync(dataDir, projectId, receiptId, payload = {}) {
@@ -2101,4 +2149,131 @@ export async function scanBridgeInboxAsync(dataDir, store, projectId, options = 
 
 export async function dispatchBridgeBatchAsync(dataDir, projectId, jobs = [], options = {}, env = process.env) {
   return withReceiptsLockAsync(dataDir, projectId, () => dispatchBridgeBatch(dataDir, projectId, jobs, options, env));
+}
+
+/**
+ * R101C 接线入口（供 server/index.mjs 路由调用，fail-closed、脱敏、真正走异步锁）：
+ * 所有涉及人工确认的操作均只信任 opts.humanConfirmationVerified === true（严禁从请求体透传）。
+ */
+export async function handleBridgeRecoveryPlan(dataDir, projectId, jobId) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ok: false, status: 400, error: dirs.error };
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return { ok: false, status: 400, error: jobCheck.error };
+  return withReceiptsLockAsync(dataDir, dirs.projectId, () => {
+    const plan = planBridgeRecovery(dataDir, dirs.projectId, jobCheck.value);
+    if (!plan.ok) return { ...plan, status: plan.status || 400 };
+    return { ...plan, status: 200, projectId: dirs.projectId, jobId: jobCheck.value };
+  });
+}
+
+export async function handleBridgeExternalHandle(dataDir, projectId, jobId, payload = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ok: false, status: 400, error: dirs.error };
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return { ok: false, status: 400, error: jobCheck.error };
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, status: 400, error: 'INVALID_HANDLE_PAYLOAD' };
+  }
+  const hasAny = Boolean(
+    (payload.externalTaskUrl && String(payload.externalTaskUrl).trim())
+    || (payload.externalHandle && String(payload.externalHandle).trim())
+    || (payload.externalTaskId && String(payload.externalTaskId).trim())
+  );
+  if (!hasAny) {
+    return { ok: false, status: 400, error: 'EXTERNAL_HANDLE_REQUIRED' };
+  }
+  return withReceiptsLockAsync(dataDir, dirs.projectId, () =>
+    recordBridgeExternalHandle(dataDir, dirs.projectId, jobCheck.value, payload)
+  );
+}
+
+export async function handleBridgeDownloadExpired(dataDir, projectId, jobId, payload = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ok: false, status: 400, error: dirs.error };
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return { ok: false, status: 400, error: jobCheck.error };
+  return withReceiptsLockAsync(dataDir, dirs.projectId, () =>
+    markBridgeDownloadExpired(dataDir, dirs.projectId, jobCheck.value, payload && typeof payload === 'object' ? payload : {})
+  );
+}
+
+export function handleBridgeTaskLogRead(dataDir, projectId, jobId) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ok: false, status: 400, error: dirs.error };
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return { ok: false, status: 400, error: jobCheck.error };
+  const res = readBridgeTaskLog(dataDir, dirs.projectId, jobCheck.value);
+  return res.ok ? { ...res, status: 200, projectId: dirs.projectId, jobId: jobCheck.value } : { ...res, status: 400 };
+}
+
+export function handleBridgeTaskLogAppend(dataDir, projectId, jobId, entry = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ok: false, status: 400, error: dirs.error };
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return { ok: false, status: 400, error: jobCheck.error };
+  if (!entry || typeof entry !== 'object') {
+    return { ok: false, status: 400, error: 'INVALID_LOG_ENTRY' };
+  }
+  const res = appendBridgeTaskLog(dataDir, dirs.projectId, jobCheck.value, entry);
+  return res.ok ? { ...res, status: 201, projectId: dirs.projectId, jobId: jobCheck.value } : { ...res, status: 400 };
+}
+
+export async function handleBridgeInboxUpload(dataDir, projectId, filename, contentBufferOrBase64, options = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return { ok: false, status: 400, error: dirs.error };
+  const fileCheck = assertSafeSegment(filename, 'filename');
+  if (!fileCheck.ok) return { ok: false, status: 400, error: fileCheck.error };
+  let buf;
+  if (Buffer.isBuffer(contentBufferOrBase64)) {
+    buf = contentBufferOrBase64;
+  } else if (typeof contentBufferOrBase64 === 'string') {
+    const cleanB64 = contentBufferOrBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!cleanB64) return { ok: false, status: 400, error: 'EMPTY_INBOX_CONTENT' };
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64) || cleanB64.length % 4 !== 0) {
+      return { ok: false, status: 400, error: 'INVALID_BASE64_CONTENT' };
+    }
+    buf = Buffer.from(cleanB64, 'base64');
+  } else {
+    return { ok: false, status: 400, error: 'INVALID_INBOX_CONTENT' };
+  }
+  if (!buf || buf.length === 0) {
+    return { ok: false, status: 400, error: 'EMPTY_INBOX_CONTENT' };
+  }
+  return withReceiptsLockAsync(dataDir, dirs.projectId, () =>
+    writeBridgeInboxFile(dataDir, dirs.projectId, fileCheck.value, buf, options && typeof options === 'object' ? options : {})
+  );
+}
+
+export async function handleBridgeReleaseReceiptAsync(dataDir, projectId, receiptId, payload = {}, opts = {}) {
+  if (!opts || opts.humanConfirmationVerified !== true) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'HUMAN_PROOF_REQUIRED',
+      code: 'HUMAN_PROOF_REQUIRED',
+      message: '人工释放/核销 receipt 必须经服务端独立人工凭据或同源人工意图校验',
+    };
+  }
+  return withReceiptsLockAsync(dataDir, projectId, () =>
+    settleBridgeReceipt(dataDir, projectId, receiptId, payload && typeof payload === 'object' ? payload : {})
+  );
+}
+
+export function handleReworkTriage(payload = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, status: 400, error: 'INVALID_TRIAGE_PAYLOAD' };
+  }
+  const issueType = String(payload.issueType ?? payload.symptom ?? '').trim();
+  if (!issueType) {
+    return { ok: false, status: 400, error: 'ISSUE_TYPE_REQUIRED' };
+  }
+  const layer = classifyReworkIssueLayer(issueType);
+  const triage = triageReworkFailure({ ...payload, issueType });
+  return {
+    ok: true,
+    status: 200,
+    layer,
+    triage,
+  };
 }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, readJsonStrictSync } from './securityR2.mjs';
 import { WEB_BRIDGE_REGISTRY } from './videoRegistry.mjs';
 
 export const SLOT_ROLE_ORDER = Object.freeze([
@@ -181,7 +181,7 @@ export function loadConsistencyState(dataDir, projectId = 'default') {
     };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const parsed = readJsonStrictSync(loc.filePath);
     return {
       ok: true,
       projectId: loc.projectId,
@@ -193,12 +193,14 @@ export function loadConsistencyState(dataDir, projectId = 'default') {
         qaHistory: Array.isArray(parsed.qaHistory) ? parsed.qaHistory : [],
       },
     };
-  } catch {
+  } catch (err) {
     return {
-      ok: true,
+      ok: false,
+      status: err.statusCode || 500,
+      code: err.code || 'CORRUPT_JSON',
       projectId: loc.projectId,
-      corruptedRecovered: true,
-      state: { version: '1.0.0', projectId: loc.projectId, characters: {}, scenes: {}, qaHistory: [] },
+      error: err.message,
+      backupPath: err.backupPath,
     };
   }
 }

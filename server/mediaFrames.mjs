@@ -6,6 +6,7 @@ import { detectSystemBinary } from './core.mjs';
 import {
   assertSafeSegment,
   checkSymlinkEscape,
+  readJsonStrictSync,
   resolveSafeMediaRealpath,
   resolveTrustedMediaBinary,
   hasUntrustedExplicitBinary,
@@ -53,7 +54,7 @@ export function loadTailFrameRelays(dataDir, projectId = 'default') {
     return { ok: true, projectId: loc.projectId, filePath: loc.filePath, state: defaultRelayLedger(loc.projectId) };
   }
   try {
-    const raw = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const raw = readJsonStrictSync(loc.filePath);
     const base = defaultRelayLedger(loc.projectId);
     return {
       ok: true,
@@ -68,8 +69,16 @@ export function loadTailFrameRelays(dataDir, projectId = 'default') {
         history: Array.isArray(raw?.history) ? raw.history : [],
       },
     };
-  } catch {
-    return { ok: true, projectId: loc.projectId, filePath: loc.filePath, state: defaultRelayLedger(loc.projectId) };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err.statusCode || 500,
+      code: err.code || 'CORRUPT_JSON',
+      projectId: loc.projectId,
+      filePath: loc.filePath,
+      error: err.message,
+      backupPath: err.backupPath,
+    };
   }
 }
 

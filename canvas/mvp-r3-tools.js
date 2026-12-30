@@ -4,6 +4,10 @@ function openR3Modal(mode, imgNode) {
   r3Mode = { mode, imgNode };
   const title = document.getElementById('r3ModalTitle');
   const body = document.getElementById('r3ModalBody');
+  const applyBtn = document.getElementById('btnApplyR3');
+  if (applyBtn) {
+    applyBtn.textContent = mode === 'webbridge' ? '仅测试·模拟（不写入数据）' : '应用并生成子节点';
+  }
   document.getElementById('r3Modal').classList.add('open');
 
   if (mode === 'director3d') {

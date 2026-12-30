@@ -649,10 +649,36 @@ test('P1-8: tailFrameRelay user-only gate wired into webBridge & canvas mvp-refe
     assert.equal(unconfDirect.status, 403);
     assert.equal(unconfDirect.error, 'TAIL_FRAME_CONFIRMATION_REQUIRED');
 
-    // 2. Confirmed user but missing real tail frame -> BLOCKED 400 (never fabricates fake frame)
-    const missing = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
+    // 2. Contract updated (R101 P0-1): self-reported confirmation.role === 'user' WITHOUT independent
+    // human credential MUST be rejected 403 TAIL_FRAME_HUMAN_PROOF_REQUIRED.
+    const missingNoProof = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
       method: 'POST',
       headers: srv.headers,
+      body: JSON.stringify({
+        projectId: 'proj_p18',
+        nodeId: 'n_t2',
+        providerId: 'flow-veo-web',
+        kind: 'video',
+        prompt: '续写镜头',
+        tailFrameRelay: {
+          enabled: true,
+          confirmation: { role: 'user', confirmed: true, confirmedBy: 'director' },
+        },
+      }),
+    });
+    assert.equal(missingNoProof.status, 403);
+    const jMissingNoProof = await missingNoProof.json();
+    assert.equal(jMissingNoProof.error, 'TAIL_FRAME_HUMAN_PROOF_REQUIRED');
+
+    // 2b. With independent human confirmation code credential, missing real tail frame -> BLOCKED 400 (never fabricates fake frame)
+    const humanCodePath = path.join(tmpDir, '.human-review-code');
+    const readHumanCode = () => fs.readFileSync(humanCodePath, 'utf-8').trim();
+    const missing = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
+      method: 'POST',
+      headers: {
+        ...srv.headers,
+        'x-reelnode-human-confirmation': readHumanCode(),
+      },
       body: JSON.stringify({
         projectId: 'proj_p18',
         nodeId: 'n_t2',
@@ -669,7 +695,7 @@ test('P1-8: tailFrameRelay user-only gate wired into webBridge & canvas mvp-refe
     const jMissing = await missing.json();
     assert.equal(jMissing.error, 'TAIL_FRAME_MISSING');
 
-    // 3. Confirmed user + allowFallback -> explicit degrade without fabricating tail frame
+    // 3. Confirmed user + allowFallback -> explicit degrade without fabricating tail frame (direct call passes verified opt)
     const degraded = dispatchBridgeJob(tmpDir, 'proj_p18', {
       nodeId: 'n_t2b',
       providerId: 'flow-veo-web',
@@ -680,7 +706,7 @@ test('P1-8: tailFrameRelay user-only gate wired into webBridge & canvas mvp-refe
         allowFallback: true,
         confirmation: { role: 'user', confirmed: true, confirmedBy: 'director' },
       },
-    });
+    }, process.env, { humanConfirmationVerified: true });
     assert.equal(degraded.ok, true);
     assert.equal(degraded.tailFrameRelay.status, 'degraded_missing_frame');
     assert.equal(degraded.referenceOrder.length, 0);
@@ -707,7 +733,10 @@ test('P1-8: tailFrameRelay user-only gate wired into webBridge & canvas mvp-refe
 
     const okResp = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
       method: 'POST',
-      headers: srv.headers,
+      headers: {
+        ...srv.headers,
+        'x-reelnode-human-confirmation': readHumanCode(),
+      },
       body: JSON.stringify({ ...builtPayload, providerId: 'flow-veo-web' }),
     });
     assert.equal(okResp.status, 200);

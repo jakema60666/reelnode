@@ -1080,7 +1080,11 @@ test('P1-6: archive import keeps old state.projectId and state.nodes when GET /a
     assert.ok(impInput, 'archiveFileInput must be created by bindEvents');
     impInput.files = [new Blob(['fake-zip'], { type: 'application/zip' })];
     impInput.dispatchEvent({ type: 'change', target: impInput });
-    await new Promise((r) => setTimeout(r, 120));
+    // Wait deterministically for async POST import -> GET project -> toast under parallel test load
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && (srv.requests.length < 2 || ctx.toasts.length === 0)) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
 
     assert.equal(srv.requests.length, 2, `expected POST import + GET project, got: ${JSON.stringify(srv.requests.map((r) => `${r.method} ${r.pathname}`))}, fetchCalls=${JSON.stringify(ctx.fetchCalls.map((c) => c.url))}, toasts=${JSON.stringify(ctx.toasts)}`);
     assert.equal(ctx.eval('state.projectId'), 'proj_old', 'projectId must stay unchanged on GET failure');

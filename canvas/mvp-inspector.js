@@ -74,7 +74,7 @@ function logActivity(msg, level = 'info') {
 function renderActivityLogs() {
   const list = document.getElementById('activityList');
   if (!list) return;
-  list.innerHTML = activityLogs.map(l => `<div class="activity-item ${l.level}"><span style="font-family:var(--font-mono);opacity:0.65;">[${l.time}]</span> ${escapeHtml(l.msg)}</div>`).join('');
+  list.innerHTML = activityLogs.map(l => `<div class="activity-item ${escapeAttr(l.level)}"><span style="font-family:var(--font-mono);opacity:0.65;">[${escapeHtml(l.time)}]</span> ${escapeHtml(l.msg)}</div>`).join('');
 }
 
 function computeProjectCost() {
@@ -129,9 +129,9 @@ function renderInspector() {
         ${subjectVault.map((e, i) => `
           <div class="entity-card">
             <div style="overflow:hidden;">
-              <div style="font-size:11.5px;font-weight:600;color:var(--text-primary);">@${escapeHtml(e.tag)} <span class="node-badge">${e.kind}</span></div>
+              <div style="font-size:11.5px;font-weight:600;color:var(--text-primary);">@${escapeHtml(e.tag)} <span class="node-badge">${escapeHtml(e.kind)}</span></div>
               <div style="font-size:10px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(e.descriptor)}</div>
-              <div style="font-size:9.5px;color:${e.hasRef ? '#34d399' : '#fcd34d'};">${e.hasRef ? '✓ 已绑定参考图' : '⚠ 缺少参考图'}${e.voice ? ' · 音色 ' + e.voice : ''}</div>
+              <div style="font-size:9.5px;color:${e.hasRef ? '#34d399' : '#fcd34d'};">${e.hasRef ? '✓ 已绑定参考图' : '⚠ 缺少参考图'}${e.voice ? ' · 音色 ' + escapeHtml(e.voice) : ''}</div>
             </div>
             <button class="btn btn-sm" data-attach="${i}">挂载</button>
           </div>
@@ -192,7 +192,7 @@ function renderInspector() {
       <div class="insp-card">
         <div class="insp-title"><span>内置 MCP 控制器工具</span><span class="node-badge">v2.3</span></div>
         <div style="font-size:10px;color:var(--text-secondary);line-height:1.45;">桌面端 <code>server/mcp.mjs</code> 暴露以下工具供 Muse / agy / Claude / Codex 调用：</div>
-        <div class="chips">${MCP_TOOL_LIST.map(t => `<span class="node-badge" style="font-family:var(--font-mono);">${t}</span>`).join('')}</div>
+        <div class="chips">${MCP_TOOL_LIST.map(t => `<span class="node-badge" style="font-family:var(--font-mono);">${escapeHtml(t)}</span>`).join('')}</div>
       </div>
     `;
     body.querySelector('#btnTplRainy').addEventListener('click', () => { loadStarterTemplate('rainy'); });
@@ -220,7 +220,7 @@ function renderInspector() {
 
   body.innerHTML = `
     <div class="insp-card">
-      <div class="insp-title"><span>${escapeHtml(sel.title)}</span><span class="node-badge">${NODE_META[sel.type].label}</span></div>
+      <div class="insp-title"><span>${escapeHtml(sel.title)}</span><span class="node-badge">${escapeHtml(NODE_META[sel.type].label)}</span></div>
       <div class="take-bar">
         <button class="node-icon-btn" id="btnTakePrev" title="上一版 Take">◀</button>
         <span>Take ${takeIdx + 1} / ${sel.data.takes.length}</span>
@@ -232,8 +232,8 @@ function renderInspector() {
     <div class="insp-card">
       <div class="insp-title"><span>电影摄影机控制块</span></div>
       <div class="row">
-        <select class="select" id="camBody">${CAMERA_BODIES.map(b => `<option ${cameraConfig.body === b ? 'selected' : ''}>${b}</option>`).join('')}</select>
-        <select class="select" id="camLens">${CAMERA_LENSES.map(l => `<option ${cameraConfig.lens === l ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <select class="select" id="camBody">${CAMERA_BODIES.map(b => `<option ${cameraConfig.body === b ? 'selected' : ''}>${escapeHtml(b)}</option>`).join('')}</select>
+        <select class="select" id="camLens">${CAMERA_LENSES.map(l => `<option ${cameraConfig.lens === l ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select>
       </div>
       <div class="field-label">编译后提示词（锁定参数）</div>
       <div style="font-size:10.5px;color:var(--text-secondary);background:rgba(255,255,255,0.03);padding:6px;border-radius:5px;line-height:1.4;">${escapeHtml(compiled.compiled)}</div>
@@ -284,7 +284,7 @@ function renderInspector() {
       </select>
       <div class="row">
         <button class="btn btn-sm btn-primary" id="btnWbDispatch">打包并去网页生成</button>
-        <button class="btn btn-sm" id="btnWbSimIngest">模拟收片入轨</button>
+        <button class="btn btn-sm" id="btnWbSimIngest" title="仅用于界面测试演示，不会写入假 Take 或将节点标为已生成">仅测试·模拟收片</button>
       </div>
     </div>` : ''}
     ${sel.type === 'video' ? `
@@ -401,17 +401,11 @@ function renderInspector() {
   if (wbDisp) wbDisp.addEventListener('click', () => openR3Modal('webbridge', sel));
   const wbSim = body.querySelector('#btnWbSimIngest');
   if (wbSim) wbSim.addEventListener('click', () => {
-    pushHistory();
     const pid = sel.data.webProvider || (sel.type === 'image' ? 'nano-banana-3-web' : 'omni-flow-web');
     const pmeta = WEB_PROVIDERS[pid] || WEB_PROVIDERS['nano-banana-3-web'];
-    const jid = `wb_${Date.now().toString(36)}`;
-    if (!Array.isArray(sel.data.takes)) sel.data.takes = [];
-    const tid = `take_${jid}`;
-    sel.data.takes.push({ id: tid, label: `${pmeta.label.split('·')[0].trim()} 网页成片`, source: 'WEB_BRIDGE', filename: `${sel.id}__${jid}.${pmeta.ext}`, seed: tid });
-    sel.data.activeTakeId = tid;
-    sel.data.generated = true;
-    logActivity(`已模拟收片入轨：${sel.id}__${jid}.${pmeta.ext} → 「${sel.title}」`);
-    renderAll();
+    const msg = `[仅测试·模拟] 未写入假 Take，未变更节点「${sel.title}」的 generated 状态（真实收片请将文件放入 Watch Folder 并等待后端桥接入轨 · 目标格式 .${pmeta.ext}）`;
+    logActivity(msg, 'info');
+    if (typeof toast === 'function') toast(msg);
   });
   if (roi) roi.addEventListener('click', () => {
     pushHistory();

@@ -47,6 +47,10 @@ import {
   reclaimExpiredLeases,
   cancelQueueTask,
   retryQueueTask,
+  handleQueueExternalHandle,
+  handleQueueDownloadExpired,
+  handleQueueTaskLogRead,
+  handleQueueTaskLogAppend,
 } from './taskQueue.mjs';
 import { GraphEventBus } from './events.mjs';
 import {
@@ -126,6 +130,7 @@ import {
 } from './videoRegistry.mjs';
 import {
   dispatchBridgeJob,
+  dispatchBridgeJobAsync,
   listBridgeJobs,
   scanBridgeInbox,
   getBridgeReceipts,
@@ -135,10 +140,20 @@ import {
   upsertBridgeAccount,
   setActiveBridgeAccount,
   dispatchBridgeBatch,
+  dispatchBridgeBatchAsync,
+  handleBridgeRecoveryPlan,
+  handleBridgeExternalHandle,
+  handleBridgeDownloadExpired,
+  handleBridgeTaskLogRead,
+  handleBridgeTaskLogAppend,
+  handleBridgeInboxUpload,
+  handleBridgeReleaseReceiptAsync,
+  handleReworkTriage,
 } from './webBridge.mjs';
 import { buildGraphFromStory } from './storyImporter.mjs';
 import { parseScriptRequest, importScriptToProject } from './scriptImporter.mjs';
 import {
+  AGENT_RUNTIME_TOOLS,
   createAgentTask,
   seedAgentTasksFromProject,
   listAgentTasks,
@@ -147,6 +162,8 @@ import {
   submitAgentAsset,
   requestAgentReview,
   decideAgentReview,
+  getAgentTaskProjectId,
+  getAgentReviewProjectId,
   ensureHumanReviewCode,
   rotateHumanReviewCode,
   verifyHumanReviewCredential,
@@ -299,13 +316,14 @@ const mcpHandlers = {
   ...createAssetPoolMcpHandlers(config.dataDir),
   ...createOrchestratorMcpHandlers(config.dataDir),
   ...createTimelineMcpHandlers(config.dataDir),
-  ...createEpisodeRenderMcpHandlers(config.dataDir),
+  ...createEpisodeRenderMcpHandlers(config.dataDir, { eventBus }),
   ...createEpisodeQcMcpHandlers(config.dataDir),
   ...createEpisodeSpecMcpHandlers(config.dataDir),
   ...createH3McpHandlers(),
 };
 const distDir = path.resolve('dist');
 const activeResponses = new Set();
+const activeRenderJobs = new Map();
 
 function safeLockKey(scope, projectId = 'default') {
   const clean = String(projectId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
@@ -350,30 +368,6 @@ function hasCustomHeaderEvidence(req) {
 }
 
 const AGENT_REVIEW_DECISION_RE = /^\/api\/agent\/reviews\/([^/]+)\/decision$/;
-
-function isSameOriginHumanReviewIntent(req, url) {
-  if (req?.method !== 'POST') return false;
-  if (!url || !AGENT_REVIEW_DECISION_RE.test(url.pathname)) return false;
-  if (url.searchParams.has('token') || url.searchParams.has('access_token')) return false;
-  const rawIntent = req?.headers?.['x-reelnode-review-intent'];
-  if (typeof rawIntent !== 'string' || rawIntent !== 'human-decision') return false;
-  const reqOrigin = req?.headers?.origin;
-  if (!reqOrigin || typeof reqOrigin !== 'string') return false;
-  const hostHeader = String(req?.headers?.host || '').trim().toLowerCase();
-  if (!isTrustedHostHeader(hostHeader, trustedHosts)) return false;
-  const allowedOrigin = resolveCorsOrigin(reqOrigin, corsAllowlist);
-  if (!allowedOrigin) return false;
-  let originUrl;
-  try {
-    originUrl = new URL(reqOrigin);
-  } catch {
-    return false;
-  }
-  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
-  const originHost = originUrl.host.toLowerCase();
-  const inAllowlist = corsAllowlist instanceof Set && corsAllowlist.has(allowedOrigin);
-  return originHost === hostHeader || inAllowlist;
-}
 
 function serveStaticFile(res, targetPath, rootDir, extraHeaders = {}) {
   const normRoot = path.resolve(rootDir);
@@ -498,8 +492,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/') || url.pathname === '/mcp') {
-    const sameOriginHumanReview = isSameOriginHumanReviewIntent(req, url);
-    if (!isAuthorized(req, url) && !sameOriginHumanReview) {
+    if (!isAuthorized(req, url)) {
       return sendError(res, 401, 'Unauthorized');
     }
     // Non-Bearer requests (unauthenticated loopback mode) must pass Host + Origin + CSRF header checks.
@@ -644,7 +637,16 @@ const server = http.createServer(async (req, res) => {
       const out = await withProjectLock(lockDir, '_agent_runtime', () => {
         if (action === 'claim') return claimAgentTask(config.dataDir, taskId, body);
         if (action === 'progress') return reportAgentProgress(config.dataDir, taskId, body);
-        if (action === 'submit') return submitAgentAsset(config.dataDir, store, taskId, body);
+        if (action === 'submit') {
+          const targetProjectId = getAgentTaskProjectId(config.dataDir, taskId);
+          const pCheck = targetProjectId ? assertSafeSegment(targetProjectId) : { ok: false };
+          if (pCheck.ok && pCheck.value !== '_agent_runtime') {
+            return withProjectLock(lockDir, pCheck.value, () =>
+              submitAgentAsset(config.dataDir, store, taskId, body)
+            );
+          }
+          return submitAgentAsset(config.dataDir, store, taskId, body);
+        }
         return requestAgentReview(config.dataDir, taskId, body);
       });
       if (!out.ok) return sendJson(res, out.status || 400, out);
@@ -662,20 +664,27 @@ const server = http.createServer(async (req, res) => {
     try {
       const nodeId = decodeURIComponent(agentReviewMatch[1]);
       const body = await readJsonBody(req);
-      // Never trust client-supplied humanProof; verify independent credential or same-origin human review intent server-side.
+      // Never trust client-supplied humanProof or spoofable Origin/intent headers.
+      // Only independent human credentials (REELNODE_HUMAN_REVIEW_TOKEN or .human-review-code) qualify.
       const cred = verifyHumanReviewCredential(req.headers, config.dataDir, process.env);
-      const sameOriginHumanReview = isSameOriginHumanReviewIntent(req, url);
       const safeBody = {
         decision: body?.decision,
         feedback: body?.feedback,
         projectId: body?.projectId,
         reviewerId: body?.reviewerId,
         reviewerType: body?.reviewerType,
-        humanProof: cred.ok === true || sameOriginHumanReview,
+        humanProof: cred.ok === true,
       };
-      const out = await withProjectLock(lockDir, '_agent_runtime', () =>
-        decideAgentReview(config.dataDir, store, nodeId, safeBody)
-      );
+      const out = await withProjectLock(lockDir, '_agent_runtime', () => {
+        const targetProjectId = getAgentReviewProjectId(config.dataDir, nodeId, safeBody.projectId);
+        const pCheck = targetProjectId ? assertSafeSegment(targetProjectId) : { ok: false };
+        if (pCheck.ok && pCheck.value !== '_agent_runtime') {
+          return withProjectLock(lockDir, pCheck.value, () =>
+            decideAgentReview(config.dataDir, store, nodeId, safeBody)
+          );
+        }
+        return decideAgentReview(config.dataDir, store, nodeId, safeBody);
+      });
       if (!out.ok) return sendError(res, out.status || 400, out.error, out);
       if (String(safeBody.reviewerType || '').trim().toLowerCase() === 'human' && cred.ok === true && cred.mode === 'confirmation_code') {
         rotateHumanReviewCode(config.dataDir, process.env);
@@ -796,16 +805,22 @@ const server = http.createServer(async (req, res) => {
 
       let reviewOutcome = null;
       if (body.applyToReview && body.nodeId) {
-        reviewOutcome = await withProjectLock(lockDir, '_agent_runtime', () =>
-          decideAgentReview(config.dataDir, store, body.nodeId, {
+        reviewOutcome = await withProjectLock(lockDir, '_agent_runtime', () => {
+          const targetProjectId = getAgentReviewProjectId(config.dataDir, body.nodeId, projectId);
+          const pCheck = targetProjectId ? assertSafeSegment(targetProjectId) : { ok: false };
+          const invoke = () => decideAgentReview(config.dataDir, store, body.nodeId, {
             projectId,
             decision: result.verdict === 'PASS' ? 'approve' : 'reject',
             feedback: result.reworkFeedback || 'Continuity QA passed against master anchor',
             reviewerType: 'qa_agent',
             reviewerId: 'consistency-qa',
             humanProof: false,
-          })
-        );
+          });
+          if (pCheck.ok && pCheck.value !== '_agent_runtime') {
+            return withProjectLock(lockDir, pCheck.value, invoke);
+          }
+          return invoke();
+        });
         if (reviewOutcome?.ok && reviewOutcome.event) {
           eventBus.emit(reviewOutcome.event.projectId, reviewOutcome.event, String(req.headers['x-client-id'] || 'consistency-qa'));
         }
@@ -1047,14 +1062,18 @@ const server = http.createServer(async (req, res) => {
 
   // Cross-project Asset Library (角色库 / 场景库 / 风格板) + P5 Cross-Device Sync
   if (url.pathname === '/api/asset-library/sync' && req.method === 'GET') {
-    const sinceRaw = url.searchParams.get('since') ?? url.searchParams.get('sinceRevision') ?? '0';
-    const category = url.searchParams.get('category') || '';
-    const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || '';
-    return sendJson(res, 200, pullAssetLibrarySync(config.dataDir, {
-      sinceRevision: Number(sinceRaw) || 0,
-      category,
-      deviceId: String(deviceId || ''),
-    }));
+    try {
+      const sinceRaw = url.searchParams.get('since') ?? url.searchParams.get('sinceRevision') ?? '0';
+      const category = url.searchParams.get('category') || '';
+      const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || '';
+      return sendJson(res, 200, pullAssetLibrarySync(config.dataDir, {
+        sinceRevision: Number(sinceRaw) || 0,
+        category,
+        deviceId: String(deviceId || ''),
+      }));
+    } catch (err) {
+      return sendError(res, err.statusCode || 500, err.message, err.code ? { code: err.code } : {});
+    }
   }
   if (url.pathname === '/api/asset-library/sync/push' && req.method === 'POST') {
     try {
@@ -1086,12 +1105,16 @@ const server = http.createServer(async (req, res) => {
     }
   }
   if (url.pathname === '/api/asset-library/snapshot' && req.method === 'GET') {
-    const includeDeleted = url.searchParams.get('includeDeleted') === '1' || url.searchParams.get('includeDeleted') === 'true';
-    const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || 'server';
-    return sendJson(res, 200, exportAssetLibrarySnapshot(config.dataDir, {
-      includeDeleted,
-      deviceId: String(deviceId || 'server'),
-    }));
+    try {
+      const includeDeleted = url.searchParams.get('includeDeleted') === '1' || url.searchParams.get('includeDeleted') === 'true';
+      const deviceId = url.searchParams.get('deviceId') || req.headers['x-reelnode-device-id'] || 'server';
+      return sendJson(res, 200, exportAssetLibrarySnapshot(config.dataDir, {
+        includeDeleted,
+        deviceId: String(deviceId || 'server'),
+      }));
+    } catch (err) {
+      return sendError(res, err.statusCode || 500, err.message, err.code ? { code: err.code } : {});
+    }
   }
   if (url.pathname === '/api/asset-library/snapshot/import' && req.method === 'POST') {
     try {
@@ -1109,9 +1132,13 @@ const server = http.createServer(async (req, res) => {
     }
   }
   if (url.pathname === '/api/asset-library' && req.method === 'GET') {
-    const category = url.searchParams.get('category') || '';
-    const includeDeleted = url.searchParams.get('includeDeleted') === '1' || url.searchParams.get('includeDeleted') === 'true';
-    return sendJson(res, 200, listAssetLibrary(config.dataDir, category, { includeDeleted }));
+    try {
+      const category = url.searchParams.get('category') || '';
+      const includeDeleted = url.searchParams.get('includeDeleted') === '1' || url.searchParams.get('includeDeleted') === 'true';
+      return sendJson(res, 200, listAssetLibrary(config.dataDir, category, { includeDeleted }));
+    } catch (err) {
+      return sendError(res, err.statusCode || 500, err.message, err.code ? { code: err.code } : {});
+    }
   }
   if (url.pathname === '/api/asset-library' && req.method === 'POST') {
     try {
@@ -1251,41 +1278,44 @@ const server = http.createServer(async (req, res) => {
   }
   const qHeartbeatMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/heartbeat$/);
   if (qHeartbeatMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qHeartbeatMatch[1]);
     try {
+      const taskId = decodeURIComponent(qHeartbeatMatch[1]);
       const body = await readJsonBody(req);
       const out = await withProjectLock(lockDir, '_task_queue', () =>
         heartbeatQueueTask(config.dataDir, taskId, body || {})
       );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err.statusCode || 400, err.message, code ? { code } : {});
     }
   }
   const qCompleteMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/complete$/);
   if (qCompleteMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qCompleteMatch[1]);
     try {
+      const taskId = decodeURIComponent(qCompleteMatch[1]);
       const body = await readJsonBody(req);
       const out = await withProjectLock(lockDir, '_task_queue', () =>
         completeQueueTask(config.dataDir, taskId, body || {})
       );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err.statusCode || 400, err.message, code ? { code } : {});
     }
   }
   const qFailMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/fail$/);
   if (qFailMatch && req.method === 'POST') {
-    const taskId = decodeURIComponent(qFailMatch[1]);
     try {
+      const taskId = decodeURIComponent(qFailMatch[1]);
       const body = await readJsonBody(req);
       const out = await withProjectLock(lockDir, '_task_queue', () =>
         failQueueTask(config.dataDir, taskId, body || {})
       );
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err.statusCode || 400, err.message, code ? { code } : {});
     }
   }
   const qReleaseMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/release$/);
@@ -1314,6 +1344,59 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, out.status || (out.ok ? 200 : 400), out);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+  const qHandleMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/handle$/);
+  if (qHandleMatch && req.method === 'POST') {
+    try {
+      const taskId = decodeURIComponent(qHandleMatch[1]);
+      const body = await readJsonBody(req);
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        handleQueueExternalHandle(config.dataDir, taskId, body || {})
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+  const qDownloadExpiredMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/download-expired$/);
+  if (qDownloadExpiredMatch && req.method === 'POST') {
+    try {
+      const taskId = decodeURIComponent(qDownloadExpiredMatch[1]);
+      let body = {};
+      try { body = await readJsonBody(req); } catch { /* optional body */ }
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        handleQueueDownloadExpired(config.dataDir, taskId, body || {})
+      );
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+  const qLogsMatch = url.pathname.match(/^\/api\/queue\/([^/]+)\/logs$/);
+  if (qLogsMatch && req.method === 'GET') {
+    try {
+      const taskId = decodeURIComponent(qLogsMatch[1]);
+      const out = handleQueueTaskLogRead(config.dataDir, taskId);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+  if (qLogsMatch && req.method === 'POST') {
+    try {
+      const taskId = decodeURIComponent(qLogsMatch[1]);
+      const body = await readJsonBody(req);
+      const out = await withProjectLock(lockDir, '_task_queue', () =>
+        handleQueueTaskLogAppend(config.dataDir, taskId, body || {})
+      );
+      return sendJson(res, out.status || (out.ok ? 201 : 400), out);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
     }
   }
 
@@ -1345,22 +1428,82 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  const renderCancelMatch = url.pathname.match(/^\/api\/exports\/render-mp4\/([^/]+)\/cancel$/);
+  if (renderCancelMatch && req.method === 'POST') {
+    try {
+      const renderJobId = decodeURIComponent(renderCancelMatch[1]);
+      const entry = activeRenderJobs.get(renderJobId);
+      if (!entry) {
+        return sendError(res, 404, 'RENDER_JOB_NOT_FOUND', { renderJobId });
+      }
+      entry.controller.abort();
+      return sendJson(res, 200, {
+        ok: true,
+        status: 200,
+        renderJobId,
+        projectId: entry.projectId,
+        cancelled: true,
+      });
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err.statusCode || 400, err.message, code ? { code } : {});
+    }
+  }
+
   if (url.pathname === '/api/exports/render-mp4' && req.method === 'POST') {
+    let renderJobId = null;
+    let onResClose = null;
     try {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
+      const clientId = String(req.headers['x-client-id'] || 'renderer');
+      const rawJobId = String(body.renderJobId || `render_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      const jCheck = assertSafeSegment(rawJobId);
+      if (!jCheck.ok) {
+        return sendError(res, 400, 'INVALID_RENDER_JOB_ID', { detail: jCheck.error });
+      }
+      renderJobId = jCheck.value;
+      if (activeRenderJobs.has(renderJobId)) {
+        return sendError(res, 409, 'RENDER_JOB_ALREADY_RUNNING', { renderJobId });
+      }
+      const controller = new AbortController();
+      activeRenderJobs.set(renderJobId, { projectId, controller, startedAt: new Date().toISOString() });
+      onResClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.on('close', onResClose);
+
       const safeBody = { ...body };
       delete safeBody.ffmpegBin;
       delete safeBody.ffprobeBin;
+      delete safeBody.signal;
+      delete safeBody.onProgress;
       const out = await withProjectLock(lockDir, projectId, () =>
-        renderEpisodeMp4(config.dataDir, projectId, safeBody)
+        renderEpisodeMp4(config.dataDir, projectId, {
+          ...safeBody,
+          signal: controller.signal,
+          onProgress: (prog) => {
+            eventBus.emit(projectId, { op: 'render_episode_mp4_progress', renderJobId, ...prog }, clientId);
+          },
+        })
       );
       if (out.ok) {
-        eventBus.emit(projectId, { op: 'render_episode_mp4', output: out.relativePath, bytes: out.bytes }, String(req.headers['x-client-id'] || 'renderer'));
+        eventBus.emit(projectId, { op: 'render_episode_mp4', renderJobId, output: out.relativePath, bytes: out.bytes }, clientId);
+      } else if (out.cancelled) {
+        eventBus.emit(projectId, { op: 'render_episode_mp4_cancelled', renderJobId }, clientId);
       }
-      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+      if (!res.writableEnded && !res.destroyed) {
+        return sendJson(res, out.status || (out.ok ? 200 : 400), { ...out, renderJobId });
+      }
+      return;
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      if (!res.writableEnded && !res.destroyed) {
+        return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      }
+      return;
+    } finally {
+      if (onResClose) res.off('close', onResClose);
+      if (renderJobId) activeRenderJobs.delete(renderJobId);
     }
   }
 
@@ -2283,15 +2426,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/timeline/export' && req.method === 'GET') {
-    const projectId = url.searchParams.get('projectId') || null;
-    const out = listTimelineExportJobs(projectId, config.dataDir);
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    try {
+      const projectId = url.searchParams.get('projectId') || null;
+      const out = listTimelineExportJobs(projectId, config.dataDir);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      return sendError(res, err.statusCode || 500, err.message, err.code ? { code: err.code } : {});
+    }
   }
 
   if (url.pathname.startsWith('/api/timeline/export/') && req.method === 'GET') {
-    const jobId = decodeURIComponent(url.pathname.slice('/api/timeline/export/'.length));
-    const out = getTimelineExportJob(jobId, config.dataDir);
-    return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    try {
+      const jobId = decodeURIComponent(url.pathname.slice('/api/timeline/export/'.length));
+      const out = getTimelineExportJob(jobId, config.dataDir);
+      return sendJson(res, out.status || (out.ok ? 200 : 400), out);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 500), err.message, code ? { code } : {});
+    }
   }
 
   if (url.pathname === '/api/timeline/slice-windows' && req.method === 'POST') {
@@ -2399,14 +2551,22 @@ const server = http.createServer(async (req, res) => {
       const projCheck = assertSafeSegment(rawProjectId, 'projectId');
       if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
       const projectId = projCheck.value;
+      // Only trust server-side independent human credential verification (never body fields or spoofable headers).
+      const cred = verifyHumanReviewCredential(req.headers, config.dataDir, process.env);
+      const humanConfirmationVerified = cred.ok === true;
       const result = await withProjectLock(lockDir, projectId, () =>
         projectId === '_bridge_accounts'
-          ? dispatchBridgeJob(config.dataDir, projectId, body, process.env)
-          : withProjectLock(lockDir, '_bridge_accounts', () => dispatchBridgeJob(config.dataDir, projectId, body, process.env))
+          ? dispatchBridgeJobAsync(config.dataDir, projectId, body, process.env, { humanConfirmationVerified })
+          : withProjectLock(lockDir, '_bridge_accounts', () =>
+              dispatchBridgeJobAsync(config.dataDir, projectId, body, process.env, { humanConfirmationVerified })
+            )
       );
       if (!result.ok) {
         const status = Number.isInteger(result.status) && result.status >= 400 && result.status < 600 ? result.status : 400;
         return sendJson(res, status, result);
+      }
+      if (cred.ok === true && cred.mode === 'confirmation_code') {
+        rotateHumanReviewCode(config.dataDir, process.env);
       }
       if (result.status !== 'duplicate' && result.job) {
         eventBus.emit(projectId, { op: 'bridge_dispatch', jobId: result.job.jobId, nodeId: result.job.nodeId }, String(req.headers['x-client-id'] || 'bridge'));
@@ -2424,7 +2584,10 @@ const server = http.createServer(async (req, res) => {
       const projCheck = assertSafeSegment(rawProjectId, 'projectId');
       if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
       const projectId = projCheck.value;
-      const runBatch = () => dispatchBridgeBatch(
+      // Only trust server-side independent human credential verification (never body fields or spoofable headers).
+      const cred = verifyHumanReviewCredential(req.headers, config.dataDir, process.env);
+      const humanConfirmationVerified = cred.ok === true;
+      const runBatch = () => dispatchBridgeBatchAsync(
         config.dataDir,
         projectId,
         body.jobs,
@@ -2437,6 +2600,7 @@ const server = http.createServer(async (req, res) => {
           scope: body.scope,
           expiresAt: body.expiresAt,
           nonce: body.nonce,
+          humanConfirmationVerified,
         },
         process.env
       );
@@ -2448,6 +2612,9 @@ const server = http.createServer(async (req, res) => {
       if (!result.ok) {
         const status = Number.isInteger(result.status) && result.status >= 400 && result.status < 600 ? result.status : (result.error === 'ALL_ACCOUNTS_COOLDOWN' ? 429 : 400);
         return sendJson(res, status, result);
+      }
+      if (cred.ok === true && cred.mode === 'confirmation_code') {
+        rotateHumanReviewCode(config.dataDir, process.env);
       }
       eventBus.emit(projectId, { op: 'bridge_dispatch_batch', count: result.dispatchedCount }, String(req.headers['x-client-id'] || 'bridge'));
       return sendJson(res, 200, result);
@@ -2544,13 +2711,125 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, result);
   }
 
+  const bridgeJobRecoveryMatch = url.pathname.match(/^\/api\/bridge\/jobs\/([^/]+)\/recovery$/);
+  if (bridgeJobRecoveryMatch && req.method === 'GET') {
+    try {
+      const projectId = url.searchParams.get('projectId') || 'default';
+      const jobId = decodeURIComponent(bridgeJobRecoveryMatch[1]);
+      const result = await handleBridgeRecoveryPlan(config.dataDir, projectId, jobId);
+      return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+
+  const bridgeJobHandleMatch = url.pathname.match(/^\/api\/bridge\/jobs\/([^/]+)\/handle$/);
+  if (bridgeJobHandleMatch && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const jobId = decodeURIComponent(bridgeJobHandleMatch[1]);
+      const result = await withProjectLock(lockDir, projCheck.value, () =>
+        handleBridgeExternalHandle(config.dataDir, projCheck.value, jobId, body)
+      );
+      return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+
+  const bridgeJobDownloadExpiredMatch = url.pathname.match(/^\/api\/bridge\/jobs\/([^/]+)\/download-expired$/);
+  if (bridgeJobDownloadExpiredMatch && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const jobId = decodeURIComponent(bridgeJobDownloadExpiredMatch[1]);
+      const result = await withProjectLock(lockDir, projCheck.value, () =>
+        handleBridgeDownloadExpired(config.dataDir, projCheck.value, jobId, body)
+      );
+      return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+
+  const bridgeJobLogsMatch = url.pathname.match(/^\/api\/bridge\/jobs\/([^/]+)\/logs$/);
+  if (bridgeJobLogsMatch && req.method === 'GET') {
+    try {
+      const projectId = url.searchParams.get('projectId') || 'default';
+      const jobId = decodeURIComponent(bridgeJobLogsMatch[1]);
+      const result = handleBridgeTaskLogRead(config.dataDir, projectId, jobId);
+      return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+  if (bridgeJobLogsMatch && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const jobId = decodeURIComponent(bridgeJobLogsMatch[1]);
+      const result = await withProjectLock(lockDir, projCheck.value, () =>
+        handleBridgeTaskLogAppend(config.dataDir, projCheck.value, jobId, body)
+      );
+      return sendJson(res, result.status || (result.ok ? 201 : 400), result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
+  }
+
+  if (url.pathname === '/api/bridge/inbox/upload' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const filename = String(body.filename || '');
+      const content = body.contentBase64 ?? body.base64 ?? body.content ?? body.data;
+      const result = await withProjectLock(lockDir, projCheck.value, () =>
+        handleBridgeInboxUpload(config.dataDir, projCheck.value, filename, content, {
+          expectedSha256: body.expectedSha256,
+        })
+      );
+      return sendJson(res, result.status || (result.ok ? 201 : 400), result);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/rework/triage' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const result = handleReworkTriage(body);
+      return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
   const bridgeJobInspectMatch = url.pathname.match(/^\/api\/bridge\/jobs\/([^/]+)$/);
   if (bridgeJobInspectMatch && req.method === 'GET') {
-    const projectId = url.searchParams.get('projectId') || 'default';
-    const jobId = decodeURIComponent(bridgeJobInspectMatch[1]);
-    const result = inspectBridgeJob(config.dataDir, projectId, jobId);
-    if (!result.ok) return sendJson(res, result.status || 400, result);
-    return sendJson(res, 200, result);
+    try {
+      const projectId = url.searchParams.get('projectId') || 'default';
+      const jobId = decodeURIComponent(bridgeJobInspectMatch[1]);
+      const result = inspectBridgeJob(config.dataDir, projectId, jobId);
+      if (!result.ok) return sendJson(res, result.status || 400, result);
+      return sendJson(res, 200, result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
   }
 
   if (url.pathname === '/api/bridge/receipts' && req.method === 'GET') {
@@ -2559,6 +2838,43 @@ const server = http.createServer(async (req, res) => {
     const result = getBridgeReceipts(config.dataDir, projectId, jobId ? { jobId } : {});
     if (!result.ok) return sendJson(res, result.status || 400, result);
     return sendJson(res, 200, result);
+  }
+
+  const bridgeReceiptReleaseMatch = url.pathname.match(/^\/api\/bridge\/receipts\/([^/]+)\/release$/);
+  if (bridgeReceiptReleaseMatch && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const rawProjectId = String(body.projectId || url.searchParams.get('projectId') || 'default');
+      const projCheck = assertSafeSegment(rawProjectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      const receiptId = decodeURIComponent(bridgeReceiptReleaseMatch[1]);
+      // Only trust server-side independent human credential verification (never body fields or spoofable headers).
+      const cred = verifyHumanReviewCredential(req.headers, config.dataDir, process.env);
+      const humanConfirmationVerified = cred.ok === true;
+      const result = await withProjectLock(lockDir, projCheck.value, () =>
+        handleBridgeReleaseReceiptAsync(config.dataDir, projCheck.value, receiptId, body, {
+          humanConfirmationVerified,
+        })
+      );
+      if (!result.ok) return sendJson(res, result.status || 400, result);
+      if (cred.ok === true && cred.mode === 'confirmation_code') {
+        rotateHumanReviewCode(config.dataDir, process.env);
+      }
+      if (result.released) {
+        eventBus.emit(projCheck.value, {
+          op: 'bridge_receipt_settled',
+          receiptId: result.receiptId,
+          settlementReceiptId: result.settlementReceiptId,
+          status: result.settledStatus,
+          targetId: result.targetId,
+          jobId: result.jobId || null,
+        }, String(req.headers['x-client-id'] || 'bridge'));
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      const code = err instanceof URIError ? 'INVALID_PATH_ENCODING' : err.code;
+      return sendError(res, err instanceof URIError ? 400 : (err.statusCode || 400), err.message, code ? { code } : {});
+    }
   }
 
   const bridgeReceiptSettleMatch = url.pathname.match(/^\/api\/bridge\/receipts\/([^/]+)\/settle$/);
@@ -2685,18 +3001,30 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // HTTP MCP endpoint sharing 7-tool reducer + project lock + SSE event broadcast
+  // HTTP MCP endpoint sharing tool reducer + aligned lock keys + SSE event broadcast
   if (url.pathname === '/mcp' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
-      const handler = mcpHandlers[body.tool];
-      if (!handler) return sendJson(res, 404, { ok: false, error: `Unknown MCP tool: ${body.tool}` });
-      const projectId = String(body.params?.projectId || 'default');
+      const toolName = body.tool;
+      const handler = mcpHandlers[toolName];
+      if (!handler) return sendJson(res, 404, { ok: false, error: `Unknown MCP tool: ${toolName}` });
+      const toolParams = body.params || {};
+      const projectId = String(toolParams.projectId || 'default');
       const clientId = String(req.headers['x-client-id'] || body.clientId || 'mcp');
-      const result = await withProjectLock(lockDir, projectId, () => handler(body.params || {}));
-      const mutating = ['canvas_add_nodes', 'canvas_connect_edges', 'script_upsert_shots', 'take_select'].includes(body.tool);
+      const lockKey = AGENT_RUNTIME_TOOLS.has(toolName) ? '_agent_runtime' : projectId;
+      const result = await withProjectLock(lockDir, lockKey, () => {
+        if (toolName === 'submit_asset') {
+          const targetProjectId = getAgentTaskProjectId(config.dataDir, toolParams.taskId);
+          const pCheck = targetProjectId ? assertSafeSegment(targetProjectId) : { ok: false };
+          if (pCheck.ok && pCheck.value !== '_agent_runtime') {
+            return withProjectLock(lockDir, pCheck.value, () => handler(toolParams));
+          }
+        }
+        return handler(toolParams);
+      });
+      const mutating = ['canvas_add_nodes', 'canvas_connect_edges', 'script_upsert_shots', 'take_select'].includes(toolName);
       if (mutating) {
-        eventBus.emit(projectId, { tool: body.tool, result }, clientId);
+        eventBus.emit(projectId, { tool: toolName, result }, clientId);
       }
       return sendJson(res, 200, { ok: result?.ok === false ? false : true, result });
     } catch (err) {

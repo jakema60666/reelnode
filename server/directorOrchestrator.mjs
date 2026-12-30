@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, readJsonStrictSync } from './securityR2.mjs';
 
 const DEFAULT_DURATION_MS = Object.freeze({
   image: 18000,
@@ -35,7 +35,7 @@ export function loadOrchestratorState(dataDir, projectId = 'default') {
     return { ok: true, projectId: loc.projectId, state: empty };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const parsed = readJsonStrictSync(loc.filePath);
     return {
       ok: true,
       projectId: loc.projectId,
@@ -52,8 +52,15 @@ export function loadOrchestratorState(dataDir, projectId = 'default') {
         updatedAt: parsed.updatedAt || null,
       },
     };
-  } catch {
-    return { ok: true, projectId: loc.projectId, corruptedRecovered: true, state: empty };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err.statusCode || 500,
+      code: err.code || 'CORRUPT_JSON',
+      projectId: loc.projectId,
+      error: err.message,
+      backupPath: err.backupPath,
+    };
   }
 }
 
@@ -84,7 +91,7 @@ export function saveOrchestratorState(dataDir, projectId, state) {
  */
 export function recordApprovedBrief(dataDir, projectId, brief = {}) {
   const loaded = loadOrchestratorState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const rawMaxImages = Number(brief.maxImages ?? 0);
   const rawMaxVideos = Number(brief.maxVideos ?? 0);
@@ -125,7 +132,7 @@ export function recordApprovedBrief(dataDir, projectId, brief = {}) {
  */
 export function checkBriefAllowance(dataDir, projectId, request = {}) {
   const loaded = loadOrchestratorState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const { brief, usage } = loaded.state;
   if (!brief || brief.status !== 'approved') {
@@ -202,6 +209,7 @@ export function consumeBriefUsage(dataDir, projectId, request = {}) {
   if (!check.ok) return check;
 
   const loaded = loadOrchestratorState(dataDir, projectId);
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
   if (kind === 'image') loaded.state.usage.images += count;
   else if (kind === 'video') loaded.state.usage.videos += count;
   else if (kind === 'audio') loaded.state.usage.audio += count;
@@ -231,7 +239,7 @@ function percentile(sortedNums, p) {
  */
 export function recordRunTiming(dataDir, projectId, sample = {}) {
   const loaded = loadOrchestratorState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const durationMs = Number(sample.durationMs);
   if (!Number.isFinite(durationMs) || durationMs <= 0) {
@@ -266,7 +274,7 @@ export function recordRunTiming(dataDir, projectId, sample = {}) {
  */
 export function estimateDuration(dataDir, projectId, query = {}) {
   const loaded = loadOrchestratorState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const modelId = cleanStr(query.modelId || '');
   const kind = cleanStr(query.kind || 'image').toLowerCase();

@@ -1,3 +1,5 @@
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { CHINESE_CHARS_PER_SEC_NOMINAL } from '../src/core/huobaoRules.js';
 import {
@@ -7,7 +9,12 @@ import {
   mapH3CameraMovement,
   mapH3RetentionTerm,
 } from '../src/core/protocolPromptCompiler.js';
-import { assertSafeOutboundUrlWithDns, isLoopbackLiteralIp } from './securityR2.mjs';
+import {
+  assertSafeOutboundUrlWithDns,
+  fetchPinnedSafeUrl,
+  isLoopbackLiteralIp,
+  readStreamWithLimit,
+} from './securityR2.mjs';
 
 export { H3_TASK_TYPES, H3_RETENTION_TERMS, H3_CAMERA_MOVEMENTS, mapH3CameraMovement, mapH3RetentionTerm };
 
@@ -524,6 +531,63 @@ export function compileH3JobSpec(input = {}) {
   };
 }
 
+const H3_HEALTH_MAX_BYTES = 1 * 1024 * 1024;
+
+function fetchLocalLoopbackHealth(probeUrl, { timeoutMs, maxBytes }) {
+  const isHttps = probeUrl.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const port = probeUrl.port ? Number(probeUrl.port) : (isHttps ? 443 : 80);
+  const reqPath = `${probeUrl.pathname}${probeUrl.search}`;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const req = transport.request(
+      {
+        protocol: probeUrl.protocol,
+        hostname: probeUrl.hostname.startsWith('[') && probeUrl.hostname.endsWith(']')
+          ? probeUrl.hostname.slice(1, -1)
+          : probeUrl.hostname,
+        port,
+        path: reqPath,
+        method: 'GET',
+        headers: { Accept: 'application/json', Host: probeUrl.host },
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          if (settled) return;
+          settled = true;
+          resolve({ ok: false, status, text: '', redirected: true });
+          return;
+        }
+        readStreamWithLimit(res, maxBytes)
+          .then(({ text }) => {
+            if (settled) return;
+            settled = true;
+            resolve({ ok: status >= 200 && status < 300, status, text, redirected: false });
+          })
+          .catch((err) => {
+            req.destroy();
+            finishErr(err);
+          });
+      },
+    );
+    req.setTimeout(timeoutMs, () => {
+      const err = new Error(`UPSTREAM_TIMEOUT: ${timeoutMs}ms`);
+      err.code = 'UPSTREAM_TIMEOUT';
+      req.destroy(err);
+      finishErr(err);
+    });
+    req.on('error', finishErr);
+    req.end();
+  });
+}
+
 /**
  * Safely probe a MiniMax H3 worker /health or ComfyUI /system_stats endpoint without throwing.
  */
@@ -567,18 +631,22 @@ export async function checkH3EndpointHealth(endpointUrl, opts = {}) {
       error: 'SSRF 拦截：probePath 不允许跨源跳转',
     };
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(probeUrl.toString(), {
-      method: 'GET',
-      redirect: 'manual',
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
-    clearTimeout(timer);
-    if (res.status >= 300 && res.status < 400) {
+    // Public/hostname endpoints ALWAYS go through fetchPinnedSafeUrl (DNS IP pinning,
+    // redirect rejection, timeout, streaming byte cap). Explicit loopback IP literals
+    // with allowLocalEndpoint=true skip DNS lookup (no rebinding) while keeping
+    // redirect rejection, timeout, and streaming byte cap.
+    const res = urlCheck.isLocalLoopback
+      ? await fetchLocalLoopbackHealth(probeUrl, { timeoutMs, maxBytes: H3_HEALTH_MAX_BYTES })
+      : await fetchPinnedSafeUrl(probeUrl.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        timeoutMs,
+        maxBytes: H3_HEALTH_MAX_BYTES,
+      });
+
+    if (res.redirected || (res.status >= 300 && res.status < 400)) {
       return {
         ok: false,
         target,
@@ -599,7 +667,7 @@ export async function checkH3EndpointHealth(endpointUrl, opts = {}) {
     }
     let data = null;
     try {
-      data = await res.json();
+      data = res.text ? JSON.parse(res.text) : null;
     } catch {
       data = null;
     }
@@ -612,11 +680,31 @@ export async function checkH3EndpointHealth(endpointUrl, opts = {}) {
       error: null,
     };
   } catch (err) {
-    clearTimeout(timer);
+    if (err?.code === 'SSRF_BLOCKED') {
+      return {
+        ok: false,
+        target,
+        status: 'blocked_ssrf',
+        httpStatus: 403,
+        progress: null,
+        error: err.message,
+      };
+    }
+    if (err?.code === 'RESPONSE_TOO_LARGE') {
+      return {
+        ok: false,
+        target,
+        status: 'response_too_large',
+        httpStatus: 502,
+        progress: null,
+        error: err.message,
+      };
+    }
+    const isTimeout = err?.code === 'UPSTREAM_TIMEOUT' || err?.name === 'AbortError';
     return {
       ok: false,
       target,
-      status: err?.name === 'AbortError' ? 'timeout' : 'unreachable',
+      status: isTimeout ? 'timeout' : 'unreachable',
       progress: null,
       error: err?.message || String(err),
     };

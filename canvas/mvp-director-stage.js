@@ -41,6 +41,31 @@
     ctx: null,
   };
 
+  function escHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  const SAFE_NAMED_COLORS = new Set([
+    'black', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 'orange', 'purple',
+    'pink', 'gray', 'grey', 'silver', 'gold', 'teal', 'navy', 'lime', 'olive', 'maroon',
+    'aqua', 'fuchsia', 'indigo', 'violet', 'coral', 'crimson', 'salmon', 'skyblue', 'slategray',
+    'turquoise', 'amber', 'emerald', 'rose', 'tomato', 'khaki', 'plum', 'orchid', 'brown',
+  ]);
+
+  function sanitizeColor(raw, fallback = '#38bdf8') {
+    const s = String(raw == null ? '' : raw).trim();
+    if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(s)) return s;
+    if (/^rgba?\(\s*\d{1,3}(?:\.\d+)?\s*,\s*\d{1,3}(?:\.\d+)?\s*,\s*\d{1,3}(?:\.\d+)?(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(s)) return s;
+    if (/^hsla?\(\s*\d{1,3}(?:\.\d+)?(?:deg)?\s*,\s*\d{1,3}(?:\.\d+)?%\s*,\s*\d{1,3}(?:\.\d+)?%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(s)) return s;
+    if (SAFE_NAMED_COLORS.has(s.toLowerCase())) return s;
+    return fallback;
+  }
+
   function clamp(v, min, max) {
     const n = Number(v);
     if (!Number.isFinite(n)) return min;
@@ -473,9 +498,9 @@
     const wb = buildWritebackPreview(state.scene);
     const modeLabel = state.mode === 'server' ? '后端原子持久化' : '离线 localStorage';
     el.innerHTML =
-      `<span class="ds-badge ds-badge-cyan">${wb.focalMm}mm · ${wb.shotScale}</span>` +
-      `<span class="ds-badge ds-badge-violet">${wb.cameraMovement}</span>` +
-      `<span class="ds-badge ${state.mode === 'server' ? 'ds-badge-emerald' : 'ds-badge-amber'}">${modeLabel}</span>`;
+      `<span class="ds-badge ds-badge-cyan">${escHtml(wb.focalMm)}mm · ${escHtml(wb.shotScale)}</span>` +
+      `<span class="ds-badge ds-badge-violet">${escHtml(wb.cameraMovement)}</span>` +
+      `<span class="ds-badge ${state.mode === 'server' ? 'ds-badge-emerald' : 'ds-badge-amber'}">${escHtml(modeLabel)}</span>`;
   }
 
   function renderWritebackBar() {
@@ -484,7 +509,7 @@
     if (sel) {
       const opts = getCanvasShotOptions();
       sel.innerHTML = opts.map((o) =>
-        `<option value="${o.id}" ${o.id === state.scene.targetShotId ? 'selected' : ''}>${o.label}</option>`
+        `<option value="${escHtml(o.id)}" ${o.id === state.scene.targetShotId ? 'selected' : ''}>${escHtml(o.label)}</option>`
       ).join('');
     }
     const textEl = document.getElementById('dsWritebackText');
@@ -501,11 +526,12 @@
     const typeTag = { character: '角色', prop: '道具', camera: '机位' };
     list.innerHTML = state.scene.entities.map((e) => {
       const active = e.id === state.selectedEntityId ? 'active' : '';
-      return `<div class="ds-entity-item ${active}" data-ent-id="${e.id}">` +
+      const safeColor = sanitizeColor(e.color);
+      return `<div class="ds-entity-item ${active}" data-ent-id="${escHtml(e.id)}">` +
         `<span style="display:flex;align-items:center;gap:6px;min-width:0;">` +
-        `<span class="ds-entity-dot" style="background:${e.color};"></span>` +
-        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}</span></span>` +
-        `<span style="font-size:10px;color:#94a3b8;">${typeTag[e.type] || e.type}</span></div>`;
+        `<span class="ds-entity-dot" style="background:${escHtml(safeColor)};"></span>` +
+        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(e.name)}</span></span>` +
+        `<span style="font-size:10px;color:#94a3b8;">${escHtml(typeTag[e.type] || e.type)}</span></div>`;
     }).join('');
     list.querySelectorAll('.ds-entity-item').forEach((item) => {
       item.addEventListener('click', () => {
@@ -527,23 +553,23 @@
     state.selectedEntityId = ent.id;
     const pose = interpolatePose(state.scene, ent.id, state.currentTime) || ent;
     const camExtra = ent.type === 'camera'
-      ? `<label class="ds-field">FOV / 焦段 (${fovToFocalMm(pose.fov || 45)}mm)` +
-        `<div class="ds-field-row"><input type="range" min="16" max="100" step="1" data-prop="fov" value="${pose.fov || 45}">` +
-        `<input type="number" step="1" data-prop="fov" value="${Math.round(pose.fov || 45)}"></div></label>` +
-        `<label class="ds-field">俯仰 Pitch°<div class="ds-field-row"><input type="range" min="-60" max="60" step="1" data-prop="pitch" value="${pose.pitch || 0}">` +
-        `<input type="number" step="1" data-prop="pitch" value="${Math.round(pose.pitch || 0)}"></div></label>`
+      ? `<label class="ds-field">FOV / 焦段 (${escHtml(fovToFocalMm(pose.fov || 45))}mm)` +
+        `<div class="ds-field-row"><input type="range" min="16" max="100" step="1" data-prop="fov" value="${escHtml(pose.fov || 45)}">` +
+        `<input type="number" step="1" data-prop="fov" value="${escHtml(Math.round(pose.fov || 45))}"></div></label>` +
+        `<label class="ds-field">俯仰 Pitch°<div class="ds-field-row"><input type="range" min="-60" max="60" step="1" data-prop="pitch" value="${escHtml(pose.pitch || 0)}">` +
+        `<input type="number" step="1" data-prop="pitch" value="${escHtml(Math.round(pose.pitch || 0))}"></div></label>`
       : '';
 
     wrap.innerHTML =
       `<div class="ds-field-grid">` +
-      `<label class="ds-field">X (左右)<div class="ds-field-row"><input type="range" min="-8" max="8" step="0.1" data-prop="x" value="${pose.x}">` +
-      `<input type="number" step="0.1" data-prop="x" value="${pose.x}"></div></label>` +
-      `<label class="ds-field">Z (前后)<div class="ds-field-row"><input type="range" min="-8" max="8" step="0.1" data-prop="z" value="${pose.z}">` +
-      `<input type="number" step="0.1" data-prop="z" value="${pose.z}"></div></label>` +
-      `<label class="ds-field">Y (高度)<div class="ds-field-row"><input type="range" min="0" max="6" step="0.1" data-prop="y" value="${pose.y}">` +
-      `<input type="number" step="0.1" data-prop="y" value="${pose.y}"></div></label>` +
-      `<label class="ds-field">Yaw (朝向°)<div class="ds-field-row"><input type="range" min="-180" max="180" step="1" data-prop="yaw" value="${pose.yaw}">` +
-      `<input type="number" step="1" data-prop="yaw" value="${Math.round(pose.yaw)}"></div></label>` +
+      `<label class="ds-field">X (左右)<div class="ds-field-row"><input type="range" min="-8" max="8" step="0.1" data-prop="x" value="${escHtml(pose.x)}">` +
+      `<input type="number" step="0.1" data-prop="x" value="${escHtml(pose.x)}"></div></label>` +
+      `<label class="ds-field">Z (前后)<div class="ds-field-row"><input type="range" min="-8" max="8" step="0.1" data-prop="z" value="${escHtml(pose.z)}">` +
+      `<input type="number" step="0.1" data-prop="z" value="${escHtml(pose.z)}"></div></label>` +
+      `<label class="ds-field">Y (高度)<div class="ds-field-row"><input type="range" min="0" max="6" step="0.1" data-prop="y" value="${escHtml(pose.y)}">` +
+      `<input type="number" step="0.1" data-prop="y" value="${escHtml(pose.y)}"></div></label>` +
+      `<label class="ds-field">Yaw (朝向°)<div class="ds-field-row"><input type="range" min="-180" max="180" step="1" data-prop="yaw" value="${escHtml(pose.yaw)}">` +
+      `<input type="number" step="1" data-prop="yaw" value="${escHtml(Math.round(pose.yaw))}"></div></label>` +
       camExtra +
       `</div>`;
 
@@ -590,10 +616,11 @@
       list.innerHTML = '<span style="color:#64748b;font-size:11px;">当前实体暂无关键帧</span>';
       return;
     }
-    list.innerHTML = kfs.map((k) =>
-      `<span class="ds-kf-chip" data-kf-t="${k.t}" title="点击跳转至 ${k.t}s (${k.easing})">` +
-      `<span>${k.t.toFixed(1)}s</span><span class="ds-kf-del" data-kf-del="${k.id}">×</span></span>`
-    ).join('');
+    list.innerHTML = kfs.map((k) => {
+      const tNum = Number.isFinite(Number(k.t)) ? Number(k.t) : 0;
+      return `<span class="ds-kf-chip" data-kf-t="${escHtml(tNum)}" title="点击跳转至 ${escHtml(tNum)}s (${escHtml(k.easing)})">` +
+        `<span>${escHtml(tNum.toFixed(1))}s</span><span class="ds-kf-del" data-kf-del="${escHtml(k.id)}">×</span></span>`;
+    }).join('');
     list.querySelectorAll('[data-kf-t]').forEach((chip) => {
       chip.addEventListener('click', (ev) => {
         if (ev.target && ev.target.dataset && ev.target.dataset.kfDel) return;

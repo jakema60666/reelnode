@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, readJsonStrictSync } from './securityR2.mjs';
 
 const DEFAULT_MIN_SEC = 4;
 const DEFAULT_MAX_SEC = 8;
@@ -49,7 +49,7 @@ export function loadTimelineState(dataDir, projectId = 'default') {
     };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const parsed = readJsonStrictSync(loc.filePath);
     return {
       ok: true,
       status: 200,
@@ -57,14 +57,14 @@ export function loadTimelineState(dataDir, projectId = 'default') {
       exists: true,
       timeline: parsed,
     };
-  } catch {
+  } catch (err) {
     return {
-      ok: true,
-      status: 200,
+      ok: false,
+      status: err.statusCode || 500,
+      code: err.code || 'CORRUPT_JSON',
       projectId: loc.projectId,
-      exists: false,
-      corruptedRecovered: true,
-      timeline: null,
+      error: err.message,
+      backupPath: err.backupPath,
     };
   }
 }

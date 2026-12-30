@@ -24,7 +24,7 @@ import {
   hasFtypHeader,
   resolveSafeProjectInput,
 } from './episodeRenderer.mjs';
-import { assertSafeSegment, checkSymlinkEscape } from './securityR2.mjs';
+import { assertSafeSegment, checkSymlinkEscape, readJsonStrictSync } from './securityR2.mjs';
 import {
   buildSingleSlotAudioAlignment,
   probeAudioDurationSync,
@@ -263,35 +263,45 @@ function atomicWriteJson(filePath, data) {
   fs.renameSync(tmpPath, filePath);
 }
 
+function killProcessTree(child, signal = 'SIGTERM') {
+  if (!child || !child.pid) return;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch { /* fall through to direct kill */ }
+  }
+  try {
+    child.kill(signal);
+  } catch { /* ignore */ }
+}
+
 function readExportJobsFile(dataDir) {
   if (!dataDir) return {};
   const filePath = exportJobsFileFor(dataDir);
   if (!fs.existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-    const map = {};
-    const source = parsed && typeof parsed === 'object' && parsed.jobs && typeof parsed.jobs === 'object'
-      ? parsed.jobs
-      : parsed;
-    if (Array.isArray(source)) {
-      for (const item of source) {
-        if (item && typeof item === 'object' && item.jobId) {
-          map[String(item.jobId)] = item;
-        }
-      }
-    } else if (source && typeof source === 'object') {
-      for (const [key, item] of Object.entries(source)) {
-        if (item && typeof item === 'object' && (item.jobId || item.status)) {
-          const id = String(item.jobId || key);
-          map[id] = { ...item, jobId: id };
-        }
+  // Strict read: corrupt export-jobs.json is backed up to .corrupt.* and throws CORRUPT_JSON
+  // so callers never silently return {} and wipe export history on next write.
+  const parsed = readJsonStrictSync(filePath);
+  const map = {};
+  const source = parsed && typeof parsed === 'object' && parsed.jobs && typeof parsed.jobs === 'object'
+    ? parsed.jobs
+    : parsed;
+  if (Array.isArray(source)) {
+    for (const item of source) {
+      if (item && typeof item === 'object' && item.jobId) {
+        map[String(item.jobId)] = item;
       }
     }
-    return map;
-  } catch (err) {
-    console.error(`[timelineExport] Failed to read export-jobs.json: ${err.message}`);
-    return {};
+  } else if (source && typeof source === 'object') {
+    for (const [key, item] of Object.entries(source)) {
+      if (item && typeof item === 'object' && (item.jobId || item.status)) {
+        const id = String(item.jobId || key);
+        map[id] = { ...item, jobId: id };
+      }
+    }
   }
+  return map;
 }
 
 function writeExportJobsFile(dataDir, jobsMap) {
@@ -1306,7 +1316,11 @@ export function startTimelineExportJob(dataDir, projectId = 'default', opts = {}
       }
       fs.mkdirSync(outDir, { recursive: true });
       const execArgs = built.args.slice(0, -1).concat(tmpOutputPath);
-      const proc = spawn(ffmpegBin, execArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+      const proc = spawn(ffmpegBin, execArgs, {
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+      });
       procState.proc = proc;
       let stderrBuf = '';
       proc.stderr.on('data', (chunk) => {
@@ -1455,10 +1469,10 @@ export function cancelTimelineExportJob(jobId, dataDir = null, options = {}) {
     procState.cancelled = true;
     activeExportProcs.delete(id);
     if (procState.proc) {
-      try { procState.proc.kill('SIGTERM'); } catch { /* ignore */ }
+      killProcessTree(procState.proc, 'SIGTERM');
       const p = procState.proc;
       const killTimer = setTimeout(() => {
-        try { if (p.exitCode === null && !p.killed) p.kill('SIGKILL'); } catch { /* ignore */ }
+        if (p.exitCode === null) killProcessTree(p, 'SIGKILL');
       }, 1000);
       if (typeof killTimer.unref === 'function') killTimer.unref();
     }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, readJsonStrictSync } from './securityR2.mjs';
 import { markDependentsStale } from './productionGuards.mjs';
 import {
   ORBIT_PRESETS,
@@ -51,9 +51,16 @@ export function getProjectReferenceNodes(dataDir, store, projectId = 'default') 
   let persistedMeta = null;
   if (fs.existsSync(loc.filePath)) {
     try {
-      persistedMeta = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
-    } catch {
-      persistedMeta = null;
+      persistedMeta = readJsonStrictSync(loc.filePath);
+    } catch (err) {
+      return {
+        ok: false,
+        status: err.statusCode || 500,
+        code: err.code || 'CORRUPT_JSON',
+        projectId: loc.projectId,
+        error: err.message,
+        backupPath: err.backupPath,
+      };
     }
   }
 
@@ -87,6 +94,25 @@ export function syncProjectReferenceNodes(dataDir, store, projectId = 'default',
     clearStaleFlag(nextNodes, String(payload.clearStaleNodeId));
   }
 
+  // Validate existing episode-spec.json strictly BEFORE mutating project/sidecar files.
+  const epPath = path.resolve(dataDir, 'projects', loc.projectId, 'episode-spec.json');
+  const shouldSyncEpisodeSpec = fs.existsSync(epPath) || Boolean(payload.syncEpisodeSpec);
+  let existingWrap = null;
+  if (shouldSyncEpisodeSpec && fs.existsSync(epPath)) {
+    try {
+      existingWrap = readJsonStrictSync(epPath);
+    } catch (err) {
+      return {
+        ok: false,
+        status: err.statusCode || 500,
+        code: err.code || 'CORRUPT_JSON',
+        projectId: loc.projectId,
+        error: err.message,
+        backupPath: err.backupPath,
+      };
+    }
+  }
+
   const nextRevision = Number(proj.revision || 0) + 1;
   const updatedAt = new Date().toISOString();
   const nextProj = {
@@ -110,13 +136,8 @@ export function syncProjectReferenceNodes(dataDir, store, projectId = 'default',
   writeJsonAtomic(loc.filePath, syncedSidecar);
 
   // Also persist referenceMeta into episode-spec.json when present or requested
-  const epPath = path.resolve(dataDir, 'projects', loc.projectId, 'episode-spec.json');
   let episodeSpecSynced = false;
-  if (fs.existsSync(epPath) || payload.syncEpisodeSpec) {
-    let existingWrap = null;
-    if (fs.existsSync(epPath)) {
-      try { existingWrap = JSON.parse(fs.readFileSync(epPath, 'utf-8')); } catch { existingWrap = null; }
-    }
+  if (shouldSyncEpisodeSpec) {
     const existingSpec = existingWrap?.spec || existingWrap || null;
     const mergedSpec = syncReferenceNodesToEpisodeSpec(nextNodes, nextEdges, existingSpec);
     writeJsonAtomic(epPath, {

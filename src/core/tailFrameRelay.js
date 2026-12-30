@@ -1874,10 +1874,14 @@ function isPathLike(str) {
 
 export function hasRealReferenceBinding(entry) {
   if (!isPlainObject(entry)) return false;
+  // Require at least one real locator; an isolated synthetic `id` is NOT a real binding.
   return (
-    hasRealBindingValue(entry.id)
-    || hasRealBindingValue(entry.path)
+    hasRealBindingValue(entry.path)
     || hasRealBindingValue(entry.url)
+    || hasRealBindingValue(entry.mediaUrl)
+    || hasRealBindingValue(entry.relPath)
+    || hasRealBindingValue(entry.uri)
+    || hasRealBindingValue(entry.outputPath)
   );
 }
 
@@ -1920,6 +1924,11 @@ export function normalizeReferenceOrder(rawOrder, fallbackReferences = []) {
       const url = hasRealBindingValue(item.url)
         ? item.url.trim()
         : (hasRealBindingValue(item.imageUrl) ? item.imageUrl.trim() : '');
+      const uri = hasRealBindingValue(item.uri) ? item.uri.trim() : '';
+      const mediaUrl = hasRealBindingValue(item.mediaUrl) ? item.mediaUrl.trim() : '';
+      const relPath = hasRealBindingValue(item.relPath) ? item.relPath.trim() : '';
+      const outputPath = hasRealBindingValue(item.outputPath) ? item.outputPath.trim() : '';
+      const sha256 = hasRealBindingValue(item.sha256) ? item.sha256.trim() : '';
       const name = cleanString(item.name || item.slot || item.label || item.title || '');
       const role = cleanString(item.role || '');
       const tag = cleanString(item.tag || '');
@@ -1930,9 +1939,14 @@ export function normalizeReferenceOrder(rawOrder, fallbackReferences = []) {
         ...(id ? { id } : {}),
         ...(refPath ? { path: refPath } : {}),
         ...(url ? { url } : {}),
+        ...(uri ? { uri } : {}),
+        ...(mediaUrl ? { mediaUrl } : {}),
+        ...(relPath ? { relPath } : {}),
+        ...(outputPath ? { outputPath } : {}),
+        ...(sha256 ? { sha256 } : {}),
         ...(name ? { name } : {}),
         ...(tag ? { tag } : {}),
-        bound: Boolean(id || refPath || url),
+        bound: Boolean(id || refPath || url || uri || mediaUrl || relPath || outputPath),
         typeValid,
       };
     }

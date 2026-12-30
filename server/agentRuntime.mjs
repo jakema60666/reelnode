@@ -19,15 +19,9 @@ import {
  * - 接口：`POST /api/agent/reviews/:nodeId/decision`
  * - 请求体：`{ decision, feedback, projectId, reviewerId: 'human-user', reviewerType: 'human' }`
  *   （后端不接受请求体中的 `humanProof`，也不再缺省回落 `'human'`）。
- * - 人工确认门槛：A 路前端须经用户 `confirm` 人工确认后才发送该请求，并携带自定义头
- *   `X-ReelNode-Review-Intent: human-decision`（不带 agent Bearer token）。
- * - 服务端 `humanProof` 判定（满足其一即为 true）：
- *   1. 同源人工意图（浏览器 A 路主路径）：请求头 `x-reelnode-review-intent` 严格等于 `human-decision`，
- *      且带受信任 `Origin`（`resolveCorsOrigin` 非空）、`Origin` 的 host 与受信任 `Host` 头一致
- *      （或 `Origin` 在显式 `REELNODE_CORS_ORIGIN` allowlist 中）；满足时在已设 `REELNODE_ACCESS_TOKEN`
- *      的情况下也不会被 401 拦下。
- *   2. 独立凭据（非浏览器 / 脚本备选）：
- *      - `x-reelnode-human-review-token`：与环境变量 `REELNODE_HUMAN_REVIEW_TOKEN` 常量时间比对；
+ * - 人工确认门槛：服务端 fail-closed 仅认独立人工凭据（`Origin` + `X-ReelNode-Review-Intent`
+ *   可被任意本机进程伪造，不再作为 `humanProof` 或 401 豁免依据；该头仅作 CSRF 自定义头证据）：
+ *   1. `x-reelnode-human-review-token`：与环境变量 `REELNODE_HUMAN_REVIEW_TOKEN` 常量时间比对；
  *      - `x-reelnode-human-confirmation`：未设环境变量时，服务端启动会在 `<dataDir>/.human-review-code`
  *        （0600 原子写）生成随机确认码，每次凭确认码完成人工决策后自动轮换。
  *      （若使用独立凭据，严禁存入 `localStorage`，仅可放 `sessionStorage` 或内存。）
@@ -724,6 +718,37 @@ export function decideAgentReview(
     message: task.message,
   });
   return { ok: true, status: 200, task, event };
+}
+
+export const AGENT_RUNTIME_TOOLS = new Set([
+  'list_pending_tasks',
+  'claim_task',
+  'report_progress',
+  'submit_asset',
+  'request_review',
+]);
+
+/**
+ * Read-only lookup of a task's projectId (used to acquire projectId lock in fixed order
+ * AFTER '_agent_runtime' without changing synchronous submitAgentAsset/decideAgentReview APIs).
+ */
+export function getAgentTaskProjectId(dataDir, taskId) {
+  const idCheck = assertSafeSegment(String(taskId || ''));
+  if (!idCheck.ok) return null;
+  const state = loadTasksState(dataDir);
+  const task = state.tasks.find((t) => t.taskId === idCheck.value);
+  return task?.projectId ? String(task.projectId) : null;
+}
+
+export function getAgentReviewProjectId(dataDir, nodeId, projectId = '') {
+  const nodeCheck = assertSafeSegment(String(nodeId || ''));
+  if (!nodeCheck.ok) return null;
+  const state = loadTasksState(dataDir);
+  const candidates = state.tasks.filter(
+    (t) => t.nodeId === nodeCheck.value && (!projectId || t.projectId === projectId)
+  );
+  const task = [...candidates].reverse().find((t) => t.status === 'awaiting_review') || candidates[candidates.length - 1];
+  return task?.projectId ? String(task.projectId) : null;
 }
 
 export function createAgentMcpHandlers(dataDir, store, eventBus = null) {

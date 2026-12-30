@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i;
 // eslint-disable-next-line no-control-regex
@@ -799,4 +800,76 @@ export async function atomicWriteFile(filePath: string, data: string, mode = 0o6
       try { await fsp.unlink(tmpPath); } catch { /* ignore */ }
     }
   }
+}
+
+export interface NavigationPolicyOptions {
+  allowedOrigins?: Iterable<string>;
+  allowedFileRoots?: Iterable<string>;
+}
+
+/**
+ * Strict navigation guard for BrowserWindow `will-navigate`:
+ * - `http:` / `https:` must match an allowed origin by exact `URL.origin` (no prefix bypass).
+ * - `file:` must resolve inside an allowed packaged app root (symlink/realpath checked).
+ * - All other schemes and malformed URLs are denied.
+ */
+export function isAllowedNavigationUrl(targetUrl: string, opts: NavigationPolicyOptions = {}): boolean {
+  if (!targetUrl || typeof targetUrl !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    const allowed = new Set<string>();
+    for (const raw of opts.allowedOrigins || []) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) continue;
+      try {
+        const u = new URL(trimmed);
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+          allowed.add(u.origin.toLowerCase());
+        }
+      } catch {
+        // ignore invalid configured origin
+      }
+    }
+    return allowed.has(parsed.origin.toLowerCase());
+  }
+
+  if (parsed.protocol === 'file:') {
+    if (!opts.allowedFileRoots) return false;
+    let filePath: string;
+    try {
+      filePath = fileURLToPath(parsed);
+    } catch {
+      return false;
+    }
+    if (!filePath || CONTROL_CHAR_RE.test(filePath)) return false;
+    const absCand = path.resolve(filePath);
+    for (const rawRoot of opts.allowedFileRoots) {
+      const rootStr = String(rawRoot || '').trim();
+      if (!rootStr) continue;
+      const normRoot = path.resolve(rootStr);
+      if (!isInsideRootDir(absCand, normRoot)) continue;
+      const sym = checkSymlinkEscape(absCand, normRoot);
+      if (!sym.ok) continue;
+      if (fs.existsSync(absCand)) {
+        try {
+          const realTarget = fs.realpathSync(absCand);
+          if (isInsideRootDir(realTarget, sym.realRoot)) return true;
+        } catch {
+          return false;
+        }
+      } else {
+        const target = resolveSymlinkTarget(absCand);
+        if (target.ok && isInsideRootDir(target.resolved, sym.realRoot)) return true;
+      }
+    }
+    return false;
+  }
+
+  return false;
 }

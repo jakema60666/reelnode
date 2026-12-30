@@ -516,8 +516,9 @@ test('R100B HTTP (Review Intent): same-origin X-ReelNode-Review-Intent contract 
     });
     assert.equal(otherPortNoAuth.status, 401);
 
-    // 7. Positive: same-origin Origin + X-ReelNode-Review-Intent: human-decision, no Bearer & no credential -> 200 approved
-    const approved = await fetch(`${srv.baseUrl}/api/agent/reviews/n_int/decision`, {
+    // 7. Negative (P0-1 fail-closed): same-origin Origin + X-ReelNode-Review-Intent is spoofable
+    // by any local process and is NO LONGER a credential or 401 bypass.
+    const spoofedNoAuth = await fetch(`${srv.baseUrl}/api/agent/reviews/n_int/decision`, {
       method: 'POST',
       headers: {
         Origin: srv.baseUrl,
@@ -526,13 +527,43 @@ test('R100B HTTP (Review Intent): same-origin X-ReelNode-Review-Intent contract 
       },
       body: decisionBody,
     });
+    assert.equal(spoofedNoAuth.status, 401);
+    assert.equal(listAgentTasks(dataDir, { projectId: 'p_intent' }).tasks[0].status, 'awaiting_review');
+
+    // 8. Negative (P0-1 fail-closed): even WITH agent Bearer + same-origin Origin + intent,
+    // missing independent human credential must still be rejected with HUMAN_PROOF_REQUIRED.
+    const spoofedWithBearer = await fetch(`${srv.baseUrl}/api/agent/reviews/n_int/decision`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Origin: srv.baseUrl,
+        'Content-Type': 'application/json',
+        'X-ReelNode-Review-Intent': 'human-decision',
+      },
+      body: decisionBody,
+    });
+    assert.equal(spoofedWithBearer.status, 403);
+    assert.equal((await spoofedWithBearer.json()).error, 'HUMAN_PROOF_REQUIRED');
+    assert.equal(listAgentTasks(dataDir, { projectId: 'p_intent' }).tasks[0].status, 'awaiting_review');
+
+    // 9. Positive: valid independent confirmation code approves and rotates code.
+    const approved = await fetch(`${srv.baseUrl}/api/agent/reviews/n_int/decision`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Origin: srv.baseUrl,
+        'Content-Type': 'application/json',
+        'X-ReelNode-Human-Confirmation': initialCode,
+      },
+      body: decisionBody,
+    });
     assert.equal(approved.status, 200);
     assert.equal(approved.headers.get('access-control-allow-origin'), srv.baseUrl);
     const approvedJson = await approved.json();
     assert.equal(approvedJson.task.status, 'done');
 
-    // Confirmation code should not be rotated when approval used same-origin intent instead of confirmation code
-    assert.equal(fs.readFileSync(codePath, 'utf-8').trim(), initialCode);
+    // Confirmation code rotates after successful human review approval.
+    assert.notEqual(fs.readFileSync(codePath, 'utf-8').trim(), initialCode);
   } finally {
     srv.child.kill('SIGTERM');
     fs.rmSync(dataDir, { recursive: true, force: true });

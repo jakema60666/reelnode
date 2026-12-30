@@ -208,19 +208,24 @@ function isTopoLayerReady(tasks, candidate) {
   return true;
 }
 
-function promoteQueuedTasks(tasks, caps = {}, nowInput) {
+function promoteQueuedTasks(tasks, caps = {}, nowInput, options = {}) {
   const ts = nowMs(nowInput);
   const tsIso = new Date(ts).toISOString();
   const leaseExpiresAt = new Date(ts + DEFAULT_LEASE_MS).toISOString();
+  const promoted = [];
   for (const t of tasks) {
     if (t.status !== 'queued') continue;
     if (t.phase === 'retry_wait' && t.nextRetryAt && Date.parse(t.nextRetryAt) > ts) continue;
     if (!isTopoLayerReady(tasks, t)) continue;
     if (canStartNextTask(tasks, t.modality, caps)) {
+      const executorId = String(t.executorId || options.promoteExecutorId || `scheduler_${process.pid}`).trim();
+      const leaseToken = `lease_${crypto.randomBytes(8).toString('hex')}`;
       const tr = transitionQueueTask(t, 'running', {
         progress: Math.max(10, Number(t.progress) || 0),
         phase: 'running',
         nextRetryAt: '',
+        executorId,
+        leaseToken,
         heartbeatAt: tsIso,
         leaseExpiresAt,
       });
@@ -229,10 +234,16 @@ function promoteQueuedTasks(tasks, caps = {}, nowInput) {
           ...tr.task,
           attempt: tr.task.attempts,
         }));
+        promoted.push({
+          taskId: t.id,
+          executorId: t.executorId,
+          leaseToken: t.leaseToken,
+          leaseExpiresAt: t.leaseExpiresAt,
+        });
       }
     }
   }
-  return tasks;
+  return promoted;
 }
 
 function mergeCheckpoint(existing, patchCheckpoint, lastCompletedStep, tsIso) {
@@ -385,15 +396,16 @@ export function enqueueQueueTask(dataDir, rawTask = {}, options = {}) {
     idempotencyKey: String(rawTask.idempotencyKey || '').trim(),
   });
   state.tasks.unshift(task);
-  if (options.autoStart !== false && rawTask.autoStart !== false) {
-    promoteQueuedTasks(state.tasks, options.caps, options.now);
-  }
+  const promoted = (options.autoStart !== false && rawTask.autoStart !== false)
+    ? promoteQueuedTasks(state.tasks, options.caps, options.now)
+    : [];
   writeQueueStateAtomic(dataDir, state);
   const saved = state.tasks.find((t) => t.id === task.id) || task;
   return {
     ok: true,
     status: 201,
     task: saved,
+    ...(promoted.length ? { promoted } : {}),
     summary: summarizeQueue(state.tasks, options.caps),
   };
 }
@@ -597,6 +609,7 @@ export function heartbeatQueueTask(dataDir, taskId, options = {}) {
   return {
     ok: true,
     status: 200,
+    leaseToken: updated.leaseToken,
     leaseExpiresAt,
     task: updated,
     summary: summarizeQueue(state.tasks, options.caps),
@@ -687,9 +700,9 @@ export function completeQueueTask(dataDir, taskId, options = {}) {
   });
 
   state.tasks[idx] = updated;
-  if (options.autoStart !== false) {
-    promoteQueuedTasks(state.tasks, options.caps, options.now);
-  }
+  const promoted = options.autoStart !== false
+    ? promoteQueuedTasks(state.tasks, options.caps, options.now)
+    : [];
   writeQueueStateAtomic(dataDir, state);
 
   return {
@@ -697,6 +710,7 @@ export function completeQueueTask(dataDir, taskId, options = {}) {
     status: 200,
     idempotent: false,
     task: updated,
+    ...(promoted.length ? { promoted } : {}),
     summary: summarizeQueue(state.tasks, options.caps),
   };
 }
@@ -776,9 +790,9 @@ export function failQueueTask(dataDir, taskId, options = {}) {
   });
 
   state.tasks[idx] = updated;
-  if (decision.nextStatus === 'failed' && options.autoStart !== false) {
-    promoteQueuedTasks(state.tasks, options.caps, options.now);
-  }
+  const promoted = (decision.nextStatus === 'failed' && options.autoStart !== false)
+    ? promoteQueuedTasks(state.tasks, options.caps, options.now)
+    : [];
   writeQueueStateAtomic(dataDir, state);
   appendQueueTaskLog(dataDir, id, {
     event: 'task_failed',
@@ -792,6 +806,7 @@ export function failQueueTask(dataDir, taskId, options = {}) {
     status: 200,
     decision,
     task: updated,
+    ...(promoted.length ? { promoted } : {}),
     summary: summarizeQueue(state.tasks, options.caps),
   };
 }
@@ -815,7 +830,7 @@ export function releaseQueueTaskLease(dataDir, taskId, options = {}) {
     return { ok: false, status: 409, error: `TASK_TERMINAL:${current.status}` };
   }
   if (!options.force) {
-    const leaseErr = assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken: false });
+    const leaseErr = assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken: true });
     if (leaseErr) return leaseErr;
   }
 
@@ -1072,13 +1087,14 @@ export function cancelQueueTask(dataDir, taskId, options = {}) {
   });
   if (!tr.ok) return { ok: false, status: 409, error: tr.error, cancelMarkerPath: markerPath };
   state.tasks[idx] = hydrateTask(tr.task);
-  promoteQueuedTasks(state.tasks, options.caps, options.now);
+  const promoted = promoteQueuedTasks(state.tasks, options.caps, options.now);
   writeQueueStateAtomic(dataDir, state);
   appendQueueTaskLog(dataDir, id, { event: 'task_cancelled', reason });
   return {
     ok: true,
     status: 200,
     task: state.tasks[idx],
+    ...(promoted.length ? { promoted } : {}),
     cancelMarkerPath: markerPath,
     summary: summarizeQueue(state.tasks, options.caps),
   };
@@ -1149,9 +1165,9 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
   });
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
   state.tasks[idx] = hydrateTask(tr.task);
-  if (!pollOnly && options.autoStart !== false) {
-    promoteQueuedTasks(state.tasks, options.caps, options.now);
-  }
+  const promoted = (!pollOnly && options.autoStart !== false)
+    ? promoteQueuedTasks(state.tasks, options.caps, options.now)
+    : [];
   writeQueueStateAtomic(dataDir, state);
   clearCancelMarker(dataDir, id);
   appendQueueTaskLog(dataDir, id, {
@@ -1166,6 +1182,7 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
     resubmitAllowed: !pollOnly,
     action: pollOnly ? (expired ? 'refresh_status_only' : 'poll_status_only') : 'submit',
     task: state.tasks[idx],
+    ...(promoted.length ? { promoted } : {}),
     summary: summarizeQueue(state.tasks, options.caps),
   };
 }
@@ -1209,12 +1226,56 @@ export function updateQueueTaskStatus(dataDir, taskId, nextStatus, patch = {}, o
   const tr = transitionQueueTask(current, nextStatus, nextPatch);
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
   state.tasks[idx] = hydrateTask(tr.task);
-  promoteQueuedTasks(state.tasks, options.caps, options.now);
+  const promoted = promoteQueuedTasks(state.tasks, options.caps, options.now);
   writeQueueStateAtomic(dataDir, state);
   return {
     ok: true,
     status: 200,
     task: state.tasks[idx],
+    ...(promoted.length ? { promoted } : {}),
     summary: summarizeQueue(state.tasks, options.caps),
   };
+}
+
+/**
+ * R101C 接线入口（供 server/index.mjs 路由调用，fail-closed、脱敏）。
+ */
+export function handleQueueExternalHandle(dataDir, taskId, handleInfo = {}) {
+  const id = String(taskId || '').trim();
+  if (!id) return { ok: false, status: 400, error: 'TASK_ID_REQUIRED' };
+  if (!handleInfo || typeof handleInfo !== 'object') {
+    return { ok: false, status: 400, error: 'INVALID_HANDLE_PAYLOAD' };
+  }
+  const hasAny = Boolean(
+    (handleInfo.externalTaskUrl && String(handleInfo.externalTaskUrl).trim())
+    || (handleInfo.externalHandle && String(handleInfo.externalHandle).trim())
+    || (handleInfo.externalTaskId && String(handleInfo.externalTaskId).trim())
+  );
+  if (!hasAny) {
+    return { ok: false, status: 400, error: 'EXTERNAL_HANDLE_REQUIRED' };
+  }
+  return recordTaskExternalHandle(dataDir, id, handleInfo);
+}
+
+export function handleQueueDownloadExpired(dataDir, taskId, info = {}) {
+  const id = String(taskId || '').trim();
+  if (!id) return { ok: false, status: 400, error: 'TASK_ID_REQUIRED' };
+  return markTaskDownloadExpired(dataDir, id, info && typeof info === 'object' ? info : {});
+}
+
+export function handleQueueTaskLogRead(dataDir, taskId) {
+  const id = String(taskId || '').trim();
+  if (!id) return { ok: false, status: 400, error: 'TASK_ID_REQUIRED' };
+  const res = readQueueTaskLog(dataDir, id);
+  return res.ok ? { ...res, status: 200, taskId: id } : { ...res, status: 400 };
+}
+
+export function handleQueueTaskLogAppend(dataDir, taskId, entry = {}) {
+  const id = String(taskId || '').trim();
+  if (!id) return { ok: false, status: 400, error: 'TASK_ID_REQUIRED' };
+  if (!entry || typeof entry !== 'object') {
+    return { ok: false, status: 400, error: 'INVALID_LOG_ENTRY' };
+  }
+  const res = appendQueueTaskLog(dataDir, id, entry);
+  return res.ok ? { ...res, status: 201, taskId: id } : { ...res, status: 400 };
 }

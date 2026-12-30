@@ -99,8 +99,19 @@ function sanitizeImageUrl(rawUrl) {
   if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
   if (/^https?:\/\//i.test(s)) return s;
   if (/^data:image\//i.test(s)) return s;
-  return '';
+  if (/^blob:/i.test(s)) return s;
+  // Reject protocol-relative URLs (//evil.example/...)
+  if (/^\/\//.test(s)) return '';
+  // Reject backslashes that browsers may normalize as slashes
+  if (s.includes('\\')) return '';
+  // Allow explicit relative paths (/, ./, ../)
+  if (/^(?:\/|\.\.?\/)/.test(s)) return s;
+  // Allow scheme-less relative paths; reject any explicit scheme (javascript:, vbscript:, data:text/html, file:, etc.)
+  const beforeDelim = s.split(/[/?#]/, 1)[0];
+  if (beforeDelim.includes(':')) return '';
+  return s;
 }
+if (typeof window !== 'undefined') window.sanitizeImageUrl = sanitizeImageUrl;
 
 function sanitizeAudioUrl(rawUrl) {
   const s = String(rawUrl == null ? '' : rawUrl).trim();
@@ -1144,8 +1155,8 @@ function buildTurnaround4Body(body, node) {
     </select>
     <div class="turnaround-grid" style="grid-template-columns:repeat(${cols}, 1fr);">
       ${angles.map((a) => {
-        const frame = generateDemoFrame(`${node.data.seed || node.id}_${a.id}`, a.label, '1:1');
-        return `<div class="turnaround-cell" title="${escapeAttr(a.label)}"><img src="${frame}" alt="${escapeAttr(a.label)}"><span>${escapeHtml(a.label)}</span></div>`;
+        const frame = sanitizeImageUrl(generateDemoFrame(`${node.data.seed || node.id}_${a.id}`, a.label, '1:1'));
+        return `<div class="turnaround-cell" title="${escapeAttr(a.label)}">${frame ? `<img src="${escapeAttr(frame)}" alt="${escapeAttr(a.label)}">` : ''}<span>${escapeHtml(a.label)}</span></div>`;
       }).join('')}
     </div>
     <div class="row">
@@ -1185,8 +1196,8 @@ function buildAnchorGridBody(body, node) {
     </select>
     <div class="anchor-grid-9" style="grid-template-columns:repeat(${preset.cols}, 1fr);">
       ${preset.panels.map((p) => {
-        const frame = generateDemoFrame(`${node.data.seed || node.id}_${p.id}`, p.label, '16:9');
-        return `<div class="anchor-cell" title="${escapeAttr(p.label)}"><img src="${frame}" alt="${escapeAttr(p.label)}"><span>${escapeHtml(p.label)}</span></div>`;
+        const frame = sanitizeImageUrl(generateDemoFrame(`${node.data.seed || node.id}_${p.id}`, p.label, '16:9'));
+        return `<div class="anchor-cell" title="${escapeAttr(p.label)}">${frame ? `<img src="${escapeAttr(frame)}" alt="${escapeAttr(p.label)}">` : ''}<span>${escapeHtml(p.label)}</span></div>`;
       }).join('')}
     </div>
     <div class="row">

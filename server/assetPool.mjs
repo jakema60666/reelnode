@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertSafeSegment, checkSymlinkEscape, resolveSafeMediaRealpath } from './securityR2.mjs';
+import { assertSafeSegment, checkSymlinkEscape, readJsonStrictSync, resolveSafeMediaRealpath } from './securityR2.mjs';
 import { loadProductionState } from './productionGuards.mjs';
 
 const VALID_KINDS = new Set(['image', 'video', 'audio', 'frame', 'subtitle']);
@@ -44,7 +44,7 @@ export function loadAssetsState(dataDir, projectId = 'default') {
     return { ok: true, projectId: loc.projectId, state: empty };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    const parsed = readJsonStrictSync(loc.filePath);
     return {
       ok: true,
       projectId: loc.projectId,
@@ -56,8 +56,15 @@ export function loadAssetsState(dataDir, projectId = 'default') {
         updatedAt: parsed.updatedAt || null,
       },
     };
-  } catch {
-    return { ok: true, projectId: loc.projectId, corruptedRecovered: true, state: empty };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err.statusCode || 500,
+      code: err.code || 'CORRUPT_JSON',
+      projectId: loc.projectId,
+      error: err.message,
+      backupPath: err.backupPath,
+    };
   }
 }
 
@@ -100,7 +107,7 @@ function checkExpectedRevision(currentRevision, expectedRevision) {
  */
 export function registerAsset(dataDir, projectId, asset = {}, opts = {}) {
   const loaded = loadAssetsState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const expectedRev = opts.expectedRevision ?? asset.expectedRevision;
   const revCheck = checkExpectedRevision(loaded.state.revision, expectedRev);
@@ -167,7 +174,7 @@ export function registerAsset(dataDir, projectId, asset = {}, opts = {}) {
 
 export function listAssets(dataDir, projectId = 'default', filters = {}) {
   const loaded = loadAssetsState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const kindFilter = cleanStr(filters.kind).toLowerCase();
   const sceneFilter = cleanStr(filters.sceneId);
@@ -201,7 +208,7 @@ export function listAssets(dataDir, projectId = 'default', filters = {}) {
 
 export function markAssetUsed(dataDir, projectId, assetId, usedByNodeId, opts = {}) {
   const loaded = loadAssetsState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const revCheck = checkExpectedRevision(loaded.state.revision, opts.expectedRevision);
   if (!revCheck.ok) return revCheck;
@@ -237,7 +244,7 @@ export function markAssetUsed(dataDir, projectId, assetId, usedByNodeId, opts = 
 
 export function removeAsset(dataDir, projectId, assetId, opts = {}) {
   const loaded = loadAssetsState(dataDir, projectId);
-  if (!loaded.ok) return { ok: false, status: 400, error: loaded.error };
+  if (!loaded.ok) return { ok: false, status: loaded.status || 400, code: loaded.code, error: loaded.error, backupPath: loaded.backupPath };
 
   const revCheck = checkExpectedRevision(loaded.state.revision, opts.expectedRevision);
   if (!revCheck.ok) return revCheck;
