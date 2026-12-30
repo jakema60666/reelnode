@@ -3,6 +3,48 @@
  */
 'use strict';
 
+/* Storyboard sheet mode (故事板整页): project-level toggle, default off.
+ * Stored under a reelnode_* key so the project envelope mirrors it.
+ * Segment/node data.storyboardMode overrides the project setting. */
+const STORYBOARD_MODE_KEY = 'reelnode_storyboard_mode_v1';
+function getProjectStoryboardMode() {
+  try {
+    return localStorage.getItem(STORYBOARD_MODE_KEY) === 'sheet' ? 'sheet' : 'off';
+  } catch (_e) { return 'off'; }
+}
+function setProjectStoryboardMode(mode) {
+  const next = mode === 'sheet' ? 'sheet' : 'off';
+  try { localStorage.setItem(STORYBOARD_MODE_KEY, next); } catch (_e) { /* storage unavailable */ }
+  renderStoryboardModePill();
+  return next;
+}
+function renderStoryboardModePill() {
+  if (typeof document === 'undefined') return;
+  const pill = document.getElementById('storyboardModePill');
+  if (!pill) return;
+  const on = getProjectStoryboardMode() === 'sheet';
+  pill.textContent = on ? '故事板：开' : '故事板：关';
+  pill.style.borderColor = on ? 'rgba(245,158,11,0.6)' : '';
+  pill.style.color = on ? '#fbbf24' : '';
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('DOMContentLoaded', () => {
+    renderStoryboardModePill();
+    const pill = document.getElementById('storyboardModePill');
+    if (pill && pill.dataset.boundClick !== '1') {
+      pill.dataset.boundClick = '1';
+      pill.addEventListener('click', () => {
+        const next = setProjectStoryboardMode(getProjectStoryboardMode() === 'sheet' ? 'off' : 'sheet');
+        if (typeof toast === 'function') {
+          toast(next === 'sheet'
+            ? '故事板整页模式已开：每段一页宫格图，审片批准后派 Flow'
+            : '故事板整页模式已关：恢复逐镜首帧流程');
+        }
+      });
+    }
+  });
+}
+
 const REFERENCE_NODE_TYPES = ['character_card', 'scene_card', 'prop_card', 'turnaround_4', 'anchor_grid'];
 
 const DEFAULT_SLOT_TAGS = {
@@ -1542,6 +1584,19 @@ function buildBridgeDispatchPayloadForNode(sel) {
   if (d.tailFrame && typeof d.tailFrame === 'object') {
     jobPayload.tailFrame = d.tailFrame;
   }
+  jobPayload.projectStoryboardMode = getProjectStoryboardMode();
+  if (d.storyboardMode === 'sheet' || d.storyboardMode === 'off') {
+    jobPayload.storyboardMode = d.storyboardMode;
+  }
+  if (Array.isArray(d.storyboardShots)) jobPayload.storyboardShots = d.storyboardShots;
+  if (Array.isArray(d.storyboardReferences)) jobPayload.storyboardReferences = d.storyboardReferences;
+  if (typeof d.storyboardStyle === 'string' && d.storyboardStyle.trim()) jobPayload.storyboardStyle = d.storyboardStyle.trim();
+  if (d.storyboardSheet && typeof d.storyboardSheet === 'object') {
+    jobPayload.storyboardSheet = d.storyboardSheet;
+  }
+  if (d.storyboardApproval && typeof d.storyboardApproval === 'object') {
+    jobPayload.storyboardApproval = d.storyboardApproval;
+  }
   return jobPayload;
 }
 
@@ -1583,11 +1638,28 @@ async function dispatchBridgeJobFromCanvas(jobOpts = {}) {
     ...(opts.tailFrameRelay && typeof opts.tailFrameRelay === 'object' ? { tailFrameRelay: opts.tailFrameRelay } : {}),
     ...(opts.tailFrameConfirmation && typeof opts.tailFrameConfirmation === 'object' ? { tailFrameConfirmation: opts.tailFrameConfirmation } : {}),
     ...(opts.tailFrame && typeof opts.tailFrame === 'object' ? { tailFrame: opts.tailFrame } : {}),
+    ...(opts.projectStoryboardMode ? { projectStoryboardMode: opts.projectStoryboardMode } : {}),
+    ...(opts.storyboardMode ? { storyboardMode: opts.storyboardMode } : {}),
+    ...(Array.isArray(opts.storyboardShots) ? { storyboardShots: opts.storyboardShots } : {}),
+    ...(Array.isArray(opts.storyboardReferences) ? { storyboardReferences: opts.storyboardReferences } : {}),
+    ...(opts.storyboardStyle ? { storyboardStyle: opts.storyboardStyle } : {}),
+    ...(opts.storyboardSheet && typeof opts.storyboardSheet === 'object' ? { storyboardSheet: opts.storyboardSheet } : {}),
+    ...(opts.storyboardApproval && typeof opts.storyboardApproval === 'object' ? { storyboardApproval: opts.storyboardApproval } : {}),
   };
+  const dispatchHeaders = { 'Content-Type': 'application/json' };
+  // Human review credential (memory only) so server-side verification can
+  // approve storyboard-sheet / tail-frame gates; body fields never count.
+  const creds = (typeof _reviewCredentials !== 'undefined' && _reviewCredentials) ? _reviewCredentials : {};
+  const confirmEl = typeof document !== 'undefined' ? document.getElementById('agentHumanConfirmation') : null;
+  const tokenEl = typeof document !== 'undefined' ? document.getElementById('agentHumanReviewToken') : null;
+  const humanConfirmation = String((confirmEl ? confirmEl.value : creds.confirmation) || '').trim();
+  const humanReviewToken = String((tokenEl ? tokenEl.value : creds.reviewToken) || '').trim();
+  if (humanConfirmation) dispatchHeaders['x-reelnode-human-confirmation'] = humanConfirmation;
+  if (humanReviewToken) dispatchHeaders['x-reelnode-human-review-token'] = humanReviewToken;
   try {
     const resp = await fetch(`${base}/api/bridge/dispatch`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: dispatchHeaders,
       body: JSON.stringify(body),
     });
     let data = null;
