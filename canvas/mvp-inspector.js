@@ -24,6 +24,45 @@ let subjectVault = [
 let cameraConfig = { body: 'ARRI Alexa 35', lens: 'Cooke Anamorphic', focal: '50mm', aperture: 'T2.0' };
 let generationRunId = 0;
 
+function loadInspectorEnvelopeSections() {
+  try {
+    if (typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.getSection === 'function') {
+      const savedVault = window.ReelNodeEnvelope.getSection('subjectVault', null);
+      if (Array.isArray(savedVault) && savedVault.length > 0) subjectVault = savedVault;
+      const savedCam = window.ReelNodeEnvelope.getSection('cameraConfig', null);
+      if (savedCam && typeof savedCam === 'object') {
+        cameraConfig = Object.assign({}, cameraConfig, savedCam);
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+function saveInspectorEnvelopeSection(name, value) {
+  try {
+    if (typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.setSection === 'function') {
+      return window.ReelNodeEnvelope.setSection(name, value);
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+loadInspectorEnvelopeSections();
+if (typeof window !== 'undefined') {
+  window.getSubjectVault = () => subjectVault;
+  window.getCameraConfig = () => cameraConfig;
+  window.setSubjectVault = (next) => {
+    if (!Array.isArray(next)) return;
+    subjectVault = next;
+    saveInspectorEnvelopeSection('subjectVault', subjectVault);
+  };
+  window.setCameraConfig = (next) => {
+    if (!next || typeof next !== 'object') return;
+    cameraConfig = Object.assign({}, cameraConfig, next);
+    saveInspectorEnvelopeSection('cameraConfig', cameraConfig);
+  };
+  window.loadInspectorEnvelopeSections = loadInspectorEnvelopeSections;
+}
+
 function logActivity(msg, level = 'info') {
   const now = new Date();
   const t = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
@@ -128,6 +167,7 @@ function renderInspector() {
       const desc = body.querySelector('#newEntDesc').value.trim();
       if (!tag) return;
       subjectVault.push({ tag, kind: '角色', descriptor: desc || '自定义主体', voice: 'Kore', hasRef: false });
+      saveInspectorEnvelopeSection('subjectVault', subjectVault);
       renderInspector(); logActivity(`新增主体 @${tag}`);
     });
     return;
@@ -268,8 +308,8 @@ function renderInspector() {
   `;
   if (typeof renderReferenceInspectorSection === 'function') renderReferenceInspectorSection(body, sel);
   if (typeof renderHuobaoInspectorSection === 'function') renderHuobaoInspectorSection(body, sel);
-  body.querySelector('#camBody').addEventListener('change', (e) => { cameraConfig.body = e.target.value; renderInspector(); });
-  body.querySelector('#camLens').addEventListener('change', (e) => { cameraConfig.lens = e.target.value; renderInspector(); });
+  body.querySelector('#camBody').addEventListener('change', (e) => { cameraConfig.body = e.target.value; saveInspectorEnvelopeSection('cameraConfig', cameraConfig); renderInspector(); });
+  body.querySelector('#camLens').addEventListener('change', (e) => { cameraConfig.lens = e.target.value; saveInspectorEnvelopeSection('cameraConfig', cameraConfig); renderInspector(); });
   body.querySelector('#btnTakePrev').addEventListener('click', () => {
     const next = (takeIdx - 1 + sel.data.takes.length) % sel.data.takes.length;
     sel.data.activeTakeId = sel.data.takes[next].id; sel.data.seed = sel.data.takes[next].seed;
@@ -449,10 +489,10 @@ function loadStarterTemplate(kind) {
     logActivity('已加载模板：电影感雨夜追击 (16:9)');
   } else if (kind === 'product') {
     state.nodes = [
-      { id: 'p_scr', type: 'script', x: 60, y: 120, title: '30s 产品广告脚本', data: { shots: [{ id: 1, size: 'ECU', move: 'orbit', duration: 5, imagePrompt: '极简暗场金属降噪耳机特写', videoPrompt: '180° 缓慢环绕高光', dialogue: '静谧，不止于降噪。' }] } },
+      { id: 'p_scr', type: 'script', x: 60, y: 120, title: '30s 产品广告脚本', data: { shots: [{ num: '01', size: 'ECU', move: 'orbit', duration: 5, imgPrompt: '极简暗场金属降噪耳机特写', vidPrompt: '180° 缓慢环绕高光', sfx: '静谧，不止于降噪。' }] } },
       { id: 'p_img', type: 'image', x: 400, y: 100, title: '主KV 棚拍图', data: { ratio: '16:9', lens: '85mm', prompt: '商业棚拍暗调轮廓光产品特写', generated: true, seed: 'prod_kv' } },
-      { id: 'p_vid', type: 'video', x: 720, y: 100, title: '环绕展示 Omni Flash', data: { model: 'gemini-omni-flash-flow', cameraMove: 'orbit', duration: 8, prompt: '产品缓慢旋转高光流转' } },
-      { id: 'p_tts', type: 'audio', x: 720, y: 370, title: '质感男声口播', data: { mode: 'tts', voice: 'Charon', text: '新一代旗舰降噪，让世界瞬间安静。' } },
+      { id: 'p_vid', type: 'video', x: 720, y: 100, title: '环绕展示 Omni Flash', data: { model: 'gemini-omni-flash-flow', move: 'orbit', duration: 8, prompt: '产品缓慢旋转高光流转' } },
+      { id: 'p_tts', type: 'audio', x: 720, y: 370, title: '质感男声口播', data: { mode: 'TTS', voice: 'Charon', text: '新一代旗舰降噪，让世界瞬间安静。' } },
       { id: 'p_cmp', type: 'compose', x: 1060, y: 190, title: '广告成片轨', data: { clips: [] } },
     ];
     state.edges = [
@@ -464,11 +504,11 @@ function loadStarterTemplate(kind) {
     logActivity('已加载模板：30s 智能产品广告');
   } else if (kind === 'comic34') {
     state.nodes = [
-      { id: 'c_scr', type: 'script', x: 60, y: 120, title: '3:4 竖屏漫剧分镜', data: { shots: [{ id: 1, size: 'MCU', move: 'push', duration: 3, imagePrompt: '3:4 竖屏韩漫厚涂，@char_main 雨中回眸', videoPrompt: '轻推近眼神特写', dialogue: '你以为我还会等吗？' }] } },
-      { id: 'c_txt', type: 'text', x: 390, y: 30, title: '画风与角色锁定', data: { text: '@char_main 韩漫精修厚涂，清晰线稿，冷暖对比，3:4 竖屏' } },
+      { id: 'c_scr', type: 'script', x: 60, y: 120, title: '3:4 竖屏漫剧分镜', data: { shots: [{ num: '01', size: 'MCU', move: 'push', duration: 3, imgPrompt: '3:4 竖屏韩漫厚涂，@char_main 雨中回眸', vidPrompt: '轻推近眼神特写', sfx: '你以为我还会等吗？' }] } },
+      { id: 'c_txt', type: 'text', x: 390, y: 30, title: '画风与角色锁定', data: { prompt: '@char_main 韩漫精修厚涂，清晰线稿，冷暖对比，3:4 竖屏' } },
       { id: 'c_img', type: 'image', x: 400, y: 210, title: '分镜主图 3:4', data: { ratio: '3:4', lens: '50mm', prompt: '@char_main 情绪特写，雨夜街灯', generated: true, seed: 'comic_34' } },
-      { id: 'c_vid', type: 'video', x: 720, y: 150, title: '微动态漫剧镜', data: { model: 'gemini-omni-flow', cameraMove: 'push', duration: 5, prompt: '发丝与雨滴飘动，缓推' } },
-      { id: 'c_tts', type: 'audio', x: 720, y: 400, title: '主角对白配音', data: { mode: 'tts', voice: 'Kore', text: '你以为我还会等吗？' } },
+      { id: 'c_vid', type: 'video', x: 720, y: 150, title: '微动态漫剧镜', data: { model: 'gemini-omni-flow', move: 'push', duration: 5, prompt: '发丝与雨滴飘动，缓推' } },
+      { id: 'c_tts', type: 'audio', x: 720, y: 400, title: '主角对白配音', data: { mode: 'TTS', voice: 'Kore', text: '你以为我还会等吗？' } },
       { id: 'c_cmp', type: 'compose', x: 1060, y: 200, title: '3:4 成片导出', data: { clips: [] } },
     ];
     state.edges = [

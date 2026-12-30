@@ -265,6 +265,20 @@ function bindEvents() {
         n.y = snapVal(pos.y + dy);
         nextPositions[id] = { x: n.x, y: n.y };
       });
+      // P1-11: Alignment & equal-spacing snap guides during drag
+      const movedIds = Object.keys(interaction.startPositions);
+      if (movedIds.length > 0 && typeof window.computeAndRenderAlignGuides === 'function') {
+        const snapDelta = window.computeAndRenderAlignGuides(movedIds);
+        if (snapDelta && (snapDelta.dx || snapDelta.dy)) {
+          movedIds.forEach((id) => {
+            const n = state.nodes.find((x) => x.id === id);
+            if (!n) return;
+            n.x += snapDelta.dx;
+            n.y += snapDelta.dy;
+            nextPositions[id] = { x: n.x, y: n.y };
+          });
+        }
+      }
       scheduleCanvasFrame({ positions: nextPositions, edges: true, groups: true, minimap: true });
     } else if (interaction.type === 'wire') {
       const pt = screenToWorld(e.clientX, e.clientY);
@@ -273,15 +287,40 @@ function bindEvents() {
     }
   });
 
-  window.addEventListener('mouseup', () => {
+  window.addEventListener('mouseup', (e) => {
     if (interaction) {
       flushCanvasFrame();
       if (interaction.type === 'drag' && interaction.moved) saveLocal();
-      if (interaction.type === 'wire') { tempWire = null; renderEdges(); }
+      if (interaction.type === 'drag' && typeof window.clearAlignGuides === 'function') {
+        window.clearAlignGuides();
+      }
+      if (interaction.type === 'wire') {
+        const wireFromId = interaction.fromId;
+        const wireFromType = interaction.fromType;
+        if (typeof window.clearPortCompatibilityHighlights === 'function') {
+          window.clearPortCompatibilityHighlights();
+        }
+        const target = e && e.target;
+        const isEmptyDrop = target && (
+          target === vp
+          || target.id === 'gridLayer'
+          || target.id === 'edgesLayer'
+          || target.id === 'swimlanesLayer'
+          || (target.classList && target.classList.contains('swimlane-band'))
+        );
+        if (isEmptyDrop && wireFromId && typeof window.openWireCreateNodeMenu === 'function') {
+          window.openWireCreateNodeMenu(wireFromId, wireFromType, e.clientX, e.clientY);
+        }
+        tempWire = null;
+        renderEdges();
+      }
       interaction = null;
       vp.classList.remove('panning');
     }
     syncGroupRerunToolbarState();
+    if (typeof window.syncFloatingSelectionToolbar === 'function') {
+      window.syncFloatingSelectionToolbar();
+    }
   });
 
   // Mobile Touch Gestures: single-finger pan/drag, tap -> bottom drawer, two-finger pinch-to-zoom
@@ -766,10 +805,12 @@ function ensureArchiveButtons() {
           const visual = parts[0] || clean;
           const dm = /(?:台词|对白|旁白|dialogue)\s*[:：]\s*["“”]?([^"“”\n]+)["“”]?/i.exec(clean);
           const dialogue = dm ? dm[1].trim() : '';
-          shots.push({ id: idx + 1, size: idx===0?'LS':'MCU', move: idx%2===0?'push':'tracking', duration: 4, imagePrompt: visual, videoPrompt: visual, dialogue });
+          const shotNum = String(idx + 1).padStart(2, '0');
+          const shotMove = idx % 2 === 0 ? 'push' : 'tracking';
+          shots.push({ num: shotNum, size: idx===0?'LS':'MCU', move: shotMove, duration: 4, imgPrompt: visual, vidPrompt: visual, sfx: dialogue });
           const iid = `n_st_img_${idx+1}`, vid = `n_st_vid_${idx+1}`, y = 60 + idx * 260;
-          state.nodes.push({ id: iid, type: 'image', x: 420, y, title: `镜${idx+1} 主图 (3:4)`, data: { ratio: '3:4', lens: '50mm', prompt: visual, webProvider: 'nano-banana-3-web', generated: false } });
-          state.nodes.push({ id: vid, type: 'video', x: 740, y, title: `镜${idx+1} 动态`, data: { cameraMove: idx%2===0?'push':'tracking', duration: 8, prompt: visual, webProvider: 'omni-flow-web' } });
+          state.nodes.push({ id: iid, type: 'image', x: 420, y, title: `镜${shotNum} 主图 (3:4)`, data: { ratio: '3:4', lens: '50mm', prompt: visual, webProvider: 'nano-banana-3-web', generated: false } });
+          state.nodes.push({ id: vid, type: 'video', x: 740, y, title: `镜${shotNum} 动态`, data: { move: shotMove, duration: 8, prompt: visual, webProvider: 'omni-flow-web' } });
           state.edges.push({ id: uid('e'), from: 'n_story_scr', to: iid });
           state.edges.push({ id: uid('e'), from: iid, to: vid });
         });
@@ -900,19 +941,28 @@ function ensureArchiveButtons() {
     };
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {}
     updateModeBadge();
-const modeBadgeEl = document.getElementById('modeBadge');
-updateAccountPill();
-const accPillEl = document.getElementById('accountPill');
-if (accPillEl) accPillEl.addEventListener('click', () => openR3Modal('accounts', state.nodes[0] || null));
-if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
-  webBridgeMode = !webBridgeMode;
-  updateModeBadge();
-  logActivity(webBridgeMode ? '已切回默认：网页订阅模式（Nano Banana 3 / Veo / Omni / Flow，零 API 费用）' : '已切换为备选：API / BYOK 模式');
-});
+    updateAccountPill();
     closeSettings();
     renderNodes({ preserveFocus: true });
     toast(isApiConfigured() ? '已保存 BYOK Gemini / API 配置（仅存本地）' : '已保存，当前继续使用本地演示模式');
   });
+
+  // P0-1: Bind #modeBadge and #accountPill in bindEvents() init (never inside btnSaveSettings), guarded against duplicate binds
+  updateAccountPill();
+  const modeBadgeInitEl = document.getElementById('modeBadge');
+  if (modeBadgeInitEl && modeBadgeInitEl.dataset.boundClick !== '1') {
+    modeBadgeInitEl.dataset.boundClick = '1';
+    modeBadgeInitEl.addEventListener('click', () => {
+      webBridgeMode = !webBridgeMode;
+      updateModeBadge();
+      logActivity(webBridgeMode ? '已切回默认：网页订阅模式（Nano Banana 3 / Veo / Omni / Flow，零 API 费用）' : '已切换为备选：API / BYOK 模式');
+    });
+  }
+  const accPillInitEl = document.getElementById('accountPill');
+  if (accPillInitEl && accPillInitEl.dataset.boundClick !== '1') {
+    accPillInitEl.dataset.boundClick = '1';
+    accPillInitEl.addEventListener('click', () => openR3Modal('accounts', state.nodes[0] || null));
+  }
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
@@ -921,26 +971,46 @@ if (modeBadgeEl) modeBadgeEl.addEventListener('click', () => {
     const tag = document.activeElement && document.activeElement.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable) || (edit && edit.isContentEditable)) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === 'z') {
+    const lowerKey = String(e.key || '').toLowerCase();
+    if (mod && lowerKey === 'z') {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
-    } else if (mod && e.key.toLowerCase() === 'y') {
+    } else if (mod && lowerKey === 'y') {
       e.preventDefault(); redo();
-    } else if (mod && e.key.toLowerCase() === 'd') {
+    } else if (mod && lowerKey === 'd') {
       e.preventDefault(); duplicateSelected();
-    } else if (mod && e.key.toLowerCase() === 's') {
+    } else if (mod && lowerKey === 's') {
       e.preventDefault(); exportJson();
-    } else if (mod && e.key.toLowerCase() === 'g') {
+    } else if (mod && lowerKey === 'g') {
       e.preventDefault(); groupSelected();
+    } else if (mod && lowerKey === 'f') {
+      e.preventDefault();
+      if (typeof window.openNodeSearchModal === 'function') window.openNodeSearchModal();
+    } else if (mod && lowerKey === 'c') {
+      if (selectedIds.size > 0 && typeof window.copySelectedNodesToClipboard === 'function') {
+        e.preventDefault();
+        window.copySelectedNodesToClipboard();
+      }
+    } else if (mod && lowerKey === 'v') {
+      if (typeof window.pasteNodesFromClipboard === 'function' && window.hasClipboardNodes && window.hasClipboardNodes()) {
+        e.preventDefault();
+        window.pasteNodesFromClipboard();
+      }
+    } else if (mod && (e.key === '0' || e.code === 'Digit0')) {
+      e.preventDefault();
+      if (typeof fitCanvasView === 'function') fitCanvasView();
+      else { state.viewport = { x: 18, y: 14, zoom: 0.50 }; applyViewport(); saveLocal(); }
     } else if (e.key === ' ') {
       e.preventDefault();
       if (tlPlaying) stopTimelinePlayback(); else startTimelinePlayback();
     } else if (e.key === 'Escape') {
       document.getElementById('settingsModal').classList.remove('open');
+      if (typeof window.closeCanvasOverlays === 'function') window.closeCanvasOverlays();
       selectedIds.clear();
       if (typeof selectedGroupId !== 'undefined') selectedGroupId = null;
       document.querySelectorAll('.node.selected, .node-virtual-placeholder.selected').forEach(el => el.classList.remove('selected'));
       syncGroupRerunToolbarState();
+      if (typeof window.syncFloatingSelectionToolbar === 'function') window.syncFloatingSelectionToolbar();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       if (selectedIds.size > 0) {
         const ids = Array.from(selectedIds);
@@ -1085,33 +1155,95 @@ function injectInspectorReviewCard() {
     pushAgentEvent('agent.gate_updated', sel.id, sel.data.requireReview ? '已开启「需我确认」审片门禁' : '已关闭审片门禁');
     if (typeof updateNodePatch !== 'function' || !updateNodePatch(sel.id)) renderNodes();
   });
-  const btnApp = card.querySelector('#btnAgentApprove');
-  if (btnApp) {
-    btnApp.addEventListener('click', () => {
-      const fb = (card.querySelector('#agentReviewFeedback')?.value || '').trim();
-      sel.data.agentStatus = 'done';
-      sel.data.agentPercent = 100;
-      sel.data.agentMessage = fb ? `已通过：${fb}` : '人工审片已通过';
+  const submitReviewDecision = async (decision) => {
+    const fb = (card.querySelector('#agentReviewFeedback')?.value || '').trim();
+    const label = decision === 'approve' ? '通过' : '打回重做';
+    const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
+      ? window.confirm.bind(window)
+      : null;
+    if (confirmFn && !confirmFn(`确认以人工身份「${label}」节点「${sel.title || sel.id}」？${fb ? '\n意见：' + fb : ''}`)) {
+      return { ok: false, cancelled: true };
+    }
+    const sseInputEl = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
+    const hasExplicitBackend = Boolean(sseInputEl && sseInputEl.value && String(sseInputEl.value).trim());
+    const isFileProto = typeof location !== 'undefined' && location.protocol === 'file:';
+    const base = (isFileProto && !hasExplicitBackend)
+      ? ''
+      : (typeof getSafeLocalBackendBase === 'function'
+        ? getSafeLocalBackendBase({ silent: true })
+        : '');
+    if (!base) {
+      const msg = `审片${label}失败：未连接本地后端，已拒绝仅在本地伪造通过`;
+      toast(`⚠ ${msg}`);
+      if (typeof logActivity === 'function') logActivity(msg, 'err');
+      pushAgentEvent('agent.review_error', sel.id, msg, sel.data.agentPercent || 0);
+      return { ok: false, error: 'BACKEND_UNAVAILABLE' };
+    }
+    const projectId = typeof getCurrentProjectId === 'function' ? getCurrentProjectId() : (state.projectId || 'default');
+    const url = `${base}/api/agent/reviews/${encodeURIComponent(sel.id)}/decision`;
+    const payload = {
+      decision,
+      feedback: fb,
+      projectId,
+      reviewerId: 'human-user',
+      reviewerType: 'human',
+    };
+    const btnAppEl = card.querySelector('#btnAgentApprove');
+    const btnRejEl = card.querySelector('#btnAgentReject');
+    if (btnAppEl) btnAppEl.disabled = true;
+    if (btnRejEl) btnRejEl.disabled = true;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-ReelNode-Review-Intent': 'human-decision',
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        const errMsg = data.message || data.error || `HTTP ${res.status}`;
+        toast(`⚠ 审片${label}失败：${errMsg}`);
+        if (typeof logActivity === 'function') logActivity(`审片${label}失败 [${sel.id}]：${errMsg}`, 'err');
+        pushAgentEvent('agent.review_error', sel.id, `后端拒绝${label}：${errMsg}`, sel.data.agentPercent || 0);
+        return { ok: false, error: errMsg, status: res.status };
+      }
+      if (decision === 'approve') {
+        sel.data.agentStatus = 'done';
+        sel.data.agentPercent = 100;
+        sel.data.agentMessage = fb ? `已通过：${fb}` : '人工审片已通过';
+      } else {
+        sel.data.agentStatus = 'pending';
+        sel.data.agentPercent = 0;
+        sel.data.agentMessage = fb ? `已打回：${fb}` : '已打回等待 Agent 重做';
+      }
       sel.data.lastReviewFeedback = fb;
       saveLocal();
-      pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, 100);
+      pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, sel.data.agentPercent);
       if (typeof updateNodePatch !== 'function' || !updateNodePatch(sel.id)) renderNodes();
       renderInspector();
-    });
+      toast(`已完成人工审片：${label}`);
+      return { ok: true, data };
+    } catch (err) {
+      const errMsg = err && err.message ? err.message : '网络错误';
+      toast(`⚠ 审片${label}失败：${errMsg}`);
+      if (typeof logActivity === 'function') logActivity(`审片${label}失败 [${sel.id}]：${errMsg}`, 'err');
+      pushAgentEvent('agent.review_error', sel.id, `审片请求异常：${errMsg}`, sel.data.agentPercent || 0);
+      return { ok: false, error: errMsg };
+    } finally {
+      if (btnAppEl) btnAppEl.disabled = false;
+      if (btnRejEl) btnRejEl.disabled = false;
+    }
+  };
+  if (typeof window !== 'undefined') window._lastSubmitReviewDecision = submitReviewDecision;
+  const btnApp = card.querySelector('#btnAgentApprove');
+  if (btnApp) {
+    btnApp.addEventListener('click', () => { submitReviewDecision('approve'); });
   }
   const btnRej = card.querySelector('#btnAgentReject');
   if (btnRej) {
-    btnRej.addEventListener('click', () => {
-      const fb = (card.querySelector('#agentReviewFeedback')?.value || '').trim();
-      sel.data.agentStatus = 'pending';
-      sel.data.agentPercent = 0;
-      sel.data.agentMessage = fb ? `已打回：${fb}` : '已打回等待 Agent 重做';
-      sel.data.lastReviewFeedback = fb;
-      saveLocal();
-      pushAgentEvent('agent.review_decided', sel.id, sel.data.agentMessage, 0);
-      if (typeof updateNodePatch !== 'function' || !updateNodePatch(sel.id)) renderNodes();
-      renderInspector();
-    });
+    btnRej.addEventListener('click', () => { submitReviewDecision('reject'); });
   }
 }
 

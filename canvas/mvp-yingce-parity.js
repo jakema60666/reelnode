@@ -60,7 +60,9 @@
   }
 
   function safeHtml(s) {
-    return typeof escapeHtml === 'function' ? escapeHtml(s) : String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    return typeof escapeHtml === 'function'
+      ? escapeHtml(s)
+      : String(s ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function safeAttr(s) {
     return typeof escapeAttr === 'function' ? escapeAttr(s) : safeHtml(s);
@@ -453,13 +455,7 @@
   function seedDefaultQueueIfEmpty() {
     const existing = loadLocalQueue();
     if (existing.length > 0) return existing;
-    const now = new Date().toISOString();
-    return [
-      hydrateLocalTask({ id: 'q_seed_text', modality: 'text', title: '分镜提示词规划（订阅制）', status: 'succeeded', phase: 'completed', progress: 100, error: '', attempts: 1, checkpoint: { step: 3, totalSteps: 3, lastCompletedStep: 'completed' }, createdAt: now, updatedAt: now }),
-      hydrateLocalTask({ id: 'q_seed_image', modality: 'image', title: '主角四视图设定表', status: 'running', phase: 'running', progress: 55, executorId: LOCAL_EXECUTOR_ID, leaseExpiresAt: new Date(Date.now() + 120000).toISOString(), error: '', attempts: 1, checkpoint: { step: 2, totalSteps: 3, lastCompletedStep: 'step_2_render' }, createdAt: now, updatedAt: now }),
-      hydrateLocalTask({ id: 'q_seed_video', modality: 'video', title: '镜头 #1 推进视频', status: 'queued', phase: 'queued', progress: 0, error: '', attempts: 0, checkpoint: { step: 0, totalSteps: 3, lastCompletedStep: '' }, createdAt: now, updatedAt: now }),
-      hydrateLocalTask({ id: 'q_seed_audio', modality: 'audio', title: '角色声音样本 / 配音轨', status: 'failed', phase: 'failed', progress: 33, error: '缺少参考音频输入', failureKind: 'invalid_input', failureLabel: '参数错误', needsHuman: true, retryable: false, attempts: 1, checkpoint: { step: 1, totalSteps: 3, lastCompletedStep: 'step_1_prepare' }, createdAt: now, updatedAt: now }),
-    ];
+    return [];
   }
 
   function saveLocalQueue(tasks) {
@@ -646,7 +642,13 @@
       updatedAt: new Date().toISOString(),
     });
     const base = getBackendBaseUrl();
-    if (base && location.protocol !== 'file:') {
+    const requireBackend = Boolean(options && options.requireBackend);
+    if (requireBackend && (!base || (typeof location !== 'undefined' && location.protocol === 'file:'))) {
+      const err = new Error('BACKEND_UNAVAILABLE: 未连接本地后端，无法执行真实入队');
+      err.code = 'BACKEND_UNAVAILABLE';
+      throw err;
+    }
+    if (base && (typeof location === 'undefined' || location.protocol !== 'file:')) {
       try {
         const r = await fetch(`${base}/api/queue`, {
           method: 'POST',
@@ -663,7 +665,15 @@
             reason: metaReason || undefined,
           }),
         });
-        if (r.ok) {
+        if (!r.ok) {
+          const errData = await r.json().catch(() => ({}));
+          if (requireBackend) {
+            const err = new Error(errData.message || errData.error || `QUEUE_ENQUEUE_HTTP_${r.status}`);
+            err.code = 'QUEUE_ENQUEUE_FAILED';
+            err.status = r.status;
+            throw err;
+          }
+        } else {
           const data = await r.json();
           if (data.task) {
             task = hydrateLocalTask({
@@ -673,9 +683,15 @@
               source: data.task.source !== undefined ? data.task.source : metaSource,
               reason: data.task.reason !== undefined ? data.task.reason : metaReason,
             });
+          } else if (requireBackend) {
+            const err = new Error('QUEUE_ENQUEUE_INVALID_RESPONSE');
+            err.code = 'QUEUE_ENQUEUE_INVALID_RESPONSE';
+            throw err;
           }
         }
-      } catch {}
+      } catch (err) {
+        if (requireBackend) throw err;
+      }
     }
     queueTasks.unshift(task);
     saveLocalQueue(queueTasks);
@@ -1086,7 +1102,7 @@
               ${(isClaimable || isRunning) ? `<button type="button" class="btn btn-sm btn-danger" data-q-cancel="${safeAttr(t.id)}">取消</button>` : ''}
             </div>
           </div>`;
-        }).join('') : `<div class="yp-empty">当前筛选下暂无排队任务</div>`}
+        }).join('') : `<div class="yp-empty">${queueTasks.length === 0 ? '队列为空，暂无任务（连接后端或手动添加任务后将在此显示）' : '当前筛选下暂无排队任务'}</div>`}
       </div>
       <div class="yp-card" id="bridgeReceiptsSection" style="margin-top:8px;">
         <div class="yp-card-meta">
@@ -1246,9 +1262,9 @@
       const id = uid('script');
       const data = {
         shots: [
-          { num: 1, size: 'LS', move: 'push', duration: 3, imgPrompt: `${refs ? refs + ' ' : ''}建立镜头：交代空间与光影（待填）`, vidPrompt: '缓慢推进' },
-          { num: 2, size: 'MCU', move: 'tracking', duration: 3, imgPrompt: `${refs ? refs + ' ' : ''}中近景：主体动作推进（待填）`, vidPrompt: '跟随镜头' },
-          { num: 3, size: 'CU', move: 'push', duration: 2, imgPrompt: `${refs ? refs + ' ' : ''}特写：表情与道具收束（待填）`, vidPrompt: '微推镜头' },
+          { num: '01', size: 'LS', move: 'push', duration: 3, imgPrompt: `${refs ? refs + ' ' : ''}建立镜头：交代空间与光影（待填）`, vidPrompt: '缓慢推进', sfx: '' },
+          { num: '02', size: 'MCU', move: 'tracking', duration: 3, imgPrompt: `${refs ? refs + ' ' : ''}中近景：主体动作推进（待填）`, vidPrompt: '跟随镜头', sfx: '' },
+          { num: '03', size: 'CU', move: 'push', duration: 2, imgPrompt: `${refs ? refs + ' ' : ''}特写：表情与道具收束（待填）`, vidPrompt: '微推镜头', sfx: '' },
         ],
       };
       const slot = typeof findNextFreeSwimlaneSlot === 'function' ? findNextFreeSwimlaneSlot({ type: 'script', title: 'AI 分镜规划 · 草稿', data }, state.nodes) : { x: 760, y: 32 };
@@ -1428,10 +1444,21 @@
             if (!window.confirmReplaceCanvasState('导入 JSON')) return;
           }
           pushHistory();
+          if (parsed.projectId && String(parsed.projectId).trim()) {
+            state.projectId = String(parsed.projectId).trim();
+          }
           const ids = new Set();
+          let maxNumericId = Number(state.nextId) || 100;
           state.nodes = parsed.nodes.map((n, i) => {
             const id = String((n && n.id) || `imp_${i + 1}`);
             ids.add(id);
+            const numMatches = id.match(/\d+/g);
+            if (numMatches) {
+              numMatches.forEach((m) => {
+                const v = Number(m);
+                if (Number.isFinite(v) && v >= maxNumericId && v < 1e9) maxNumericId = v;
+              });
+            }
             const data = (n && n.data && typeof n.data === 'object') ? Object.assign({}, n.data) : {};
             if (n.type === 'character_card') {
               if (data.voiceSampleUrl === undefined) data.voiceSampleUrl = '';
@@ -1450,8 +1477,32 @@
           state.edges = Array.isArray(parsed.edges)
             ? parsed.edges.filter((ed) => ed && ids.has(String(ed.from)) && ids.has(String(ed.to)))
             : [];
+          state.edges.forEach((ed) => {
+            const numMatches = String((ed && ed.id) || '').match(/\d+/g);
+            if (numMatches) {
+              numMatches.forEach((m) => {
+                const v = Number(m);
+                if (Number.isFinite(v) && v >= maxNumericId && v < 1e9) maxNumericId = v;
+              });
+            }
+          });
+          state.nextId = Math.max(Number(parsed.nextId) || 0, maxNumericId + 1);
           state.groups = Array.isArray(parsed.groups) ? parsed.groups : [];
           state.timelineOrder = Array.isArray(parsed.timelineOrder) ? parsed.timelineOrder : [];
+          if (parsed.envelope && typeof parsed.envelope === 'object' && typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.importEnvelope === 'function') {
+            window.ReelNodeEnvelope.importEnvelope(parsed.envelope, { projectId: state.projectId, force: true, silent: true });
+          } else if (typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.syncProjectId === 'function') {
+            window.ReelNodeEnvelope.syncProjectId(state.projectId);
+          }
+          if (Array.isArray(parsed.subjectVault) && typeof window !== 'undefined' && typeof window.setSubjectVault === 'function') {
+            window.setSubjectVault(parsed.subjectVault);
+          }
+          if (parsed.cameraConfig && typeof parsed.cameraConfig === 'object' && typeof window !== 'undefined' && typeof window.setCameraConfig === 'function') {
+            window.setCameraConfig(parsed.cameraConfig);
+          }
+          if (typeof window !== 'undefined' && typeof window.loadInspectorEnvelopeSections === 'function') {
+            window.loadInspectorEnvelopeSections();
+          }
           renderAll();
           if (typeof fitCanvasView === 'function') fitCanvasView();
           saveLocal();

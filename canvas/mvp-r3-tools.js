@@ -101,8 +101,8 @@ function openR3Modal(mode, imgNode) {
               <div style="font-size:10px;color:var(--text-secondary);">Profile: ${escapeHtml(a.chromeProfileName)} · CDP:${a.cdpPort||'无'} · 今日派发:${a.dispatchesToday}</div>
             </div>
             <div style="display:flex;gap:4px;">
-              <button class="btn btn-sm" data-acc-toggle="${a.id}">${a.status==='cooldown'?'恢复就绪':'标为冷却'}</button>
-              <button class="btn btn-sm ${a.id===activeAccountId?'btn-primary':''}" data-acc-use="${a.id}">${a.id===activeAccountId?'当前使用':'切换'}</button>
+              <button class="btn btn-sm" data-acc-toggle="${escapeAttr(a.id)}">${a.status==='cooldown'?'恢复就绪':'标为冷却'}</button>
+              <button class="btn btn-sm ${a.id===activeAccountId?'btn-primary':''}" data-acc-use="${escapeAttr(a.id)}">${a.id===activeAccountId?'当前使用':'切换'}</button>
             </div>
           </div>`).join('')}
       </div>
@@ -202,11 +202,11 @@ function openR3Modal(mode, imgNode) {
     title.textContent = '焦点编辑 · 跨图元素拾取 (@el)';
     body.innerHTML = `
       <div class="field-label">选择来源图像节点</div>
-      <select id="feSrcSel" class="field-input">${(others.length ? others : [imgNode]).map(n => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.title)}</option>`).join('')}</select>
+      <select id="feSrcSel" class="field-input">${(others.length ? others : [imgNode]).map(n => `<option value="${escapeAttr(n.id)}">${escapeHtml(n.title)}</option>`).join('')}</select>
       <div class="field-label" style="margin-top:8px;">拾取 ROI 区域</div>
-      <div class="chips" id="feRoiChips">${['主角面部','服装材质','前景道具','整体光影'].map(r => `<span class="chip ${feDraft.roi===r?'active':''}" data-roi="${r}">${r}</span>`).join('')}</div>
+      <div class="chips" id="feRoiChips">${['主角面部','服装材质','前景道具','整体光影'].map(r => `<span class="chip ${feDraft.roi===r?'active':''}" data-roi="${escapeAttr(r)}">${escapeHtml(r)}</span>`).join('')}</div>
       <div class="field-label" style="margin-top:8px;">引用标签（受 Omni 5 槽位上限约束：当前 ${curRefs.length}/5）</div>
-      <input id="feTagInput" class="field-input" value="${escapeHtml(feDraft.tag)}" />
+      <input id="feTagInput" class="field-input" value="${escapeAttr(feDraft.tag)}" />
     `;
     body.querySelector('#feSrcSel').addEventListener('change', e => { feDraft.srcNodeId = e.target.value; });
     body.querySelector('#feTagInput').addEventListener('input', e => { feDraft.tag = e.target.value.trim() || '@el_1'; });
@@ -251,8 +251,21 @@ function openR3Modal(mode, imgNode) {
     const mc = body.querySelector('#maskCanvas');
     const mctx = mc.getContext('2d');
     let drawing = false;
+    if (window._rnMaskMouseUpHandler) {
+      window.removeEventListener('mouseup', window._rnMaskMouseUpHandler);
+      window._rnMaskMouseUpHandler = null;
+    }
     mc.addEventListener('mousedown', () => { drawing = true; });
-    window.addEventListener('mouseup', () => { drawing = false; });
+    const onMaskMouseUp = () => {
+      drawing = false;
+      const modalEl = document.getElementById('r3Modal');
+      if (modalEl && !modalEl.classList.contains('open')) {
+        window.removeEventListener('mouseup', onMaskMouseUp);
+        if (window._rnMaskMouseUpHandler === onMaskMouseUp) window._rnMaskMouseUpHandler = null;
+      }
+    };
+    window._rnMaskMouseUpHandler = onMaskMouseUp;
+    window.addEventListener('mouseup', onMaskMouseUp);
     mc.addEventListener('mousemove', (e) => {
       if (!drawing) return;
       const rect = mc.getBoundingClientRect();
@@ -304,14 +317,53 @@ function alignSelected(mode) {
   if (selectedIds.size < 2) { toast('请先多选至少 2 个节点'); return; }
   pushHistory();
   const picked = state.nodes.filter(n => selectedIds.has(n.id));
+  const getW = (n) => {
+    const el = typeof document !== 'undefined' ? document.getElementById(`node-${n.id}`) : null;
+    return (el && el.offsetWidth > 0) ? el.offsetWidth : ((NODE_META[n.type] && NODE_META[n.type].width) || 280);
+  };
+  const getH = (n) => {
+    const el = typeof document !== 'undefined' ? document.getElementById(`node-${n.id}`) : null;
+    return (el && el.offsetHeight > 0) ? el.offsetHeight : (typeof getFallbackNodeHeight === 'function' ? getFallbackNodeHeight(n) : 180);
+  };
   if (mode === 'left') {
     const minX = Math.min(...picked.map(n => n.x));
     picked.forEach(n => { n.x = minX; });
   } else if (mode === 'top') {
     const minY = Math.min(...picked.map(n => n.y));
     picked.forEach(n => { n.y = minY; });
+  } else if (mode === 'centerX') {
+    const cx = picked.reduce((s, n) => s + n.x + getW(n) / 2, 0) / picked.length;
+    picked.forEach(n => { n.x = Math.round(cx - getW(n) / 2); });
+  } else if (mode === 'centerY') {
+    const cy = picked.reduce((s, n) => s + n.y + getH(n) / 2, 0) / picked.length;
+    picked.forEach(n => { n.y = Math.round(cy - getH(n) / 2); });
+  } else if (mode === 'horizontal') {
+    const sorted = [...picked].sort((a, b) => a.x - b.x || a.y - b.y);
+    let cursorX = sorted[0].x;
+    const baseY = sorted[0].y;
+    const gap = 40;
+    sorted.forEach(n => { n.x = cursorX; n.y = baseY; cursorX += getW(n) + gap; });
+  } else if (mode === 'vertical') {
+    const sorted = [...picked].sort((a, b) => a.y - b.y || a.x - b.x);
+    const baseX = sorted[0].x;
+    let cursorY = sorted[0].y;
+    const gap = 36;
+    sorted.forEach(n => { n.x = baseX; n.y = cursorY; cursorY += getH(n) + gap; });
+  } else if (mode === 'grid') {
+    const sorted = [...picked].sort((a, b) => a.y - b.y || a.x - b.x);
+    const cols = Math.max(2, Math.ceil(Math.sqrt(sorted.length)));
+    const baseX = Math.min(...sorted.map(n => n.x));
+    const baseY = Math.min(...sorted.map(n => n.y));
+    const colGap = 40;
+    const rowGap = 40;
+    const cellW = Math.max(...sorted.map(getW));
+    const cellH = Math.max(...sorted.map(getH));
+    sorted.forEach((n, idx) => {
+      n.x = baseX + (idx % cols) * (cellW + colGap);
+      n.y = baseY + Math.floor(idx / cols) * (cellH + rowGap);
+    });
   }
-  saveLocal(); renderAll(); logActivity(`已对齐 ${picked.length} 个选中节点 (${mode})`);
+  saveLocal(); renderAll(); logActivity(`已对齐/排列 ${picked.length} 个选中节点 (${mode})`);
 }
 
 function duplicateSelected() {
@@ -343,24 +395,220 @@ function autoLayoutLR() {
   applyViewport(); saveLocal(); renderAll();
 }
 
-function runBatchTopo() {
-  generationRunId += 1;
-  const runId = generationRunId;
-  const targets = state.nodes.filter(n => n.type === 'image' || n.type === 'video');
-  const cost = computeProjectCost();
-  logActivity(`启动拓扑批量任务 Run#${runId}：共 ${targets.length} 个生成节点，预估 $${cost.toFixed(2)}${cost > budgetCapUsd ? '（超预算！）' : ''}`, cost > budgetCapUsd ? 'warn' : 'info');
-  document.getElementById('activityDrawer').classList.add('open');
-  toast(`已启动批量任务 Run#${runId}（并发上限：视频 2 / 图像 3）`);
-  setTimeout(() => {
-    if (runId !== generationRunId) return;
-    logActivity(`批量任务 Run#${runId} 全部完成（演示模式）`);
-  }, 900);
+function computeBatchKahnLayers(targetNodes, allEdges) {
+  const nodes = Array.isArray(targetNodes) ? targetNodes.filter(Boolean) : [];
+  const edges = Array.isArray(allEdges) ? allEdges.filter(Boolean) : [];
+  const nodeMap = new Map(nodes.map((n) => [String(n.id), n]));
+  const inDeg = new Map();
+  const adj = new Map();
+  nodes.forEach((n) => {
+    const id = String(n.id);
+    inDeg.set(id, 0);
+    adj.set(id, []);
+  });
+  edges.forEach((e) => {
+    const u = String(e.from);
+    const v = String(e.to);
+    if (!nodeMap.has(u) || !nodeMap.has(v) || u === v) return;
+    if (!adj.get(u).includes(v)) {
+      adj.get(u).push(v);
+      inDeg.set(v, (inDeg.get(v) || 0) + 1);
+    }
+  });
+  const layers = [];
+  let queue = [];
+  inDeg.forEach((deg, id) => { if (deg === 0) queue.push(id); });
+  queue.sort();
+  let visited = 0;
+  while (queue.length > 0) {
+    layers.push(queue.map((id) => nodeMap.get(id)));
+    const next = [];
+    queue.forEach((u) => {
+      visited += 1;
+      (adj.get(u) || []).forEach((v) => {
+        const nd = (inDeg.get(v) || 0) - 1;
+        inDeg.set(v, nd);
+        if (nd === 0) next.push(v);
+      });
+    });
+    next.sort();
+    queue = next;
+  }
+  if (visited !== nodes.length) {
+    return { ok: false, error: 'CYCLE_DETECTED', layers: [] };
+  }
+  return { ok: true, layers };
 }
 
-function exportContactSheetPng() {
+async function runBatchTopo() {
+  generationRunId += 1;
+  const runId = generationRunId;
+  const runnableTypes = new Set(['text', 'image', 'video', 'audio']);
+  const targets = (Array.isArray(state.nodes) ? state.nodes : []).filter((n) => runnableTypes.has(n.type));
+  const drawer = typeof document !== 'undefined' ? document.getElementById('activityDrawer') : null;
+  if (drawer && drawer.classList) drawer.classList.add('open');
+
+  if (targets.length === 0) {
+    const msg = '画布上暂无可执行生成节点（文本/图像/视频/音频）';
+    logActivity(msg, 'warn');
+    toast(msg);
+    return { ok: false, reason: 'NO_TARGETS', enqueued: [], orderedIds: [] };
+  }
+
+  // Reuse real Kahn topological ordering (prefer planGroupRerun's topo engine if available)
+  let orderedItems = [];
+  if (typeof planGroupRerun === 'function') {
+    const syntheticGroup = { id: `batch_${runId}`, label: '全部可执行节点', nodeIds: targets.map((n) => n.id) };
+    const plan = planGroupRerun({
+      group: syntheticGroup,
+      nodes: state.nodes,
+      edges: state.edges,
+      onlyStaleOrFailed: false,
+      skipApproved: true,
+    });
+    if (!plan.ok) {
+      const msg = `批量拓扑规划失败：${plan.message || plan.error || plan.reason || '存在循环依赖'}`;
+      logActivity(msg, 'err');
+      toast(`⚠ ${msg}`);
+      return { ok: false, reason: plan.reason || 'PLAN_FAILED', error: msg, enqueued: [], orderedIds: [] };
+    }
+    orderedItems = plan.orderedNodes.map((item) => ({
+      node: state.nodes.find((n) => String(n.id) === String(item.nodeId)),
+      layerIndex: item.layerIndex,
+      modality: item.modality,
+    })).filter((x) => Boolean(x.node));
+  } else {
+    const topo = computeBatchKahnLayers(targets, state.edges);
+    if (!topo.ok) {
+      const msg = '批量拓扑规划失败：检测到循环依赖，已阻止入队';
+      logActivity(msg, 'err');
+      toast(`⚠ ${msg}`);
+      return { ok: false, reason: topo.error, error: msg, enqueued: [], orderedIds: [] };
+    }
+    topo.layers.forEach((layer, layerIndex) => {
+      layer.forEach((node) => orderedItems.push({ node, layerIndex, modality: node.type }));
+    });
+  }
+
+  const orderedIds = orderedItems.map((x) => x.node.id);
+  if (orderedItems.length === 0) {
+    const msg = '批量任务无可入队节点（可能全部已批准并跳过）';
+    logActivity(msg, 'warn');
+    toast(msg);
+    return { ok: true, reason: 'NO_RUNNABLE_NODES', enqueued: [], orderedIds: [] };
+  }
+
+  const cost = computeProjectCost();
+  logActivity(`启动 Kahn 拓扑批量入队 Run#${runId}：共 ${orderedItems.length} 个节点，预估 $${cost.toFixed(2)}${cost > budgetCapUsd ? '（超预算！）' : ''}`, cost > budgetCapUsd ? 'warn' : 'info');
+
+  const sseInputEl = typeof document !== 'undefined' ? document.getElementById('sseBackendUrl') : null;
+  const hasExplicitBackend = Boolean(sseInputEl && sseInputEl.value && String(sseInputEl.value).trim());
+  const isFileProto = typeof location !== 'undefined' && location.protocol === 'file:';
+  const backendBase = (isFileProto && !hasExplicitBackend)
+    ? ''
+    : (typeof getSafeLocalBackendBase === 'function'
+      ? getSafeLocalBackendBase({ silent: true })
+      : '');
+  const hasRealBackend = Boolean(backendBase);
+  if (!hasRealBackend) {
+    const msg = `批量入队失败（Run#${runId}）：未连接本地后端，已拒绝假完成`;
+    logActivity(msg, 'err');
+    toast(`⚠ ${msg}`);
+    return { ok: false, reason: 'BACKEND_UNAVAILABLE', error: msg, enqueued: [], orderedIds };
+  }
+
+  const enqueued = [];
+  const failed = [];
+  for (const item of orderedItems) {
+    const n = item.node;
+    n.data = n.data || {};
+    const promptText = String(n.data.prompt || n.data.text || n.title || '');
+    try {
+      let task = null;
+      if (typeof window !== 'undefined' && typeof window.enqueueUnifiedQueueTask === 'function') {
+        task = await window.enqueueUnifiedQueueTask(item.modality, n.title || n.id, promptText, {
+          nodeId: n.id,
+          engineOverride: n.data.engineOverride,
+          topoLayer: item.layerIndex,
+          source: 'batch_topo',
+          reason: `batch_run_${runId}`,
+          requireBackend: true,
+        });
+      } else {
+        const res = await fetch(`${backendBase}/api/queue`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            modality: item.modality,
+            title: n.title || n.id,
+            prompt: promptText,
+            nodeId: n.id,
+            engineOverride: n.data.engineOverride || undefined,
+            topoLayer: item.layerIndex,
+            source: 'batch_topo',
+            reason: `batch_run_${runId}`,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
+        task = data.task || data;
+      }
+      enqueued.push({ nodeId: n.id, layerIndex: item.layerIndex, taskId: task && task.id ? String(task.id) : '' });
+      n.data.agentStatus = 'pending';
+      n.data.topoLayer = item.layerIndex;
+      n.data.agentMessage = `批量入队成功（第 ${item.layerIndex + 1} 层）`;
+      if (typeof updateNodePatch === 'function') updateNodePatch(n.id);
+    } catch (err) {
+      const errMsg = err && err.message ? err.message : '入队失败';
+      failed.push({ nodeId: n.id, error: errMsg });
+      logActivity(`批量入队失败 [${n.title || n.id}]：${errMsg}`, 'err');
+    }
+  }
+
+  if (typeof saveLocal === 'function') saveLocal();
+  if (failed.length > 0) {
+    const msg = `批量任务 Run#${runId} 入队部分/全部失败：成功 ${enqueued.length}，失败 ${failed.length}（${failed[0].error}）`;
+    logActivity(msg, 'err');
+    toast(`⚠ ${msg}`);
+    return { ok: false, reason: 'ENQUEUE_FAILED', enqueued, failed, orderedIds };
+  }
+  const okMsg = `批量任务 Run#${runId} 已按 Kahn 拓扑序真实入队 ${enqueued.length} 个节点`;
+  logActivity(okMsg, 'info');
+  toast(okMsg);
+  return { ok: true, reason: 'OK', enqueued, failed: [], orderedIds };
+}
+
+function loadImageElement(src, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    if (!src) { resolve({ ok: false, error: 'EMPTY_SRC' }); return; }
+    const img = new Image();
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, error: 'TIMEOUT' });
+    }, timeoutMs);
+    img.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: true, img });
+    };
+    img.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok: false, error: 'LOAD_ERROR' });
+    };
+    img.crossOrigin = 'anonymous';
+    img.src = src;
+  });
+}
+
+async function exportContactSheetPng() {
   const imgs = state.nodes.filter(n => n.type === 'image' || n.type === 'video');
   const cols = Math.min(3, Math.max(1, imgs.length));
-  const rows = Math.ceil(imgs.length / cols);
+  const rows = Math.max(1, Math.ceil(imgs.length / cols));
   const c = document.createElement('canvas');
   c.width = cols * 640 + 40;
   c.height = rows * 380 + 80;
@@ -368,21 +616,60 @@ function exportContactSheetPng() {
   ctx.fillStyle = '#0c0d12'; ctx.fillRect(0, 0, c.width, c.height);
   ctx.fillStyle = '#f1f5f9'; ctx.font = '700 24px -apple-system, "PingFang SC", sans-serif';
   ctx.fillText('ReelNode · 分镜联系表 (Contact Sheet)', 24, 44);
-  imgs.forEach((n, idx) => {
+
+  let drawnCount = 0;
+  let failedCount = 0;
+  for (let idx = 0; idx < imgs.length; idx += 1) {
+    const n = imgs[idx];
     const x = 20 + (idx % cols) * 640;
     const y = 70 + Math.floor(idx / cols) * 380;
-    const frame = new Image();
-    frame.src = generateDemoFrame(n.data.seed || n.id, n.title, '16:9');
-    ctx.fillStyle = '#18181b'; ctx.fillRect(x, y, 616, 354);
+    const cellW = 616;
+    const cellH = 316;
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(x, y, cellW, 354);
+
+    const cachedSrc = (typeof mediaCache === 'object' && mediaCache && mediaCache[n.id] && mediaCache[n.id].imgUrl)
+      || (n.data && n.data.imageUrl)
+      || generateDemoFrame((n.data && n.data.seed) || n.id, n.title, '16:9');
+
+    const loaded = await loadImageElement(cachedSrc);
+    if (loaded.ok && loaded.img) {
+      try {
+        ctx.drawImage(loaded.img, x + 4, y + 4, cellW - 8, cellH - 8);
+        drawnCount += 1;
+      } catch (err) {
+        failedCount += 1;
+        ctx.fillStyle = '#2a161b';
+        ctx.fillRect(x + 4, y + 4, cellW - 8, cellH - 8);
+        ctx.fillStyle = '#fda4af';
+        ctx.font = '600 18px -apple-system, sans-serif';
+        ctx.fillText('⚠ 图片绘制失败', x + 20, y + cellH / 2);
+      }
+    } else {
+      failedCount += 1;
+      ctx.fillStyle = '#1f2937';
+      ctx.fillRect(x + 4, y + 4, cellW - 8, cellH - 8);
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 12, y + 12, cellW - 24, cellH - 24);
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = '600 18px -apple-system, sans-serif';
+      ctx.fillText(`⚠ 图片加载失败 (${loaded.error || 'ERROR'})`, x + 24, y + cellH / 2);
+    }
+
     ctx.fillStyle = '#e5e7eb'; ctx.font = '600 15px -apple-system, sans-serif';
-    ctx.fillText(`#${String(idx + 1).padStart(2,'0')} ${n.title}`, x + 12, y + 340);
-  });
+    ctx.fillText(`#${String(idx + 1).padStart(2,'0')} ${n.title || n.id}`, x + 12, y + 340);
+  }
   const a = document.createElement('a');
   a.href = c.toDataURL('image/png');
   a.download = 'reelnode-contact-sheet.png';
   a.click();
-  logActivity('已导出分镜联系表 reelnode-contact-sheet.png');
-  toast('已导出分镜联系表 PNG');
+  const msg = failedCount > 0
+    ? `已导出联系表 reelnode-contact-sheet.png（绘制 ${drawnCount} 张，失败占位 ${failedCount} 张）`
+    : `已导出分镜联系表 reelnode-contact-sheet.png（共 ${drawnCount} 张）`;
+  logActivity(msg, failedCount > 0 ? 'warn' : 'info');
+  toast(msg);
+  return { ok: true, drawnCount, failedCount, total: imgs.length };
 }
 
 function exportTimelineSrt() {

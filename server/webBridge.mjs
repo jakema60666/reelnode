@@ -18,11 +18,89 @@ import {
   ANTI_SPLIT_NEGATIVE_PROMPT,
   validatePromptContracts,
   isGridSheetContext,
+  sanitizeFramePrompt,
 } from '../src/core/imagePromptLock.js';
+import {
+  compileVideoPrompt,
+} from '../src/core/protocolPromptCompiler.js';
+import {
+  generateHuobaoDualPrompts,
+  buildImagePromptWithLocks,
+} from '../src/core/huobaoPrompt.js';
+import {
+  validateReferenceOrderSlots,
+  hasRealReferenceBinding,
+} from '../src/core/tailFrameRelay.js';
 
 export const ALLOWED_INBOX_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav',
 ]);
+
+/**
+ * 凭据与敏感 query 脱敏工具（用于错误响应、持久化摘要与按任务日志）。
+ */
+export function maskSecrets(input) {
+  if (input === null || input === undefined) return '';
+  let s = typeof input === 'string' ? input : String(input);
+  s = s.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+  s = s.replace(/(Authorization\s*[:=]\s*)(?:Basic|Bearer|Token)?\s*[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+  s = s.replace(/("(?:api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|token|secret|password|passwd|cookie|authorization|session[-_]?id)"\s*:\s*")([^"]*)(")/gi, '$1[REDACTED]$3');
+  s = s.replace(/([?&;#\s]|^)(api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|token|key|secret|password|passwd|cookie|session[-_]?id|signature|sig|x-amz-signature|x-amz-credential|x-goog-signature)=([^&\s"'`,;)}\]]+)/gi, '$1$2=[REDACTED]');
+  s = s.replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[bp]-[A-Za-z0-9-]{8,})\b/g, '[REDACTED]');
+  s = s.replace(/(https?:\/\/)[^/@\s:]+:[^/@\s]+@/gi, '$1[REDACTED]@');
+  return s;
+}
+
+export function sanitizeLogUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return maskSecrets(s.split(/[?#]/)[0]);
+  }
+}
+
+export function mediaErrorMessage(err) {
+  if (!err) return 'Unknown error';
+  if (typeof err === 'string') return maskSecrets(err);
+  const candidates = [
+    err?.response?.data?.error?.message,
+    err?.response?.data?.message,
+    err?.data?.error?.message,
+    err?.data?.message,
+    err?.cause?.message,
+    err?.error?.message,
+    typeof err?.error === 'string' ? err.error : null,
+    err?.message,
+  ].filter((v) => typeof v === 'string' && v.trim());
+  if (candidates.length > 0) return maskSecrets(candidates[0]);
+  try {
+    return maskSecrets(JSON.stringify(err));
+  } catch {
+    return maskSecrets(String(err));
+  }
+}
+
+function backupCorruptJsonFile(filePath) {
+  const backupPath = `${filePath}.corrupt`;
+  try {
+    fs.copyFileSync(filePath, backupPath);
+  } catch {
+    // if copy fails, keep error explicit anyway
+  }
+  return backupPath;
+}
+
+function safeFileSha256(filePath) {
+  const buf = fs.readFileSync(filePath);
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
 
 function atomicWriteJson(filePath, data) {
   ensureDir(path.dirname(filePath));
@@ -49,9 +127,22 @@ export function loadReceiptsLedger(dataDir, projectId) {
   }
   try {
     const raw = JSON.parse(fs.readFileSync(loc.filePath, 'utf-8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new SyntaxError('receipts ledger root must be a JSON object');
+    }
     return { ok: true, projectId: loc.projectId, filePath: loc.filePath, ledger: createReceiptLedger(raw) };
-  } catch {
-    return { ok: true, projectId: loc.projectId, filePath: loc.filePath, ledger: createReceiptLedger() };
+  } catch (err) {
+    const backupPath = backupCorruptJsonFile(loc.filePath);
+    return {
+      ok: false,
+      status: 500,
+      error: 'CORRUPT_JSON',
+      code: 'CORRUPT_JSON',
+      projectId: loc.projectId,
+      filePath: loc.filePath,
+      backupPath,
+      message: `receipts.json 损坏，已备份至 ${path.basename(backupPath)} 且未清空原文件：${mediaErrorMessage(err)}`,
+    };
   }
 }
 
@@ -72,45 +163,107 @@ function getReceiptsLockPath(dataDir, projectId) {
   };
 }
 
-const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+import { AsyncLocalStorage } from 'node:async_hooks';
 
-function sleepSync(ms) {
-  Atomics.wait(SLEEP_BUF, 0, 0, Math.max(1, ms));
+const _receiptsMutexChains = new Map();
+const _heldReceiptsLocks = new AsyncLocalStorage();
+
+function getHeldLockSet() {
+  return _heldReceiptsLocks.getStore() || null;
 }
 
-function withReceiptsLockSync(dataDir, projectId, fn, timeoutMs = 5000, staleMs = 10000) {
+function tryAcquireFileLockOnce(lockPath, staleMs = 10000) {
+  ensureDir(path.dirname(lockPath));
+  try {
+    const fd = fs.openSync(lockPath, 'wx');
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }));
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    try {
+      const stat = fs.statSync(lockPath);
+      if (Date.now() - stat.mtimeMs > staleMs) {
+        fs.unlinkSync(lockPath);
+        const fd = fs.openSync(lockPath, 'wx');
+        try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }));
+        } finally {
+          fs.closeSync(fd);
+        }
+        return true;
+      }
+    } catch {
+      // released or reclaimed concurrently
+    }
+    return false;
+  }
+}
+
+function releaseFileLock(lockPath) {
+  try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+}
+
+/**
+ * 异步 Promise 队列互斥锁 + 非阻塞异步文件锁（零 Atomics.wait，行为等价不死锁）。
+ */
+export async function withReceiptsLockAsync(dataDir, projectId, fn, timeoutMs = 5000, staleMs = 10000) {
   const loc = getReceiptsLockPath(dataDir, projectId);
   if (!loc.ok) return loc;
-  ensureDir(path.dirname(loc.lockPath));
-  const deadline = Date.now() + timeoutMs;
+  const key = loc.lockPath;
+  const prev = _receiptsMutexChains.get(key) || Promise.resolve();
+  let releaseMutex;
+  const next = new Promise((resolve) => { releaseMutex = resolve; });
+  const chained = prev.then(() => next);
+  _receiptsMutexChains.set(key, chained);
+
+  await prev;
   let acquired = false;
-  while (!acquired) {
-    try {
-      const fd = fs.openSync(loc.lockPath, 'wx');
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }));
-      fs.closeSync(fd);
-      acquired = true;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      try {
-        const stat = fs.statSync(loc.lockPath);
-        if (Date.now() - stat.mtimeMs > staleMs) {
-          fs.unlinkSync(loc.lockPath);
-          continue;
-        }
-      } catch {
-        // lock released concurrently
-      }
-      if (Date.now() >= deadline) {
+  try {
+    const deadline = Date.now() + Math.max(100, Number(timeoutMs) || 5000);
+    let delayMs = 10;
+    while (!acquired) {
+      acquired = tryAcquireFileLockOnce(loc.lockPath, staleMs);
+      if (acquired) break;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
         return { ok: false, status: 503, error: `RECEIPTS_LOCK_TIMEOUT:${loc.projectId}` };
       }
-      sleepSync(15);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, delayMs)));
+      delayMs = Math.min(80, delayMs * 2);
     }
+    const held = new Set(getHeldLockSet() || []);
+    held.add(key);
+    return await _heldReceiptsLocks.run(held, () => fn());
+  } finally {
+    if (acquired) releaseFileLock(loc.lockPath);
+    releaseMutex();
+    if (_receiptsMutexChains.get(key) === chained) {
+      _receiptsMutexChains.delete(key);
+    }
+  }
+}
+
+/**
+ * 同步兼容非阻塞文件锁（已移除 Atomics.wait 同步自旋）。
+ */
+function withReceiptsLockSync(dataDir, projectId, fn, staleMs = 10000) {
+  const loc = getReceiptsLockPath(dataDir, projectId);
+  if (!loc.ok) return loc;
+  const held = getHeldLockSet();
+  if (held && held.has(loc.lockPath)) {
+    return fn();
+  }
+  if (!tryAcquireFileLockOnce(loc.lockPath, staleMs)) {
+    return { ok: false, status: 503, error: `RECEIPTS_LOCK_BUSY:${loc.projectId}` };
   }
   try {
     return fn();
   } finally {
-    try { fs.unlinkSync(loc.lockPath); } catch { /* ignore */ }
+    releaseFileLock(loc.lockPath);
   }
 }
 
@@ -263,12 +416,12 @@ export function settleBridgeReceipt(dataDir, projectId, receiptId, payload = {})
     };
   }
 
-  const reasonText = String(payload.reason || payload.error || '').trim().slice(0, 300) || null;
+  const reasonText = maskSecrets(String(payload.reason || payload.error || '').trim().slice(0, 300)) || null;
   const fallbackJobId = payload.jobId ? String(payload.jobId).trim() : '';
 
   return withReceiptsLockSync(dataDir, dirs.projectId, () => {
     const ledgerLoaded = loadReceiptsLedger(dataDir, dirs.projectId);
-    if (!ledgerLoaded.ok) return { ...ledgerLoaded, status: 400 };
+    if (!ledgerLoaded.ok) return { ...ledgerLoaded, status: ledgerLoaded.status || 400 };
     const ledger = ledgerLoaded.ledger;
 
     const job = findOutboxJobByReceiptId(dirs.outboxDir, rcptCheck.value)
@@ -390,11 +543,247 @@ function getBridgeDirs(dataDir, projectId) {
     baseDir,
     outboxDir: path.join(baseDir, 'outbox'),
     inboxDir: path.join(baseDir, 'inbox'),
+    logsDir: path.join(baseDir, 'logs'),
   };
 }
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+}
+
+const LOG_SECRET_KEY_RE = /^(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|authorization|cookie|secret|password|passwd|credential|session)$/i;
+
+/**
+ * 按任务脱敏诊断日志（JSONL 落盘到 projects/<projectId>/bridge/logs/<jobId>.log.jsonl）。
+ */
+export function appendBridgeTaskLog(dataDir, projectId, jobId, entry = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return jobCheck;
+  ensureDir(dirs.logsDir);
+
+  const sanitized = {
+    ts: new Date().toISOString(),
+    event: maskSecrets(String(entry.event || 'info')).slice(0, 80),
+  };
+  for (const [k, v] of Object.entries(entry || {})) {
+    if (k === 'ts' || k === 'event') continue;
+    if (LOG_SECRET_KEY_RE.test(k)) continue;
+    if (v === undefined) continue;
+    if (/(?:url|uri|endpoint)$/i.test(k) && typeof v === 'string') {
+      sanitized[k] = sanitizeLogUrl(v);
+    } else if (typeof v === 'string') {
+      sanitized[k] = maskSecrets(v);
+    } else if (v === null || typeof v === 'number' || typeof v === 'boolean') {
+      sanitized[k] = v;
+    } else if (Array.isArray(v) || typeof v === 'object') {
+      try {
+        sanitized[k] = JSON.parse(maskSecrets(JSON.stringify(v)));
+      } catch {
+        sanitized[k] = maskSecrets(String(v));
+      }
+    }
+  }
+  const logFile = path.join(dirs.logsDir, `${jobCheck.value}.log.jsonl`);
+  fs.appendFileSync(logFile, JSON.stringify(sanitized) + '\n', 'utf-8');
+  return { ok: true, logFile, entry: sanitized };
+}
+
+export function readBridgeTaskLog(dataDir, projectId, jobId) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return jobCheck;
+  const logFile = path.join(dirs.logsDir, `${jobCheck.value}.log.jsonl`);
+  if (!fs.existsSync(logFile)) return { ok: true, logFile, entries: [] };
+  const lines = fs.readFileSync(logFile, 'utf-8').split('\n').filter(Boolean);
+  const entries = [];
+  for (const line of lines) {
+    try { entries.push(JSON.parse(line)); } catch { /* skip broken line */ }
+  }
+  return { ok: true, logFile, entries };
+}
+
+/**
+ * 持久化外部页面任务 URL/句柄（脱敏），用于崩溃/重试后只重查状态不重复提交。
+ */
+export function recordBridgeExternalHandle(dataDir, projectId, jobId, handleInfo = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return jobCheck;
+  const jobFile = path.join(dirs.outboxDir, `${jobCheck.value}.json`);
+  if (!fs.existsSync(jobFile)) return { ok: false, status: 404, error: 'BRIDGE_JOB_NOT_FOUND' };
+  let job;
+  try {
+    job = JSON.parse(fs.readFileSync(jobFile, 'utf-8'));
+  } catch (err) {
+    const backupPath = backupCorruptJsonFile(jobFile);
+    return { ok: false, status: 500, error: 'CORRUPT_JSON', code: 'CORRUPT_JSON', filePath: jobFile, backupPath, message: mediaErrorMessage(err) };
+  }
+  const cleanUrl = handleInfo.externalTaskUrl ? sanitizeLogUrl(handleInfo.externalTaskUrl) : (job.externalTaskUrl || null);
+  const cleanHandle = handleInfo.externalHandle ? maskSecrets(String(handleInfo.externalHandle).trim()) : (job.externalHandle || null);
+  const cleanTaskId = handleInfo.externalTaskId ? maskSecrets(String(handleInfo.externalTaskId).trim()) : (job.externalTaskId || null);
+  const nextJob = {
+    ...job,
+    ...(cleanUrl ? { externalTaskUrl: cleanUrl } : {}),
+    ...(cleanHandle ? { externalHandle: cleanHandle } : {}),
+    ...(cleanTaskId ? { externalTaskId: cleanTaskId } : {}),
+    status: job.status === 'download_expired' ? 'download_expired' : (handleInfo.status || 'submitted_remote'),
+    resubmitAllowed: false,
+    handleRecordedAt: new Date().toISOString(),
+  };
+  atomicWriteJson(jobFile, nextJob);
+  appendBridgeTaskLog(dataDir, dirs.projectId, jobCheck.value, {
+    event: 'external_handle_recorded',
+    externalTaskUrl: cleanUrl || '',
+    externalHandle: cleanHandle || '',
+    externalTaskId: cleanTaskId || '',
+    status: nextJob.status,
+  });
+  return { ok: true, status: 200, job: nextJob, resubmitAllowed: false };
+}
+
+/**
+ * 标记下载链接过期：仅允许重查状态/刷新链接，禁止重新提交生成任务。
+ */
+export function markBridgeDownloadExpired(dataDir, projectId, jobId, info = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return jobCheck;
+  const jobFile = path.join(dirs.outboxDir, `${jobCheck.value}.json`);
+  if (!fs.existsSync(jobFile)) return { ok: false, status: 404, error: 'BRIDGE_JOB_NOT_FOUND' };
+  let job;
+  try {
+    job = JSON.parse(fs.readFileSync(jobFile, 'utf-8'));
+  } catch (err) {
+    const backupPath = backupCorruptJsonFile(jobFile);
+    return { ok: false, status: 500, error: 'CORRUPT_JSON', code: 'CORRUPT_JSON', filePath: jobFile, backupPath, message: mediaErrorMessage(err) };
+  }
+  const expiredAt = new Date().toISOString();
+  const reason = maskSecrets(String(info.reason || 'MEDIA_ASSET_URL_EXPIRED'));
+  const nextJob = {
+    ...job,
+    status: 'download_expired',
+    downloadExpired: true,
+    downloadExpiredAt: expiredAt,
+    downloadExpiredReason: reason,
+    resubmitAllowed: false,
+    recommendedAction: 'refresh_status_only',
+  };
+  atomicWriteJson(jobFile, nextJob);
+  appendBridgeTaskLog(dataDir, dirs.projectId, jobCheck.value, {
+    event: 'download_url_expired',
+    reason,
+    expiredUrl: info.expiredUrl || '',
+    recommendedAction: 'refresh_status_only',
+    resubmitAllowed: false,
+  });
+  return {
+    ok: true,
+    status: 200,
+    job: nextJob,
+    action: 'refresh_status_only',
+    resubmitAllowed: false,
+  };
+}
+
+/**
+ * 恢复策略判定：若任务已存在外部句柄/URL 或处于下载过期态，只允许重查状态，禁止重提。
+ */
+export function planBridgeRecovery(dataDir, projectId, jobId) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const jobCheck = assertSafeSegment(jobId, 'jobId');
+  if (!jobCheck.ok) return jobCheck;
+  const jobFile = path.join(dirs.outboxDir, `${jobCheck.value}.json`);
+  if (!fs.existsSync(jobFile)) return { ok: false, status: 404, error: 'BRIDGE_JOB_NOT_FOUND' };
+  let job;
+  try {
+    job = JSON.parse(fs.readFileSync(jobFile, 'utf-8'));
+  } catch (err) {
+    const backupPath = backupCorruptJsonFile(jobFile);
+    return { ok: false, status: 500, error: 'CORRUPT_JSON', code: 'CORRUPT_JSON', filePath: jobFile, backupPath, message: mediaErrorMessage(err) };
+  }
+  const hasHandle = Boolean(job.externalTaskUrl || job.externalHandle || job.externalTaskId);
+  const expired = job.status === 'download_expired' || job.downloadExpired === true;
+  if (expired || hasHandle) {
+    return {
+      ok: true,
+      action: expired ? 'refresh_status_only' : 'poll_status_only',
+      resubmitAllowed: false,
+      reason: expired ? 'DOWNLOAD_URL_EXPIRED_REFRESH_ONLY' : 'EXTERNAL_HANDLE_EXISTS',
+      jobStatus: job.status,
+      externalTaskUrl: job.externalTaskUrl || null,
+      externalHandle: job.externalHandle || null,
+      externalTaskId: job.externalTaskId || null,
+    };
+  }
+  return {
+    ok: true,
+    action: 'needs_human_or_submit',
+    resubmitAllowed: true,
+    reason: 'NO_EXTERNAL_HANDLE',
+    jobStatus: job.status,
+    externalTaskUrl: null,
+    externalHandle: null,
+    externalTaskId: null,
+  };
+}
+
+/**
+ * 写入 inbox 回传文件：写前校验 expectedSha256（若提供），且同名不同内容拒绝覆盖。
+ */
+export function writeBridgeInboxFile(dataDir, projectId, filename, contentBuffer, options = {}) {
+  const dirs = getBridgeDirs(dataDir, projectId);
+  if (!dirs.ok) return dirs;
+  const fileCheck = assertSafeSegment(filename, 'filename');
+  if (!fileCheck.ok) return { ok: false, status: 400, error: fileCheck.error };
+  const ext = path.extname(fileCheck.value).toLowerCase();
+  if (!ALLOWED_INBOX_EXTS.has(ext)) {
+    return { ok: false, status: 400, error: `DISALLOWED_EXT:${ext}` };
+  }
+  ensureDir(dirs.inboxDir);
+  const realInbox = fs.realpathSync(dirs.inboxDir);
+  const targetPath = path.join(realInbox, fileCheck.value);
+  if (!targetPath.startsWith(realInbox + path.sep)) {
+    return { ok: false, status: 400, error: 'PATH_TRAVERSAL_BLOCKED' };
+  }
+  const buf = Buffer.isBuffer(contentBuffer) ? contentBuffer : Buffer.from(contentBuffer || '');
+  const actualSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  const expectedSha256 = options.expectedSha256 ? String(options.expectedSha256).trim().toLowerCase() : '';
+  if (expectedSha256 && expectedSha256 !== actualSha256) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'INBOX_SHA256_MISMATCH',
+      code: 'INBOX_SHA256_MISMATCH',
+      expectedSha256,
+      actualSha256,
+      message: '回传文件 sha256 与期望值不符，已拒收且未覆盖既有文件',
+    };
+  }
+  if (fs.existsSync(targetPath)) {
+    const existingSha256 = safeFileSha256(targetPath);
+    if (existingSha256 === actualSha256) {
+      return { ok: true, status: 200, unchanged: true, sha256: actualSha256, bytes: buf.length, path: targetPath };
+    }
+    return {
+      ok: false,
+      status: 409,
+      error: 'INBOX_FILE_CONFLICT',
+      code: 'INBOX_FILE_CONFLICT',
+      existingSha256,
+      actualSha256,
+      message: '同名 inbox 文件已存在且内容 sha256 不同，拒绝静默覆盖',
+    };
+  }
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, buf);
+  fs.renameSync(tmpPath, targetPath);
+  return { ok: true, status: 201, unchanged: false, sha256: actualSha256, bytes: buf.length, path: targetPath };
 }
 
 export function applyBridgePromptContracts({
@@ -459,6 +848,8 @@ export function applyBridgePromptContracts({
 export function formatClipboardPrompt({
   providerLabel,
   prompt,
+  finalPrompt = undefined,
+  contractsAlreadyApplied = false,
   entityTags = [],
   references = [],
   cameraSpecs = '',
@@ -471,25 +862,35 @@ export function formatClipboardPrompt({
   props = undefined,
   isStatic = undefined,
   movement = undefined,
+  warnings = undefined,
   includeContractWarnings = false,
 }) {
-  const checked = applyBridgePromptContracts({
-    prompt,
-    entityTags,
-    references,
-    cameraSpecs,
-    isGridSheet,
-    sheetType,
-    kind,
-    era,
-    propCount,
-    props,
-    isStatic,
-    movement,
-  });
+  let effectivePrompt;
+  let effectiveWarnings;
+  if (contractsAlreadyApplied || finalPrompt !== undefined) {
+    effectivePrompt = String(finalPrompt !== undefined ? finalPrompt : (prompt || '')).trim();
+    effectiveWarnings = Array.isArray(warnings) ? warnings : [];
+  } else {
+    const checked = applyBridgePromptContracts({
+      prompt,
+      entityTags,
+      references,
+      cameraSpecs,
+      isGridSheet,
+      sheetType,
+      kind,
+      era,
+      propCount,
+      props,
+      isStatic,
+      movement,
+    });
+    effectivePrompt = checked.prompt;
+    effectiveWarnings = checked.warnings;
+  }
   const lines = [
     `[${providerLabel}]`,
-    checked.prompt,
+    effectivePrompt,
   ];
   if (Array.isArray(entityTags) && entityTags.length > 0) {
     lines.push(`参考主体: ${entityTags.join(' ')}`);
@@ -497,13 +898,310 @@ export function formatClipboardPrompt({
   if (cameraSpecs) {
     lines.push(`镜头参数: ${cameraSpecs}`);
   }
-  if (includeContractWarnings && checked.warnings.length > 0) {
-    lines.push(`契约告警: ${checked.warnings.map((w) => w.code).join(', ')}`);
+  if (includeContractWarnings && effectiveWarnings.length > 0) {
+    lines.push(`契约告警: ${effectiveWarnings.map((w) => w.code).join(', ')}`);
   }
   if (expectedFilename) {
     lines.push(`建议保存文件名: ${expectedFilename}`);
   }
   return lines.filter(Boolean).join('\n');
+}
+
+/**
+ * 统一编译/附加契约/槽位校验管线（单一事实源）：
+ *   rawPrompt -> (optional protocolPromptCompiler / huobaoPrompt) -> applyBridgePromptContracts (仅1次)
+ *   -> finalPrompt -> sanitizeReport (只读) + validateReferenceOrderSlots (硬阻断，无供应商白名单)
+ */
+export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = 'nano-banana-3-web', ext = 'png') {
+  const entityTags = Array.isArray(payload.entityTags)
+    ? payload.entityTags.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  const cameraSpecs = String(payload.cameraSpecs || '').trim();
+  const rawPrompt = String(payload.prompt || '').trim();
+  const explicitReferences = Array.isArray(payload.references) ? payload.references : null;
+  const references = explicitReferences !== null ? explicitReferences : entityTags;
+  const inferredKind = payload.kind
+    ? String(payload.kind).trim()
+    : ((['mp4', 'mov', 'webm'].includes(ext) || /veo|omni|flow/i.test(resolvedProviderId)) ? 'video' : 'image');
+
+  const lastFramePrompt = typeof payload.lastFramePrompt === 'string' ? payload.lastFramePrompt.trim() : '';
+  const imagePromptField = typeof payload.image_prompt === 'string' ? payload.image_prompt.trim() : '';
+  const videoPromptField = typeof payload.video_prompt === 'string' ? payload.video_prompt.trim() : '';
+
+  let basePrompt = rawPrompt;
+  let compiledProtocol = null;
+  let compiledValidation = null;
+  let huobaoMeta = null;
+
+  const hasExplicitProtocol = Boolean(
+    (payload.protocol && String(payload.protocol).trim())
+    || (payload.targetEngine && String(payload.targetEngine).trim())
+    || (payload.cut && typeof payload.cut === 'object')
+  );
+
+  if (hasExplicitProtocol && (inferredKind === 'video' || /h3|seedance|flow/i.test(String(payload.protocol || payload.targetEngine || '')))) {
+    const cutInput = payload.cut && typeof payload.cut === 'object'
+      ? payload.cut
+      : {
+          action: rawPrompt,
+          characters: Array.isArray(payload.characters) ? payload.characters : [],
+          dialogue: payload.dialogue || '',
+          sfx: payload.sfx || '',
+          bgm: payload.bgm || '',
+        };
+    const protoName = String(payload.protocol || payload.targetEngine || resolvedProviderId).trim();
+    try {
+      const compiled = compileVideoPrompt(cutInput, {
+        protocol: protoName,
+        targetEngine: protoName,
+        characterNames: Array.isArray(payload.characterNames) ? payload.characterNames : undefined,
+        referenceImages: Array.isArray(payload.referenceImages)
+          ? payload.referenceImages
+          : (explicitReferences || []),
+      });
+      compiledProtocol = compiled.protocol;
+      compiledValidation = compiled.validation;
+      if (!rawPrompt || payload.useCompiledPrompt !== false) {
+        basePrompt = compiled.prompt;
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'PROTOCOL_COMPILE_FAILED',
+        code: 'PROTOCOL_COMPILE_FAILED',
+        message: err && err.message ? err.message : String(err),
+      };
+    }
+  } else if (payload.huobaoBlock && typeof payload.huobaoBlock === 'object') {
+    const huobaoOpts = payload.huobaoOpts && typeof payload.huobaoOpts === 'object' ? payload.huobaoOpts : {};
+    const hbBlock = { ...payload.huobaoBlock };
+    if (typeof hbBlock.characters === 'string') {
+      hbBlock.characters = hbBlock.characters.split(/[\s,，、]+/).map((s) => s.trim()).filter(Boolean);
+    }
+    let dual;
+    try {
+      dual = generateHuobaoDualPrompts(hbBlock, {
+        engine: String(payload.protocol || resolvedProviderId),
+        ...huobaoOpts,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'HUOBAO_COMPILE_FAILED',
+        code: 'HUOBAO_COMPILE_FAILED',
+        message: err && err.message ? err.message : String(err),
+      };
+    }
+    huobaoMeta = {
+      ok: dual.ok,
+      image_prompt: dual.image_prompt,
+      video_prompt: dual.video_prompt,
+      warnings: dual.warnings || [],
+      errors: dual.errors || [],
+    };
+    const pickedPrompt = inferredKind === 'video'
+      ? (dual.video_prompt || dual.image_prompt || '')
+      : (dual.image_prompt || dual.video_prompt || '');
+    if (pickedPrompt && (!rawPrompt || payload.useCompiledPrompt !== false)) {
+      basePrompt = pickedPrompt;
+    }
+  } else if (inferredKind === 'image' && payload.lockContext && typeof payload.lockContext === 'object') {
+    const locked = buildImagePromptWithLocks(
+      { image_prompt: rawPrompt, ...(payload.shot && typeof payload.shot === 'object' ? payload.shot : {}) },
+      payload.lockContext,
+    );
+    if (locked && locked.image_prompt) {
+      basePrompt = locked.image_prompt;
+      huobaoMeta = {
+        ok: locked.ok !== false,
+        image_prompt: locked.image_prompt,
+        lockHash: locked.lockHash || null,
+        warnings: locked.warnings || [],
+      };
+    }
+  }
+
+  const contractMeta = applyBridgePromptContracts({
+    prompt: basePrompt,
+    entityTags,
+    references,
+    cameraSpecs,
+    isGridSheet: payload.isGridSheet,
+    sheetType: payload.sheetType,
+    kind: inferredKind,
+    era: payload.era || '',
+    propCount: payload.propCount,
+    props: payload.props,
+    isStatic: payload.isStatic,
+    movement: payload.movement,
+  });
+
+  const contractFinalPrompt = contractMeta.prompt;
+
+  // Frame prompt sanitizer: default is read-only reporting (never silently mutates user text).
+  // When payload.applySanitizer === true, sanitized output becomes finalPrompt so finalPrompt,
+  // sanitizeReport, inputHash, and outbox stay 100% consistent and traceable.
+  const sanitizeRaw = sanitizeFramePrompt(contractFinalPrompt, {
+    era: payload.era || '',
+    knownCharacters: Array.isArray(payload.characterNames) ? payload.characterNames : [],
+    listedCharacters: Array.isArray(payload.listedCharacters) ? payload.listedCharacters : undefined,
+  });
+  const applySanitizer = payload.applySanitizer === true;
+  const finalPrompt = applySanitizer ? sanitizeRaw.text : contractFinalPrompt;
+  const sanitizeRemoved = [
+    ...(sanitizeRaw.report?.modernPropBoilerplate?.removed || []),
+    ...(sanitizeRaw.report?.unlistedCharacter?.removed || []),
+    ...(sanitizeRaw.report?.orphanPosition?.removed || []),
+    ...(sanitizeRaw.report?.sceneAppearance?.removed || []),
+  ];
+  const sanitizeAmbiguous = sanitizeRaw.report?.unlistedCharacter?.ambiguous || [];
+  const sanitizeReport = {
+    ...sanitizeRaw,
+    mode: applySanitizer ? 'applied' : 'report_only',
+    applied: applySanitizer && sanitizeRaw.changed,
+    wouldChange: sanitizeRaw.changed,
+    originalText: contractFinalPrompt,
+    cleanedText: sanitizeRaw.text,
+    removed: sanitizeRemoved,
+    ambiguous: sanitizeAmbiguous,
+  };
+
+  // P1-8: Tail-frame relay gate (user-only confirmation + real tail frame binding; never fabricate)
+  const relayInput = payload.tailFrameRelay && typeof payload.tailFrameRelay === 'object'
+    ? payload.tailFrameRelay
+    : null;
+  const relayRequested = Boolean(
+    relayInput?.enabled === true
+    || payload.enableTailFrameRelay === true
+    || (relayInput && relayInput.mode === 'relay')
+  );
+  let effectiveRawOrder = payload.referenceOrder;
+  let tailFrameRelayMeta = null;
+  if (relayRequested) {
+    const confirmation = relayInput?.confirmation || payload.tailFrameConfirmation || null;
+    if (!confirmation || confirmation.role !== 'user' || confirmation.confirmed !== true) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'TAIL_FRAME_CONFIRMATION_REQUIRED',
+        code: 'TAIL_FRAME_CONFIRMATION_REQUIRED',
+        message: "尾帧接力必须由用户明确确认（role='user', confirmed=true），拒绝自动/代理启用",
+        finalPrompt,
+        rawPrompt,
+        sanitizeReport,
+      };
+    }
+    const candidateFrame = relayInput?.tailFrame || payload.tailFrame || null;
+    const isRealTailFrame = hasRealReferenceBinding(candidateFrame);
+    if (!isRealTailFrame) {
+      if (relayInput?.allowFallback === true) {
+        tailFrameRelayMeta = {
+          enabled: false,
+          active: false,
+          status: 'degraded_missing_frame',
+          reason: 'TAIL_FRAME_MISSING',
+          lastFramePrompt: lastFramePrompt || null,
+          confirmation: {
+            role: 'user',
+            confirmed: true,
+            confirmedBy: confirmation.confirmedBy || null,
+            confirmedAt: confirmation.confirmedAt || null,
+          },
+        };
+      } else {
+        return {
+          ok: false,
+          status: 400,
+          error: 'TAIL_FRAME_MISSING',
+          code: 'TAIL_FRAME_MISSING',
+          message: '已确认启用尾帧接力，但缺少真实尾帧附件（id/path/url），已阻断派发且未伪造尾帧',
+          finalPrompt,
+          rawPrompt,
+          sanitizeReport,
+        };
+      }
+    } else {
+      const tailEntry = {
+        type: 'tail_frame',
+        role: 'first_frame',
+        ...(candidateFrame.id ? { id: String(candidateFrame.id).trim() } : {}),
+        ...(candidateFrame.path ? { path: String(candidateFrame.path).trim() } : {}),
+        ...(candidateFrame.url ? { url: String(candidateFrame.url).trim() } : {}),
+        name: String(candidateFrame.name || '上一段真实尾帧').trim(),
+      };
+      const baseOrder = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
+      const alreadyBound = baseOrder.some((entry) => entry && typeof entry === 'object'
+        && (entry.type === 'tail_frame' || entry.role === 'first_frame')
+        && (
+          (tailEntry.path && entry.path === tailEntry.path)
+          || (tailEntry.url && entry.url === tailEntry.url)
+          || (tailEntry.id && entry.id === tailEntry.id)
+        ));
+      if (!alreadyBound) baseOrder.unshift(tailEntry);
+      effectiveRawOrder = baseOrder;
+      tailFrameRelayMeta = {
+        enabled: true,
+        active: true,
+        status: 'active',
+        reason: null,
+        tailFrame: tailEntry,
+        lastFramePrompt: lastFramePrompt || null,
+        confirmation: {
+          role: 'user',
+          confirmed: true,
+          confirmedBy: confirmation.confirmedBy || null,
+          confirmedAt: confirmation.confirmedAt || null,
+        },
+      };
+    }
+  }
+
+  // Hard validate {{ref N}} / [图N] slots against typed referenceOrder (NO provider whitelist)
+  const fallbackForSlots = explicitReferences !== null ? explicitReferences : [];
+  const refValidation = validateReferenceOrderSlots(finalPrompt, effectiveRawOrder, {
+    references: fallbackForSlots,
+    providerId: resolvedProviderId,
+  });
+  if (!refValidation.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: refValidation.error,
+      code: refValidation.code,
+      message: refValidation.message,
+      violations: refValidation.violations,
+      slots: refValidation.slots,
+      referenceOrder: refValidation.referenceOrder,
+      finalPrompt,
+      rawPrompt,
+      sanitizeReport,
+    };
+  }
+
+  return {
+    ok: true,
+    rawPrompt,
+    basePrompt,
+    finalPrompt,
+    entityTags,
+    cameraSpecs,
+    references,
+    referenceOrder: refValidation.referenceOrder,
+    explicitReferenceOrder: refValidation.explicitReferenceOrder,
+    slots: refValidation.slots,
+    inferredKind,
+    lastFramePrompt: lastFramePrompt || null,
+    image_prompt: imagePromptField || null,
+    video_prompt: videoPromptField || null,
+    compiledProtocol,
+    compiledValidation,
+    huobaoMeta,
+    contractMeta,
+    sanitizeReport,
+    tailFrameRelay: tailFrameRelayMeta,
+  };
 }
 
 
@@ -528,6 +1226,9 @@ export function listBridgeAccounts(dataDir) {
   if (!fs.existsSync(file)) return { ok: true, ...defaultAccountsState() };
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('bridge-accounts.json root must be an object');
+    }
     if (!Array.isArray(parsed.accounts) || parsed.accounts.length === 0) {
       return { ok: true, ...defaultAccountsState() };
     }
@@ -536,8 +1237,17 @@ export function listBridgeAccounts(dataDir) {
       activeAccountId: parsed.activeAccountId || parsed.accounts[0].id,
       accounts: parsed.accounts,
     };
-  } catch {
-    return { ok: true, ...defaultAccountsState() };
+  } catch (err) {
+    const backupPath = backupCorruptJsonFile(file);
+    return {
+      ok: false,
+      status: 500,
+      error: 'CORRUPT_JSON',
+      code: 'CORRUPT_JSON',
+      filePath: file,
+      backupPath,
+      message: `bridge-accounts.json 损坏，已备份至 ${path.basename(backupPath)} 且未清空原文件：${mediaErrorMessage(err)}`,
+    };
   }
 }
 
@@ -639,6 +1349,33 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   const dirs = getBridgeDirs(dataDir, projectId);
   if (!dirs.ok) return dirs;
 
+  // P1-7: Recovery guard — if resumeJobId points to a job with external handle or expired download URL,
+  // return poll_status_only and NEVER resubmit generation.
+  if (payload.resumeJobId) {
+    const rec = planBridgeRecovery(dataDir, dirs.projectId, payload.resumeJobId);
+    if (rec.ok && !rec.resubmitAllowed) {
+      appendBridgeTaskLog(dataDir, dirs.projectId, payload.resumeJobId, {
+        event: 'recovery_poll_only_blocked_resubmit',
+        action: rec.action,
+        reason: rec.reason,
+        externalTaskUrl: rec.externalTaskUrl || '',
+      });
+      return {
+        ok: true,
+        status: rec.action,
+        duplicate: true,
+        resubmitted: false,
+        resubmitAllowed: false,
+        action: rec.action,
+        reason: rec.reason,
+        jobId: payload.resumeJobId,
+        externalTaskUrl: rec.externalTaskUrl,
+        externalHandle: rec.externalHandle,
+        externalTaskId: rec.externalTaskId,
+      };
+    }
+  }
+
   const nodeCheck = assertSafeSegment(payload.nodeId || 'node_1', 'nodeId');
   if (!nodeCheck.ok) return nodeCheck;
 
@@ -647,6 +1384,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   if (!resolved.ok) return resolved;
 
   const accState = listBridgeAccounts(dataDir);
+  if (!accState.ok) return accState;
   const reqAccId = payload.accountId ? String(payload.accountId) : accState.activeAccountId;
   const activeAcc = accState.accounts.find((a) => a.id === reqAccId) || accState.accounts[0] || { id: 'acc_0', label: '账号 A', authUserIndex: 0, cdpPort: 9222, status: 'ready', dispatchesToday: 0 };
   const routedUrl = buildAccountRoutedUrl(resolved.targetUrl, activeAcc.authUserIndex, resolved.providerId);
@@ -661,31 +1399,32 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   }
 
   const expectedFilename = `${nodeCheck.value}__${jobCheck.value}.${ext}`;
-  const entityTags = Array.isArray(payload.entityTags)
-    ? payload.entityTags.map((t) => String(t).trim()).filter(Boolean)
-    : [];
-  const cameraSpecs = String(payload.cameraSpecs || '').trim();
-  const prompt = String(payload.prompt || '').trim();
   const targetId = String(payload.targetId || nodeCheck.value).trim();
   const basisHash = String(payload.basisHash ?? payload.preview?.basisHash ?? '').trim();
-  const references = Array.isArray(payload.references) ? payload.references : entityTags;
-  const inferredKind = payload.kind
-    ? String(payload.kind).trim()
-    : ((['mp4', 'mov', 'webm'].includes(ext) || /veo|omni|flow/i.test(resolved.providerId)) ? 'video' : 'image');
-  const contractMeta = applyBridgePromptContracts({
-    prompt,
+
+  const prepared = prepareBridgeDispatchPrompt(payload, resolved.providerId, ext);
+  if (!prepared.ok) {
+    return prepared;
+  }
+  const {
+    rawPrompt,
+    finalPrompt,
     entityTags,
-    references,
     cameraSpecs,
-    isGridSheet: payload.isGridSheet,
-    sheetType: payload.sheetType,
-    kind: inferredKind,
-    era: payload.era || '',
-    propCount: payload.propCount,
-    props: payload.props,
-    isStatic: payload.isStatic,
-    movement: payload.movement,
-  });
+    references,
+    referenceOrder,
+    explicitReferenceOrder,
+    lastFramePrompt,
+    image_prompt: imagePromptField,
+    video_prompt: videoPromptField,
+    compiledProtocol,
+    compiledValidation,
+    huobaoMeta,
+    contractMeta,
+    sanitizeReport,
+    tailFrameRelay,
+  } = prepared;
+
   const params = {
     expectedExt: ext,
     cameraSpecs,
@@ -695,12 +1434,13 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ? String(payload.inputHash).trim()
     : computeInputHash({
         targetId,
-        prompt,
+        prompt: finalPrompt,
         model: resolved.providerId,
         protocol: 'web_bridge',
         basisHash,
         references,
         params,
+        ...(explicitReferenceOrder || referenceOrder.length > 0 ? { referenceOrder } : {}),
       });
 
   // P0-3: (targetId, inputHash) in-flight deduplication before writing outbox (under unified receipts lock)
@@ -714,7 +1454,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
         inputHash,
         basisHash,
         currentBasisHash: payload.currentBasisHash ? String(payload.currentBasisHash).trim() : '',
-        prompt,
+        prompt: finalPrompt,
         model: resolved.providerId,
         protocol: 'web_bridge',
         references,
@@ -754,6 +1494,13 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       targetId,
       inputHash,
       basisHash: basisHash || null,
+      rawPrompt,
+      finalPrompt,
+      referenceOrder,
+      sanitizeReport,
+      compiledProtocol,
+      compiledValidation,
+      lastFramePrompt,
       receipt: rcpt,
       job: originalJob,
       targetUrl: originalJob?.targetUrl || routedUrl,
@@ -776,6 +1523,10 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       targetId,
       inputHash,
       basisHash: basisHash || null,
+      rawPrompt,
+      finalPrompt,
+      referenceOrder,
+      sanitizeReport,
       receipt: rcpt,
       diagnostics: rcpt.diagnostics,
       warnings: contractMeta.warnings,
@@ -803,10 +1554,24 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     authUserIndex: activeAcc.authUserIndex,
     cdpEndpoint: activeAcc.cdpPort ? `http://127.0.0.1:${activeAcc.cdpPort}` : null,
     status: 'dispatched',
-    prompt: contractMeta.prompt,
+    prompt: finalPrompt,
+    finalPrompt,
+    rawPrompt,
     entityTags,
+    referenceOrder,
     cameraSpecs,
     expectedFilename,
+    ...(lastFramePrompt ? { lastFramePrompt } : {}),
+    ...(imagePromptField ? { image_prompt: imagePromptField } : {}),
+    ...(videoPromptField ? { video_prompt: videoPromptField } : {}),
+    ...(compiledProtocol ? { compiledProtocol, compiledValidation } : {}),
+    ...(huobaoMeta ? { huobaoMeta } : {}),
+    ...(tailFrameRelay ? { tailFrameRelay } : {}),
+    ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
+    ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
+    ...(payload.externalTaskId ? { externalTaskId: maskSecrets(String(payload.externalTaskId)) } : {}),
+    ...(payload.expectedSha256 ? { expectedSha256: String(payload.expectedSha256).trim().toLowerCase() } : {}),
+    sanitizeReport,
     negativePromptApplied: contractMeta.negativePromptApplied,
     antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt || null,
     contractValidation: contractMeta.contractValidation,
@@ -818,6 +1583,15 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   ensureDir(dirs.inboxDir);
   const outPath = path.join(dirs.outboxDir, `${job.jobId}.json`);
   atomicWriteJson(outPath, job);
+  appendBridgeTaskLog(dataDir, dirs.projectId, job.jobId, {
+    event: 'job_dispatched',
+    providerId: job.providerId,
+    targetUrl: job.targetUrl,
+    externalTaskUrl: job.externalTaskUrl || '',
+    sanitizeMode: sanitizeReport.mode,
+    sanitizeHits: sanitizeReport.totalHits || 0,
+    tailFrameRelayStatus: tailFrameRelay ? tailFrameRelay.status : null,
+  });
   if (activeAcc && accState.accounts.some((a) => a.id === activeAcc.id)) {
     const today = new Date().toISOString().slice(0, 10);
     const nextAccounts = accState.accounts.map((a) => {
@@ -830,19 +1604,12 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
 
   const clipboardText = formatClipboardPrompt({
     providerLabel: job.providerLabel,
-    prompt,
+    finalPrompt,
+    contractsAlreadyApplied: true,
     entityTags,
-    references,
     cameraSpecs,
     expectedFilename,
-    isGridSheet: payload.isGridSheet,
-    sheetType: payload.sheetType,
-    kind: inferredKind,
-    era: payload.era || '',
-    propCount: payload.propCount,
-    props: payload.props,
-    isStatic: payload.isStatic,
-    movement: payload.movement,
+    warnings: contractMeta.warnings,
   });
 
   return {
@@ -852,6 +1619,14 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     targetId,
     inputHash,
     basisHash: basisHash || null,
+    rawPrompt,
+    finalPrompt,
+    referenceOrder,
+    sanitizeReport,
+    compiledProtocol,
+    compiledValidation,
+    lastFramePrompt,
+    tailFrameRelay,
     receipt: rcpt,
     job,
     targetUrl: job.targetUrl,
@@ -970,6 +1745,21 @@ export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
       const already = node.data.takes.some((t) => t.filename === entry);
       if (already) continue;
 
+      const fileSha256 = safeFileSha256(realCandidate);
+      const expectedSha = jobMeta?.expectedSha256
+        ? String(jobMeta.expectedSha256).trim().toLowerCase()
+        : (options.expectedSha256ByFile?.[entry] ? String(options.expectedSha256ByFile[entry]).trim().toLowerCase() : '');
+      if (expectedSha && expectedSha !== fileSha256) {
+        skipped.push({ file: entry, reason: 'SHA256_MISMATCH', expectedSha256: expectedSha, actualSha256: fileSha256 });
+        appendBridgeTaskLog(dataDir, dirs.projectId, jobId, {
+          event: 'inbox_sha256_mismatch',
+          file: entry,
+          expectedSha256: expectedSha,
+          actualSha256: fileSha256,
+        });
+        continue;
+      }
+
       const targetId = String(jobMeta?.targetId || nodeId).trim();
       const submittedBasisHash = String(jobMeta?.basisHash || '').trim();
       const currentBasisHash = String(
@@ -1020,6 +1810,7 @@ export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
         jobId,
         receiptId: settled.receipt.receiptId,
         filename: entry,
+        sha256: fileSha256,
         mediaUrl,
         ingestedAt,
         disposition: settled.disposition,
@@ -1056,6 +1847,7 @@ export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
         jobMeta.settleReason = settled.reason;
         jobMeta.settlementReceiptId = settled.receipt.receiptId;
         jobMeta.ingestedFile = entry;
+        jobMeta.ingestedSha256 = fileSha256;
         jobMeta.ingestedAt = ingestedAt;
         atomicWriteJson(jobFile, jobMeta);
       }
@@ -1132,6 +1924,57 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
     || options.expectedBatch !== undefined;
   let confirmVerification = null;
   if (shouldVerifyConfirm) {
+    let computedTargets = null;
+    if (!(options.expectedBatch && typeof options.expectedBatch === 'object')) {
+      computedTargets = [];
+      for (const j of jobs) {
+        const targetId = String(j.targetId || j.nodeId || 'node_1').trim();
+        const basisHash = String(j.basisHash ?? j.preview?.basisHash ?? '').trim();
+        const providerId = String(j.providerId || 'nano-banana-3-web');
+        const resolved = resolveWebBridgeProvider(providerId, env);
+        if (!resolved.ok) {
+          return {
+            ok: false,
+            status: 'blocked',
+            error: resolved.error,
+            dispatchedCount: 0,
+            duplicateCount: 0,
+            results: [],
+          };
+        }
+        const ext = String(j.expectedExt || resolved.meta.defaultExt || 'png').replace(/^\./, '').toLowerCase();
+        const prepared = prepareBridgeDispatchPrompt(j, resolved.providerId, ext);
+        if (!prepared.ok) {
+          return {
+            ...prepared,
+            status: 'blocked',
+            dispatchedCount: 0,
+            duplicateCount: 0,
+            results: [],
+          };
+        }
+        const inputHash = j.inputHash
+          ? String(j.inputHash).trim()
+          : computeInputHash({
+              targetId,
+              prompt: prepared.finalPrompt,
+              model: resolved.providerId,
+              protocol: 'web_bridge',
+              basisHash,
+              references: prepared.references,
+              params: j.params && typeof j.params === 'object' ? j.params : {},
+              ...(prepared.explicitReferenceOrder || prepared.referenceOrder.length > 0 ? { referenceOrder: prepared.referenceOrder } : {}),
+            });
+        computedTargets.push({
+          targetId,
+          inputHash,
+          basisHash,
+          model: resolved.providerId,
+          protocol: 'web_bridge',
+          prompt: prepared.finalPrompt,
+        });
+      }
+    }
     const batchSpec = options.expectedBatch && typeof options.expectedBatch === 'object'
       ? options.expectedBatch
       : {
@@ -1139,33 +1982,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
           scope: options.scope || 'batch_generate',
           expiresAt: options.expiresAt ?? null,
           nonce: options.nonce || '',
-          targets: jobs.map((j) => {
-            const targetId = String(j.targetId || j.nodeId || 'node_1').trim();
-            const basisHash = String(j.basisHash ?? j.preview?.basisHash ?? '').trim();
-            const providerId = String(j.providerId || 'nano-banana-3-web');
-            const references = Array.isArray(j.references)
-              ? j.references
-              : (Array.isArray(j.entityTags) ? j.entityTags.map((t) => String(t).trim()).filter(Boolean) : []);
-            const inputHash = j.inputHash
-              ? String(j.inputHash).trim()
-              : computeInputHash({
-                  targetId,
-                  prompt: String(j.prompt || '').trim(),
-                  model: providerId,
-                  protocol: 'web_bridge',
-                  basisHash,
-                  references,
-                  params: j.params && typeof j.params === 'object' ? j.params : {},
-                });
-            return {
-              targetId,
-              inputHash,
-              basisHash,
-              model: providerId,
-              protocol: 'web_bridge',
-              prompt: String(j.prompt || '').trim(),
-            };
-          }),
+          targets: computedTargets,
         };
     confirmVerification = verifyBatchConfirmCode(options.confirmCode, batchSpec, { now: Date.now() });
     if (!confirmVerification.valid) {
@@ -1230,6 +2047,10 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         nodeId: jobPayload.nodeId || null,
         targetId: res.targetId,
         inputHash: res.inputHash,
+        finalPrompt: res.finalPrompt,
+        rawPrompt: res.rawPrompt,
+        referenceOrder: res.referenceOrder,
+        sanitizeReport: res.sanitizeReport,
         expectedFilename: res.expectedFilename || null,
         negativePromptApplied: res.negativePromptApplied,
         contractValidation: res.contractValidation,
@@ -1243,6 +2064,10 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
       receiptId: res.receiptId,
       targetId: res.targetId,
       inputHash: res.inputHash,
+      finalPrompt: res.finalPrompt,
+      rawPrompt: res.rawPrompt,
+      referenceOrder: res.referenceOrder,
+      sanitizeReport: res.sanitizeReport,
       jobId: res.job.jobId,
       nodeId: res.job.nodeId,
       accountId: res.job.accountId,
@@ -1257,4 +2082,23 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
     });
   }
   return { ok: true, projectId, strategy, dispatchedCount, duplicateCount, confirmVerification, warnings: allWarnings, results };
+}
+
+/**
+ * 异步包装器：通过 Promise 队列互斥锁 + 非阻塞文件锁执行（零 Atomics.wait）。
+ */
+export async function dispatchBridgeJobAsync(dataDir, projectId, payload = {}, env = process.env) {
+  return withReceiptsLockAsync(dataDir, projectId, () => dispatchBridgeJob(dataDir, projectId, payload, env));
+}
+
+export async function settleBridgeReceiptAsync(dataDir, projectId, receiptId, payload = {}) {
+  return withReceiptsLockAsync(dataDir, projectId, () => settleBridgeReceipt(dataDir, projectId, receiptId, payload));
+}
+
+export async function scanBridgeInboxAsync(dataDir, store, projectId, options = {}) {
+  return withReceiptsLockAsync(dataDir, projectId, () => scanBridgeInbox(dataDir, store, projectId, options));
+}
+
+export async function dispatchBridgeBatchAsync(dataDir, projectId, jobs = [], options = {}, env = process.env) {
+  return withReceiptsLockAsync(dataDir, projectId, () => dispatchBridgeBatch(dataDir, projectId, jobs, options, env));
 }

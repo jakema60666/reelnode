@@ -1,18 +1,41 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, protocol, session } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { resolveSafeMediaPath } from './security';
+import {
+  atomicWriteFile,
+  fetchPinnedAiRequest,
+  getMediaMimeType,
+  isAuthorizedPath,
+  parseByteRange,
+  resolveSafeMediaPath,
+  validateAiRequestInput,
+  validateRenderMp4Request,
+} from './security';
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'reelnode-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
 ]);
 
 let mainWindow: BrowserWindow | null = null;
-let currentProjectRoot = path.join(app.getPath('userData'), 'projects');
+const defaultProjectsRoot = path.join(app.getPath('userData'), 'projects');
+let currentProjectRoot = defaultProjectsRoot;
+const authorizedDirs = new Set<string>([path.resolve(defaultProjectsRoot)]);
 const isMac = process.platform === 'darwin';
 const secretFile = () => path.join(app.getPath('userData'), 'reelnode-secrets.bin');
+const LOCAL_SERVER_BASE = 'http://127.0.0.1:8787';
+
+function addAuthorizedDir(dirPath: string): void {
+  if (!dirPath) return;
+  authorizedDirs.add(path.resolve(dirPath));
+}
+
+function getAuthorizedDirs(): string[] {
+  const dirs = new Set<string>(authorizedDirs);
+  if (currentProjectRoot) dirs.add(path.resolve(currentProjectRoot));
+  return Array.from(dirs);
+}
 
 function maskKey(k: string): string {
   const t = (k || '').trim();
@@ -20,40 +43,70 @@ function maskKey(k: string): string {
   return t.length <= 6 ? '****' : `****${t.slice(-4)}`;
 }
 
-async function atomicWriteFile(filePath: string, data: string): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true });
-  const tmpPath = `${filePath}.${Date.now()}.tmp`;
-  const handle = await fs.open(tmpPath, 'w');
+async function probeLocalCanvasServer(baseUrl = LOCAL_SERVER_BASE, timeoutMs = 600): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    await handle.writeFile(data, 'utf-8');
-    await handle.sync();
+    const res = await fetch(`${baseUrl}/api/health`, { method: 'GET', signal: controller.signal });
+    return res.ok;
+  } catch {
+    return false;
   } finally {
-    await handle.close();
+    clearTimeout(timer);
   }
-  await fs.rename(tmpPath, filePath);
+}
+
+function findBundledCanvasFile(): string | null {
+  const candidates = [
+    path.join(__dirname, '../reelnode-mvp.html'),
+    path.join(app.getAppPath(), 'reelnode-mvp.html'),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return null;
 }
 
 function registerMediaProtocol(): void {
   protocol.handle('reelnode-media', async (request) => {
-    const url = new URL(request.url);
-    const rel = `${url.hostname}${url.pathname}`;
+    const baseHeaders = {
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': 'sandbox',
+    };
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(request.url);
+    } catch {
+      return new Response('Bad Request', { status: 400, headers: baseHeaders });
+    }
+    const rel = `${parsedUrl.hostname}${parsedUrl.pathname}`;
     const safePath = resolveSafeMediaPath(currentProjectRoot, rel);
-    if (!safePath) return new Response('Forbidden', { status: 403 });
+    if (!safePath) return new Response('Forbidden', { status: 403, headers: baseHeaders });
     try {
       const stat = statSync(safePath);
+      if (!stat.isFile()) {
+        return new Response('Not Found', { status: 404, headers: baseHeaders });
+      }
+      const mimeType = getMediaMimeType(safePath);
       const rangeHeader = request.headers.get('range');
       if (rangeHeader) {
-        const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
-        const start = match && match[1] ? parseInt(match[1], 10) : 0;
-        const end = match && match[2] ? Math.min(parseInt(match[2], 10), stat.size - 1) : stat.size - 1;
-        if (start >= stat.size || start > end) {
-          return new Response('Range Not Satisfiable', { status: 416 });
+        const parsedRange = parseByteRange(rangeHeader, stat.size);
+        if (!parsedRange.ok) {
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: {
+              ...baseHeaders,
+              'Content-Range': parsedRange.contentRange,
+            },
+          });
         }
+        const { start, end } = parsedRange;
         const stream = createReadStream(safePath, { start, end });
         return new Response(stream as unknown as BodyInit, {
           status: 206,
           headers: {
+            ...baseHeaders,
+            'Content-Type': mimeType,
             'Content-Range': `bytes ${start}-${end}/${stat.size}`,
             'Accept-Ranges': 'bytes',
             'Content-Length': String(end - start + 1),
@@ -63,21 +116,61 @@ function registerMediaProtocol(): void {
       const stream = createReadStream(safePath);
       return new Response(stream as unknown as BodyInit, {
         status: 200,
-        headers: { 'Content-Length': String(stat.size), 'Accept-Ranges': 'bytes' },
+        headers: {
+          ...baseHeaders,
+          'Content-Type': mimeType,
+          'Content-Length': String(stat.size),
+          'Accept-Ranges': 'bytes',
+        },
       });
     } catch {
-      return new Response('Not Found', { status: 404 });
+      return new Response('Not Found', { status: 404, headers: baseHeaders });
     }
   });
 }
 
+async function loadPrimaryCanvas(win: BrowserWindow): Promise<void> {
+  const overrideUrl = String(process.env.REELNODE_CANVAS_URL || '').trim();
+  if (overrideUrl) {
+    await win.loadURL(overrideUrl);
+    return;
+  }
+  const serverAlive = await probeLocalCanvasServer(LOCAL_SERVER_BASE, 600);
+  if (serverAlive) {
+    await win.loadURL(`${LOCAL_SERVER_BASE}/reelnode-mvp.html`);
+    return;
+  }
+  const bundledMvp = findBundledCanvasFile();
+  if (bundledMvp) {
+    await win.loadFile(bundledMvp);
+    return;
+  }
+  await win.loadFile(path.join(__dirname, '../dist/index.html'));
+}
+
 function createWindow(): void {
+  const overrideOrigin = (() => {
+    try {
+      const raw = String(process.env.REELNODE_CANVAS_URL || '').trim();
+      return raw ? new URL(raw).origin : '';
+    } catch {
+      return '';
+    }
+  })();
+  const connectSrcParts = [
+    "'self'",
+    LOCAL_SERVER_BASE,
+    'https://generativelanguage.googleapis.com',
+    'https://api.openai.com',
+    ...(overrideOrigin ? [overrideOrigin] : []),
+  ];
+
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: reelnode-media:; media-src 'self' blob: reelnode-media:; connect-src 'self' https://generativelanguage.googleapis.com https://api.openai.com;"
+          `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: reelnode-media:; media-src 'self' blob: reelnode-media:; connect-src ${connectSrcParts.join(' ')};`,
         ],
       },
     });
@@ -109,13 +202,13 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const devUrl = process.env.VITE_DEV_SERVER_URL;
     if (devUrl && url.startsWith(devUrl)) return;
+    if (overrideOrigin && url.startsWith(overrideOrigin)) return;
+    if (url.startsWith(`${LOCAL_SERVER_BASE}/`)) return;
     if (url.startsWith('file://')) return;
     event.preventDefault();
   });
 
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) void mainWindow.loadURL(devUrl);
-  else void mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  void loadPrimaryCanvas(mainWindow);
 }
 
 // IPC: 安全加密保存 API Key（绝不向渲染进程回传明文 Key）
@@ -146,35 +239,45 @@ ipcMain.handle('secrets:status', async () => {
   }
 });
 
-// IPC: 主进程代发 AI 请求（强制 x-goog-api-key 请求头，绝不拼在 URL 查询参数里）
+// IPC: 主进程代发 AI 请求（严格官方 host + provider 匹配 + DNS 钉扎 + 禁重定向 + 超时与响应体上限）
 ipcMain.handle('ai:request', async (_evt, req: { url: string; method?: string; body?: unknown; provider?: 'gemini' | 'openai' }) => {
+  const valid = validateAiRequestInput(req);
+  if (!valid.ok) {
+    return { ok: false, status: 400, text: '', error: valid.error };
+  }
   let secrets: Record<string, string> = {};
   if (safeStorage.isEncryptionAvailable()) {
     try { secrets = JSON.parse(safeStorage.decryptString(await fs.readFile(secretFile()))); } catch { /* none */ }
   }
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (req.provider === 'openai' && secrets.openaiKey) {
-    headers.Authorization = `Bearer ${secrets.openaiKey}`;
-  } else if (secrets.geminiKey) {
-    headers['x-goog-api-key'] = secrets.geminiKey;
-  }
-  const res = await fetch(req.url, {
-    method: req.method || 'POST',
-    headers,
-    body: req.body ? JSON.stringify(req.body) : undefined,
+  const apiKey = valid.provider === 'openai' ? (secrets.openaiKey || '') : (secrets.geminiKey || '');
+  return fetchPinnedAiRequest(req, {
+    apiKey,
+    timeoutMs: 60000,
+    maxBytes: 8 * 1024 * 1024,
   });
-  const text = await res.text();
-  return { ok: res.ok, status: res.status, text };
 });
 
-// IPC: 原子写入项目文件 + 滚动 .autosave/ 备份
+// IPC: 原子写入项目文件（仅限授权目录内 .json，symlink/realpath 防逃逸）+ 滚动 .autosave/ 备份
 ipcMain.handle('project:saveAtomic', async (_evt, filePath: string, content: string) => {
-  await atomicWriteFile(filePath, content);
-  const autosaveDir = path.join(path.dirname(filePath), '.autosave');
-  const backupPath = path.join(autosaveDir, `autosave-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-  await atomicWriteFile(backupPath, content);
-  currentProjectRoot = path.dirname(filePath);
-  return { ok: true, filePath };
+  const check = isAuthorizedPath(filePath, getAuthorizedDirs(), {
+    requireExists: false,
+    allowedExts: ['.json'],
+  });
+  if (!check.ok) {
+    return { ok: false, error: `SAVE_PATH_REJECTED: ${check.error}` };
+  }
+  try {
+    await atomicWriteFile(check.realPath, String(content ?? ''), 0o600);
+    const autosaveDir = path.join(path.dirname(check.realPath), '.autosave');
+    const backupPath = path.join(autosaveDir, `autosave-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    await atomicWriteFile(backupPath, String(content ?? ''), 0o600);
+    currentProjectRoot = path.dirname(check.realPath);
+    addAuthorizedDir(currentProjectRoot);
+    return { ok: true, filePath: check.realPath };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
+  }
 });
 
 ipcMain.handle('project:saveDialog', async (_evt, content: string, defaultName = 'reelnode-project.json') => {
@@ -184,8 +287,10 @@ ipcMain.handle('project:saveDialog', async (_evt, content: string, defaultName =
     filters: [{ name: 'ReelNode 项目文件', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePath) return { saved: false };
-  await atomicWriteFile(result.filePath, content);
-  currentProjectRoot = path.dirname(result.filePath);
+  const targetDir = path.dirname(result.filePath);
+  addAuthorizedDir(targetDir);
+  await atomicWriteFile(result.filePath, String(content ?? ''), 0o600);
+  currentProjectRoot = targetDir;
   return { saved: true, filePath: result.filePath };
 });
 
@@ -196,22 +301,52 @@ ipcMain.handle('project:openDialog', async () => {
     filters: [{ name: 'ReelNode 项目文件', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePaths[0]) return null;
+  const targetDir = path.dirname(result.filePaths[0]);
+  addAuthorizedDir(targetDir);
   const content = await fs.readFile(result.filePaths[0], 'utf-8');
-  currentProjectRoot = path.dirname(result.filePaths[0]);
+  currentProjectRoot = targetDir;
   return { filePath: result.filePaths[0], content };
 });
 
-// IPC: FFmpeg 导出管线（使用打包在 asarUnpack 的 ffmpeg-static）
-ipcMain.handle('export:renderMp4', async (_evt, args: string[], outputPath: string) => {
+// IPC: FFmpeg 导出管线（仅接受结构化参数，禁止透传任意 args）
+ipcMain.handle('export:renderMp4', async (_evt, reqOrArgs: unknown, legacyOutputPath?: unknown) => {
+  const validated = validateRenderMp4Request(reqOrArgs, getAuthorizedDirs(), legacyOutputPath);
+  if (!validated.ok) {
+    return { ok: false, error: validated.error };
+  }
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const ffmpegPath: string = require('ffmpeg-static');
-  if (!ffmpegPath) return { ok: false, error: '未找到内置 FFmpeg 可执行文件' };
+  const ffmpegStatic: string | null = require('ffmpeg-static');
+  if (!ffmpegStatic) return { ok: false, error: '未找到内置 FFmpeg 可执行文件' };
+  const ffmpegBin = ffmpegStatic.replace('app.asar', 'app.asar.unpacked');
+  await fs.mkdir(path.dirname(validated.outputPath), { recursive: true });
+
   return new Promise((resolve) => {
-    const proc = spawn(ffmpegPath.replace('app.asar', 'app.asar.unpacked'), [...args, outputPath]);
+    const child = spawn(ffmpegBin, validated.ffmpegArgs, {
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
     let stderr = '';
-    proc.stderr.on('data', (chunk) => { stderr += String(chunk); });
-    proc.on('close', (code) => resolve(code === 0 ? { ok: true, outputPath } : { ok: false, error: stderr.slice(-400) }));
-    proc.on('error', (err) => resolve({ ok: false, error: err.message }));
+    const maxStderr = 65536;
+    const timer = setTimeout(() => {
+      try {
+        if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch { /* ignore */ }
+    }, 300000);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+      if (stderr.length > maxStderr) stderr = stderr.slice(stderr.length - maxStderr);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve(code === 0 ? { ok: true, outputPath: validated.outputPath } : { ok: false, error: stderr.slice(-400) });
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: err.message });
+    });
   });
 });
 

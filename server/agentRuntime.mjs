@@ -6,7 +6,118 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { assertSafeSegment } from './securityR2.mjs';
+import {
+  assertSafeSegment,
+  readJsonStrictSync,
+  writeFileAtomicSync,
+  writeJsonAtomicSync,
+  verifyTokenSha256,
+} from './securityR2.mjs';
+
+/**
+ * 人工审片接口契约说明（与 A 路前端对齐）：
+ * - 接口：`POST /api/agent/reviews/:nodeId/decision`
+ * - 请求体：`{ decision, feedback, projectId, reviewerId: 'human-user', reviewerType: 'human' }`
+ *   （后端不接受请求体中的 `humanProof`，也不再缺省回落 `'human'`）。
+ * - 人工确认门槛：A 路前端须经用户 `confirm` 人工确认后才发送该请求，并携带自定义头
+ *   `X-ReelNode-Review-Intent: human-decision`（不带 agent Bearer token）。
+ * - 服务端 `humanProof` 判定（满足其一即为 true）：
+ *   1. 同源人工意图（浏览器 A 路主路径）：请求头 `x-reelnode-review-intent` 严格等于 `human-decision`，
+ *      且带受信任 `Origin`（`resolveCorsOrigin` 非空）、`Origin` 的 host 与受信任 `Host` 头一致
+ *      （或 `Origin` 在显式 `REELNODE_CORS_ORIGIN` allowlist 中）；满足时在已设 `REELNODE_ACCESS_TOKEN`
+ *      的情况下也不会被 401 拦下。
+ *   2. 独立凭据（非浏览器 / 脚本备选）：
+ *      - `x-reelnode-human-review-token`：与环境变量 `REELNODE_HUMAN_REVIEW_TOKEN` 常量时间比对；
+ *      - `x-reelnode-human-confirmation`：未设环境变量时，服务端启动会在 `<dataDir>/.human-review-code`
+ *        （0600 原子写）生成随机确认码，每次凭确认码完成人工决策后自动轮换。
+ *      （若使用独立凭据，严禁存入 `localStorage`，仅可放 `sessionStorage` 或内存。）
+ * - 安全拒收：缺失 `X-ReelNode-Review-Intent`、带头但无 `Origin`（如 agent Bearer + curl 伪造
+ *   `reviewerType`）、或跨站 `Origin`，在无独立凭据时均会被拒绝（403 `HUMAN_PROOF_REQUIRED` 或
+ *   `ORIGIN_NOT_ALLOWED`）。agent 的 Bearer token 本身无法通过人工 proof 校验。
+ */
+
+export const HUMAN_REVIEW_CODE_FILENAME = '.human-review-code';
+
+function getHumanReviewCodePath(dataDir) {
+  return path.resolve(dataDir, HUMAN_REVIEW_CODE_FILENAME);
+}
+
+function generateHumanReviewCode() {
+  return crypto.randomBytes(9).toString('base64url');
+}
+
+function getHeaderCaseInsensitive(headers, targetName) {
+  if (!headers || typeof headers !== 'object') return '';
+  const lower = targetName.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) {
+      return Array.isArray(v) ? String(v[0] || '').trim() : String(v || '').trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Ensures an active human-review credential exists.
+ * When REELNODE_HUMAN_REVIEW_TOKEN is set, no file is created.
+ * Otherwise generates (if absent) `<dataDir>/.human-review-code` atomically with mode 0600.
+ * Never returns the secret code in logs; callers should only log `codePath`.
+ */
+export function ensureHumanReviewCode(dataDir, env = process.env) {
+  const envToken = String(env?.REELNODE_HUMAN_REVIEW_TOKEN || '').trim();
+  if (envToken) {
+    return { mode: 'env_token', codePath: null };
+  }
+  const codePath = getHumanReviewCodePath(dataDir);
+  if (!fs.existsSync(codePath)) {
+    writeFileAtomicSync(codePath, `${generateHumanReviewCode()}\n`, { mode: 0o600 });
+  }
+  return { mode: 'confirmation_code', codePath };
+}
+
+/**
+ * Rotates `<dataDir>/.human-review-code` after a successful human review decision
+ * (only when REELNODE_HUMAN_REVIEW_TOKEN is not configured).
+ */
+export function rotateHumanReviewCode(dataDir, env = process.env) {
+  const envToken = String(env?.REELNODE_HUMAN_REVIEW_TOKEN || '').trim();
+  if (envToken) return { rotated: false, mode: 'env_token', codePath: null };
+  const codePath = getHumanReviewCodePath(dataDir);
+  writeFileAtomicSync(codePath, `${generateHumanReviewCode()}\n`, { mode: 0o600 });
+  return { rotated: true, mode: 'confirmation_code', codePath };
+}
+
+/**
+ * Verifies independent human review credentials from HTTP headers using constant-time SHA-256 comparison.
+ */
+export function verifyHumanReviewCredential(headers = {}, dataDir, env = process.env) {
+  const envToken = String(env?.REELNODE_HUMAN_REVIEW_TOKEN || '').trim();
+  if (envToken) {
+    const provided = getHeaderCaseInsensitive(headers, 'x-reelnode-human-review-token');
+    if (provided && verifyTokenSha256(provided, envToken)) {
+      return { ok: true, mode: 'env_token' };
+    }
+    return { ok: false, error: 'HUMAN_PROOF_REQUIRED', mode: 'env_token' };
+  }
+  const providedCode = getHeaderCaseInsensitive(headers, 'x-reelnode-human-confirmation');
+  if (!providedCode) {
+    return { ok: false, error: 'HUMAN_PROOF_REQUIRED', mode: 'confirmation_code' };
+  }
+  const codePath = getHumanReviewCodePath(dataDir);
+  if (!fs.existsSync(codePath)) {
+    return { ok: false, error: 'HUMAN_PROOF_REQUIRED', mode: 'confirmation_code' };
+  }
+  let storedCode = '';
+  try {
+    storedCode = fs.readFileSync(codePath, 'utf-8').trim();
+  } catch {
+    return { ok: false, error: 'HUMAN_PROOF_REQUIRED', mode: 'confirmation_code' };
+  }
+  if (storedCode && verifyTokenSha256(providedCode, storedCode)) {
+    return { ok: true, mode: 'confirmation_code' };
+  }
+  return { ok: false, error: 'HUMAN_PROOF_REQUIRED', mode: 'confirmation_code' };
+}
 
 export const ALLOWED_AGENT_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav', '.mp3', '.srt', '.json',
@@ -31,31 +142,32 @@ function getEventsPath(dataDir) {
 function loadTasksState(dataDir) {
   const file = getTasksPath(dataDir);
   if (!fs.existsSync(file)) return { tasks: [] };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    return { tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [] };
-  } catch {
-    return { tasks: [] };
+  const parsed = readJsonStrictSync(file);
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tasks)) {
+    const err = new Error('CORRUPT_JSON: agent-tasks.json 结构无效');
+    err.code = 'CORRUPT_JSON';
+    err.statusCode = 500;
+    throw err;
   }
+  return { tasks: parsed.tasks };
 }
 
 function saveTasksState(dataDir, state) {
   ensureDir(path.resolve(dataDir));
-  const file = getTasksPath(dataDir);
-  const tmp = `${file}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
+  writeJsonAtomicSync(getTasksPath(dataDir), state);
 }
 
 function loadEventsList(dataDir) {
   const file = getEventsPath(dataDir);
   if (!fs.existsSync(file)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  const parsed = readJsonStrictSync(file);
+  if (!Array.isArray(parsed)) {
+    const err = new Error('CORRUPT_JSON: agent-events.json 结构无效');
+    err.code = 'CORRUPT_JSON';
+    err.statusCode = 500;
+    throw err;
   }
+  return parsed;
 }
 
 export function appendAgentEvent(dataDir, eventType, payload = {}) {
@@ -69,10 +181,7 @@ export function appendAgentEvent(dataDir, eventType, payload = {}) {
   events.push(entry);
   const capped = events.length > MAX_AGENT_EVENTS ? events.slice(events.length - MAX_AGENT_EVENTS) : events;
   ensureDir(path.resolve(dataDir));
-  const file = getEventsPath(dataDir);
-  const tmp = `${file}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(capped, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
+  writeJsonAtomicSync(getEventsPath(dataDir), capped);
   return entry;
 }
 
@@ -454,7 +563,7 @@ export function decideAgentReview(
     projectId = '',
     reviewerId = '',
     reviewerType = '',
-    requireReviewerId = false,
+    humanProof = false,
   } = {}
 ) {
   const nodeCheck = assertSafeSegment(String(nodeId || ''));
@@ -463,15 +572,18 @@ export function decideAgentReview(
     return { ok: false, status: 400, error: 'INVALID_DECISION' };
   }
 
-  const cleanReviewerId = String(reviewerId || '').trim().slice(0, 64);
   const rawReviewerType = String(reviewerType || '').trim().toLowerCase();
-  if (rawReviewerType && !ALLOWED_REVIEWER_TYPES.has(rawReviewerType)) {
+  if (!rawReviewerType) {
+    return { ok: false, status: 400, error: 'MISSING_REVIEWER_TYPE' };
+  }
+  if (!ALLOWED_REVIEWER_TYPES.has(rawReviewerType)) {
     return { ok: false, status: 400, error: 'INVALID_REVIEWER_TYPE' };
   }
-  if (requireReviewerId && !cleanReviewerId) {
+  const cleanReviewerId = String(reviewerId || '').trim().slice(0, 64);
+  if (!cleanReviewerId) {
     return { ok: false, status: 400, error: 'MISSING_REVIEWER_ID' };
   }
-  const resolvedReviewerType = rawReviewerType || 'human';
+  const resolvedReviewerType = rawReviewerType;
 
   const state = loadTasksState(dataDir);
   const candidates = state.tasks.filter(
@@ -479,6 +591,28 @@ export function decideAgentReview(
   );
   const task = [...candidates].reverse().find((t) => t.status === 'awaiting_review') || candidates[candidates.length - 1];
   if (!task) return { ok: false, status: 404, error: 'REVIEW_TASK_NOT_FOUND' };
+
+  if (resolvedReviewerType === 'human' && humanProof !== true) {
+    const event = appendAgentEvent(dataDir, 'agent.review_blocked', {
+      projectId: task.projectId,
+      taskId: task.taskId,
+      nodeId: task.nodeId,
+      decision,
+      reason: 'HUMAN_PROOF_REQUIRED',
+      reviewerId: cleanReviewerId,
+      reviewerType: resolvedReviewerType,
+      message: '人工审片需要独立人工凭据验证（humanProof）',
+    });
+    return {
+      ok: false,
+      status: 403,
+      error: 'HUMAN_PROOF_REQUIRED',
+      reviewerId: cleanReviewerId,
+      reviewerType: resolvedReviewerType,
+      message: '人工审片需要独立人工凭据验证（humanProof）',
+      event,
+    };
+  }
 
   const proj = store.get(task.projectId);
   const node = proj && Array.isArray(proj.nodes)

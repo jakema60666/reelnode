@@ -87,7 +87,14 @@ test('agentRuntime: progress bounds, traversal & 0-byte rejection, symlink block
     assert.equal(store.get('proj_a').nodes[0].data.takes.length, 1);
 
     // Reject re-queues pending with feedback
-    const rej = decideAgentReview(tmpDir, store, 'n1', { decision: 'reject', feedback: '光线偏暗，请补逆光', projectId: 'proj_a' });
+    const rej = decideAgentReview(tmpDir, store, 'n1', {
+      decision: 'reject',
+      feedback: '光线偏暗，请补逆光',
+      projectId: 'proj_a',
+      reviewerType: 'human',
+      reviewerId: 'director-test',
+      humanProof: true,
+    });
     assert.equal(rej.ok, true);
     assert.equal(rej.task.status, 'pending');
     assert.equal(rej.task.lastFeedback, '光线偏暗，请补逆光');
@@ -96,7 +103,14 @@ test('agentRuntime: progress bounds, traversal & 0-byte rejection, symlink block
     // Re-claim, request explicit review, approve -> done
     assert.equal(claimAgentTask(tmpDir, 't_1', { agentId: 'muse-2' }).ok, true);
     assert.equal(requestAgentReview(tmpDir, 't_1', { agentId: 'muse-2', summary: '已按意见提亮逆光' }).task.status, 'awaiting_review');
-    const app = decideAgentReview(tmpDir, store, 'n1', { decision: 'approve', feedback: '通过', projectId: 'proj_a' });
+    const app = decideAgentReview(tmpDir, store, 'n1', {
+      decision: 'approve',
+      feedback: '通过',
+      projectId: 'proj_a',
+      reviewerType: 'human',
+      reviewerId: 'director-test',
+      humanProof: true,
+    });
     assert.equal(app.ok, true);
     assert.equal(app.task.status, 'done');
 

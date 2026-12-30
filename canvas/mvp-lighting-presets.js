@@ -950,6 +950,7 @@
     }
 
     document.addEventListener('keydown', function (ev) {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') closeModal();
     });
 

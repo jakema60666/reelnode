@@ -1826,3 +1826,243 @@ export function applyTailFrameRelayCandidate(candidate, confirmation = {}) {
     warnings: [...(applied.warnings || [])],
   });
 }
+
+/**
+ * Typed referenceOrder 协议与 {{ref N}} / [图N] 槽位硬校验（无供应商白名单，Flow/Gemini 等同等生效）。
+ */
+export const REFERENCE_ORDER_TYPES = Object.freeze([
+  'image',
+  'video',
+  'audio',
+  'tail_frame',
+  'character',
+  'scene',
+  'prop',
+  'storyboard',
+  'style',
+  'motion_video',
+]);
+
+const REF_ORDER_TYPE_SET = new Set(REFERENCE_ORDER_TYPES);
+const REF_ORDER_TYPE_ALIAS = Object.freeze({
+  character_card: 'character',
+  scene_card: 'scene',
+  prop_card: 'prop',
+  turnaround_4: 'image',
+  anchor_grid: 'image',
+  last_frame: 'tail_frame',
+  first_frame: 'tail_frame',
+  voice: 'audio',
+  bgm: 'audio',
+  sfx: 'audio',
+  img: 'image',
+  vid: 'video',
+  aud: 'audio',
+});
+
+function hasRealBindingValue(val) {
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+function isUrlLike(str) {
+  return /^(?:https?:|data:|blob:|\/api\/)/i.test(str);
+}
+
+function isPathLike(str) {
+  return /[\\/]|\.(?:png|jpe?g|webp|gif|mp4|mov|webm|wav|mp3|ogg|flac)$/i.test(str);
+}
+
+export function hasRealReferenceBinding(entry) {
+  if (!isPlainObject(entry)) return false;
+  return (
+    hasRealBindingValue(entry.id)
+    || hasRealBindingValue(entry.path)
+    || hasRealBindingValue(entry.url)
+  );
+}
+
+/**
+ * 将入参 referenceOrder（或旧版 references 数组）标准化为保留索引位置、带类型与 bound 标记的数组。
+ * 注意：绝不静默 filter/丢弃空位，防止槽位下标错位。
+ */
+export function normalizeReferenceOrder(rawOrder, fallbackReferences = []) {
+  const sourceIsExplicit = Array.isArray(rawOrder);
+  const src = sourceIsExplicit
+    ? rawOrder
+    : (Array.isArray(fallbackReferences) ? fallbackReferences : []);
+  const typeErrors = [];
+  const entries = src.map((item, idx) => {
+    const slot = idx + 1;
+    if (isPlainObject(item)) {
+      const rawType = cleanString(item.type || item.kind || '').toLowerCase();
+      let type = 'image';
+      let typeValid = true;
+      if (rawType) {
+        if (REF_ORDER_TYPE_SET.has(rawType)) {
+          type = rawType;
+        } else if (REF_ORDER_TYPE_ALIAS[rawType]) {
+          type = REF_ORDER_TYPE_ALIAS[rawType];
+        } else {
+          type = rawType;
+          typeValid = false;
+          typeErrors.push({
+            code: 'INVALID_REFERENCE_ORDER_TYPE',
+            index: slot,
+            type: rawType,
+            message: `referenceOrder[${idx}] 的 type「${rawType}」非法，允许类型：${REFERENCE_ORDER_TYPES.join(', ')}`,
+          });
+        }
+      }
+      const id = hasRealBindingValue(item.id)
+        ? item.id.trim()
+        : (hasRealBindingValue(item.nodeId) ? item.nodeId.trim() : '');
+      const refPath = hasRealBindingValue(item.path) ? item.path.trim() : '';
+      const url = hasRealBindingValue(item.url)
+        ? item.url.trim()
+        : (hasRealBindingValue(item.imageUrl) ? item.imageUrl.trim() : '');
+      const name = cleanString(item.name || item.slot || item.label || item.title || '');
+      const role = cleanString(item.role || '');
+      const tag = cleanString(item.tag || '');
+      return {
+        index: slot,
+        type,
+        ...(role ? { role } : {}),
+        ...(id ? { id } : {}),
+        ...(refPath ? { path: refPath } : {}),
+        ...(url ? { url } : {}),
+        ...(name ? { name } : {}),
+        ...(tag ? { tag } : {}),
+        bound: Boolean(id || refPath || url),
+        typeValid,
+      };
+    }
+    if (typeof item === 'string') {
+      const s = item.trim();
+      if (!s) {
+        return { index: slot, type: 'image', bound: false, typeValid: true, empty: true };
+      }
+      if (isUrlLike(s)) {
+        return { index: slot, type: 'image', url: s, bound: true, typeValid: true };
+      }
+      if (isPathLike(s)) {
+        return { index: slot, type: 'image', path: s, bound: true, typeValid: true };
+      }
+      if (s.startsWith('@') && !sourceIsExplicit) {
+        return { index: slot, type: 'image', name: s, bound: false, typeValid: true };
+      }
+      return { index: slot, type: 'image', id: s, bound: true, typeValid: true };
+    }
+    return { index: slot, type: 'image', bound: false, typeValid: true, empty: true };
+  });
+
+  return {
+    explicit: sourceIsExplicit,
+    entries,
+    typeErrors,
+  };
+}
+
+/**
+ * 提取提示词中的所有数值型 {{ref N}} 与 [图N] 槽位引用。
+ * 泛指占位符（如 {{ref N}} / [图N]）不计入数值越界检查。
+ */
+export function extractPromptReferenceSlots(promptText = '') {
+  const src = typeof promptText === 'string' ? promptText : String(promptText ?? '');
+  const slots = [];
+  const mustacheRe = /\{\{\s*ref\s+(-?\d+)\s*\}\}/gi;
+  let m;
+  while ((m = mustacheRe.exec(src)) !== null) {
+    slots.push({
+      raw: m[0],
+      kind: 'mustache_ref',
+      index: Number(m[1]),
+      position: m.index,
+    });
+  }
+  const bracketRe = /\[\s*图\s*(-?\d+)\s*\]/g;
+  while ((m = bracketRe.exec(src)) !== null) {
+    slots.push({
+      raw: m[0],
+      kind: 'bracket_tu',
+      index: Number(m[1]),
+      position: m.index,
+    });
+  }
+  slots.sort((a, b) => a.position - b.position);
+  return slots;
+}
+
+/**
+ * 服务端硬校验：finalPrompt 中每个 {{ref N}} 与 [图N] 必须在 referenceOrder[N-1] 中存在
+ * 且拥有真实非空 id / path / url 绑定。
+ * 无引用时不要求 referenceOrder；有 references 但 prompt 无槽位时不误拒。
+ * 不按供应商白名单区别对待（Flow / Gemini / 任意 executor 同等校验）。
+ */
+export function validateReferenceOrderSlots(promptText = '', rawOrder = undefined, opts = {}) {
+  const fallbackRefs = Array.isArray(opts.references) ? opts.references : [];
+  const normalized = normalizeReferenceOrder(rawOrder, fallbackRefs);
+  const slots = extractPromptReferenceSlots(promptText);
+  const violations = [...normalized.typeErrors];
+
+  for (const slot of slots) {
+    if (!Number.isInteger(slot.index) || slot.index < 1) {
+      violations.push({
+        code: 'REF_SLOT_OUT_OF_RANGE',
+        slot: slot.raw,
+        kind: slot.kind,
+        index: slot.index,
+        available: normalized.entries.length,
+        message: `引用槽位 ${slot.raw} 非法：下标必须为 >= 1 的正整数（当前 referenceOrder 长度 ${normalized.entries.length}）`,
+      });
+      continue;
+    }
+    if (slot.index > normalized.entries.length) {
+      violations.push({
+        code: 'REF_SLOT_OUT_OF_RANGE',
+        slot: slot.raw,
+        kind: slot.kind,
+        index: slot.index,
+        available: normalized.entries.length,
+        message: `引用槽位 ${slot.raw} 越界：需要第 ${slot.index} 个参考附件，但仅绑定了 ${normalized.entries.length} 个`,
+      });
+      continue;
+    }
+    const entry = normalized.entries[slot.index - 1];
+    if (!entry || !entry.bound) {
+      violations.push({
+        code: 'REF_SLOT_UNBOUND',
+        slot: slot.raw,
+        kind: slot.kind,
+        index: slot.index,
+        available: normalized.entries.length,
+        entry: entry || null,
+        message: `引用槽位 ${slot.raw} 未真实绑定：referenceOrder[${slot.index - 1}] 缺少有效 id/path/url`,
+      });
+    }
+  }
+
+  if (violations.length > 0) {
+    const primary = violations[0];
+    return {
+      ok: false,
+      error: primary.code,
+      code: primary.code,
+      message: primary.message,
+      slots,
+      referenceOrder: normalized.entries,
+      explicitReferenceOrder: normalized.explicit,
+      violations,
+    };
+  }
+
+  return {
+    ok: true,
+    error: null,
+    code: null,
+    message: null,
+    slots,
+    referenceOrder: normalized.entries,
+    explicitReferenceOrder: normalized.explicit,
+    violations: [],
+  };
+}

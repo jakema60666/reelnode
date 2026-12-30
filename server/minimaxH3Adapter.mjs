@@ -1,6 +1,15 @@
 import net from 'node:net';
 import { CHINESE_CHARS_PER_SEC_NOMINAL } from '../src/core/huobaoRules.js';
+import {
+  H3_TASK_TYPES,
+  H3_RETENTION_TERMS,
+  H3_CAMERA_MOVEMENTS,
+  mapH3CameraMovement,
+  mapH3RetentionTerm,
+} from '../src/core/protocolPromptCompiler.js';
 import { assertSafeOutboundUrlWithDns, isLoopbackLiteralIp } from './securityR2.mjs';
+
+export { H3_TASK_TYPES, H3_RETENTION_TERMS, H3_CAMERA_MOVEMENTS, mapH3CameraMovement, mapH3RetentionTerm };
 
 export const H3_LIMITS = {
   minDurationSec: 4,
@@ -377,9 +386,67 @@ export function compileH3JobSpec(input = {}) {
     }
   }
 
-  const compiledPrompt = audioTags.length > 0
-    ? `${promptBase}\n[background_audio] ${[...new Set(audioTags)].join(', ')}`
-    : promptBase;
+  const dialogue = cleanStr(input.dialogue);
+  const cameraMovement = mapH3CameraMovement(input.cameraMovement || input.movement || input.camera || '');
+  const rawTaskType = cleanStr(input.taskType || (mode === 't2va' ? 'keyframe completion' : 'reference generation')).toLowerCase();
+  const taskType = H3_TASK_TYPES.includes(rawTaskType) ? rawTaskType : 'reference generation';
+  const visualRetention = mapH3RetentionTerm(input.visualRetention || (mode === 'fl2va' ? 'partially_preserved' : 'fully_preserved'), 'visual');
+  const audioRetention = mapH3RetentionTerm(input.audioRetention || 'reference', 'audio');
+
+  const hasReusableRefs = mode === 'ref2va' || mode === 'fl2va' || mode === 'i2va' || refTotal > 0 || keyframes.length > 0;
+  const keyMode = input.schemaKeys === 3
+    ? '3-key'
+    : (input.schemaKeys === 6 ? '6-key' : (hasReusableRefs ? '6-key' : '3-key'));
+  const keys = keyMode === '3-key'
+    ? ['integrated_multimodal_description', 'overall_soundscape', 'non_diegetic_music']
+    : ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
+
+  const closingAction = cleanStr(input.closingAction || '微微收眼停顿');
+  const cleanDlg = dialogue.replace(/^[^：:]+[：:]/, '').replace(/[“”「」]/g, '').trim();
+  const dlgLang = cleanStr(input.dialogueLanguage || 'Chinese');
+  const closedLipsPhrase = cleanDlg ? `${closingAction}，嘴唇闭合` : '无台词，嘴唇全程闭合';
+  const lipLock = {
+    hasDialogue: Boolean(cleanDlg),
+    speakerTag: cleanDlg ? '(S1)' : null,
+    closingAction: cleanDlg ? closingAction : null,
+    closedLipsPhrase,
+  };
+  const dlgSegment = cleanDlg
+    ? ` (S1): <d>[${dlgLang}] ${cleanDlg}</d> ${closedLipsPhrase}。`
+    : ` ${closedLipsPhrase}。`;
+
+  const bgAudioText = audioTags.length > 0 ? [...new Set(audioTags)].join(', ') : '';
+  const soundscape = bgAudioText || 'Natural ambient sound.';
+  const bgm = cleanStr(input.bgm) || 'N/A';
+
+  let compiledPrompt;
+  if (input.structuredPrompt === false) {
+    compiledPrompt = bgAudioText
+      ? `${promptBase}\n[background_audio] ${bgAudioText}`
+      : promptBase;
+  } else if (keyMode === '3-key') {
+    compiledPrompt = [
+      `integrated_multimodal_description: [Shot 1] ${cameraMovement}. ${promptBase}${dlgSegment}`,
+      `overall_soundscape: ${soundscape}`,
+      `non_diegetic_music: ${bgm}`,
+      ...(bgAudioText ? [`[background_audio] ${bgAudioText}`] : []),
+    ].join('\n');
+  } else {
+    const subjLines = refImages.length > 0
+      ? refImages.map((_, i) => `<Subject ${i + 1}> from <Picture ${i + 1}>, appears in [Shot 1].`)
+      : ['<Subject 1> generic identity reference, appears in [Shot 1].'];
+    const retLines = [`${visualRetention}: identity, outfit, scene anchors.`];
+    if (refAudio.length > 0) retLines.push(`<Audio 1> ${audioRetention}: speaker timbre.`);
+    compiledPrompt = [
+      'subject_definitions:', subjLines.join('\n'),
+      'summary:', `[${taskType}] A single continuous shot.`,
+      'retention_analysis:', retLines.join(' '),
+      'detailed_description:', `[Shot 1] ${cameraMovement}. ${promptBase}${dlgSegment}`,
+      'overall_soundscape:', soundscape,
+      'non_diegetic_music:', bgm,
+      ...(bgAudioText ? [`[background_audio] ${bgAudioText}`] : []),
+    ].join('\n');
+  }
 
   const profileRec = recommendH3Profile(input.hardware || {});
   const envEndpointKey =
@@ -388,7 +455,6 @@ export function compileH3JobSpec(input = {}) {
         : 'COMFYUI_H3_ENDPOINT';
 
   const warnings = [];
-  const dialogue = cleanStr(input.dialogue);
   if (dialogue && durationSec > 0) {
     const cjkMatches = dialogue.match(/[\u4e00-\u9fff]/g) || [];
     const cjkChars = cjkMatches.length;
@@ -446,6 +512,12 @@ export function compileH3JobSpec(input = {}) {
       upscaleRecommended,
       voiceLockSlot,
       audioGuidance,
+      keyMode,
+      keys,
+      taskType,
+      cameraMovement,
+      retention: { visual: visualRetention, ...(refAudio.length > 0 ? { audio: audioRetention } : {}) },
+      lipLock,
       warnings,
       licenseNotice: checkH3RegionNotice(input.region || ''),
     },

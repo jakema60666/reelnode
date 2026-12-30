@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   parseEnvConfig,
   checkBindSecurity,
@@ -11,9 +12,15 @@ import {
 import {
   verifyTokenSha256,
   assertSafeSegment,
+  checkSymlinkEscape,
   resolveSafeMediaRealpath,
-  assertSafeOutboundUrlWithDns,
+  fetchPinnedSafeUrl,
   shouldAttachGeminiKey,
+  getMimeType,
+  parseHttpRange,
+  parseOriginAllowlist,
+  resolveCorsOrigin,
+  isTrustedHostHeader,
 } from './securityR2.mjs';
 import { writeWithOptimisticLock, withProjectLock } from './concurrency.mjs';
 import {
@@ -140,6 +147,9 @@ import {
   submitAgentAsset,
   requestAgentReview,
   decideAgentReview,
+  ensureHumanReviewCode,
+  rotateHumanReviewCode,
+  verifyHumanReviewCredential,
   listAgentEvents,
   createAgentMcpHandlers,
 } from './agentRuntime.mjs';
@@ -255,6 +265,8 @@ import {
 } from './projectArchive.mjs';
 
 const MAX_BODY_BYTES = Number(process.env.REELNODE_MAX_BODY_BYTES || 1 * 1024 * 1024); // default 1MB
+const UPSTREAM_TIMEOUT_MS = Number(process.env.REELNODE_UPSTREAM_TIMEOUT_MS || 60000);
+const UPSTREAM_MAX_BYTES = Number(process.env.REELNODE_UPSTREAM_MAX_BYTES || 8 * 1024 * 1024);
 const config = parseEnvConfig(process.env);
 const sec = checkBindSecurity(config);
 if (!sec.ok) {
@@ -266,6 +278,15 @@ const allowedAiHosts = String(process.env.REELNODE_ALLOWED_AI_HOSTS || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+const corsAllowlist = parseOriginAllowlist(process.env.REELNODE_CORS_ORIGIN || '');
+const trustedHosts = String(process.env.REELNODE_TRUSTED_HOSTS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const ALLOW_HEADERS = 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id, X-Reelnode-Device-Id, X-Reelnode-Client, X-Reelnode-Human-Review-Token, X-Reelnode-Human-Confirmation, X-ReelNode-Review-Intent';
+const ALLOW_METHODS = 'GET, POST, PUT, DELETE, OPTIONS';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CANVAS_DIR = path.join(REPO_ROOT, 'canvas');
 
 const store = createJsonProjectStore(config.dataDir);
 const lockDir = path.join(config.dataDir, 'locks');
@@ -291,15 +312,90 @@ function safeLockKey(scope, projectId = 'default') {
   return `${scope}__${clean}`;
 }
 
+function getCorsHeaders(req) {
+  const reqOrigin = req?.headers?.origin ? String(req.headers.origin) : '';
+  const allowedOrigin = reqOrigin ? resolveCorsOrigin(reqOrigin, corsAllowlist) : null;
+  const headers = {
+    Vary: 'Origin',
+    'Access-Control-Allow-Headers': ALLOW_HEADERS,
+    'Access-Control-Allow-Methods': ALLOW_METHODS,
+  };
+  if (allowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowedOrigin;
+  }
+  return headers;
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
+  const req = res.req;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'X-Content-Type-Options': 'nosniff',
+    ...getCorsHeaders(req),
     ...extraHeaders,
   });
   res.end(JSON.stringify(payload));
+}
+
+function sendError(res, status, error, extra = {}, extraHeaders = {}) {
+  const body = { ok: false, error, ...(extra && typeof extra === 'object' ? extra : {}) };
+  return sendJson(res, status, body, extraHeaders);
+}
+
+function hasCustomHeaderEvidence(req) {
+  const h = req?.headers || {};
+  if (h['x-reelnode-client'] || h['x-client-id'] || h['x-reelnode-device-id'] || h['x-reelnode-review-intent']) return true;
+  const ct = String(h['content-type'] || '').toLowerCase();
+  return ct.includes('application/json');
+}
+
+const AGENT_REVIEW_DECISION_RE = /^\/api\/agent\/reviews\/([^/]+)\/decision$/;
+
+function isSameOriginHumanReviewIntent(req, url) {
+  if (req?.method !== 'POST') return false;
+  if (!url || !AGENT_REVIEW_DECISION_RE.test(url.pathname)) return false;
+  if (url.searchParams.has('token') || url.searchParams.has('access_token')) return false;
+  const rawIntent = req?.headers?.['x-reelnode-review-intent'];
+  if (typeof rawIntent !== 'string' || rawIntent !== 'human-decision') return false;
+  const reqOrigin = req?.headers?.origin;
+  if (!reqOrigin || typeof reqOrigin !== 'string') return false;
+  const hostHeader = String(req?.headers?.host || '').trim().toLowerCase();
+  if (!isTrustedHostHeader(hostHeader, trustedHosts)) return false;
+  const allowedOrigin = resolveCorsOrigin(reqOrigin, corsAllowlist);
+  if (!allowedOrigin) return false;
+  let originUrl;
+  try {
+    originUrl = new URL(reqOrigin);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+  const originHost = originUrl.host.toLowerCase();
+  const inAllowlist = corsAllowlist instanceof Set && corsAllowlist.has(allowedOrigin);
+  return originHost === hostHeader || inAllowlist;
+}
+
+function serveStaticFile(res, targetPath, rootDir, extraHeaders = {}) {
+  const normRoot = path.resolve(rootDir);
+  if (!fs.existsSync(normRoot)) return sendError(res, 404, 'Not found');
+  const realRoot = fs.realpathSync(normRoot);
+  const sym = checkSymlinkEscape(targetPath, normRoot);
+  if (!sym.ok) return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+  if (!fs.existsSync(targetPath)) return sendError(res, 404, 'Not found');
+  const realTarget = fs.realpathSync(targetPath);
+  if (!realTarget.startsWith(realRoot + path.sep)) {
+    return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+  }
+  const stat = fs.statSync(realTarget);
+  if (!stat.isFile()) return sendError(res, 404, 'Not found');
+  res.writeHead(200, {
+    'Content-Type': getMimeType(realTarget),
+    'Content-Length': stat.size,
+    'X-Content-Type-Options': 'nosniff',
+    ...getCorsHeaders(res.req),
+    ...extraHeaders,
+  });
+  return fs.createReadStream(realTarget).pipe(res);
 }
 
 function readJsonBody(req) {
@@ -339,6 +435,17 @@ function readJsonBody(req) {
 
 const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
 
+function hasValidBearer(req, url) {
+  if (url.searchParams.has('token') || url.searchParams.has('access_token')) {
+    return false;
+  }
+  if (!config.accessToken) return false;
+  const auth = String(req.headers.authorization || '');
+  const xTok = String(req.headers['x-reelnode-token'] || '');
+  const candidate = auth.startsWith('Bearer ') ? auth.slice(7).trim() : xTok.trim();
+  return verifyTokenSha256(candidate, config.accessToken);
+}
+
 function isAuthorized(req, url) {
   // Explicitly reject query-string tokens to prevent leakage into logs/referers
   if (url.searchParams.has('token') || url.searchParams.has('access_token')) {
@@ -347,28 +454,36 @@ function isAuthorized(req, url) {
   if (!config.accessToken) {
     return config.host === LOOPBACK_IPV4 || config.host === 'localhost' || config.host === '::1';
   }
-  const auth = String(req.headers.authorization || '');
-  const xTok = String(req.headers['x-reelnode-token'] || '');
-  const candidate = auth.startsWith('Bearer ') ? auth.slice(7).trim() : xTok.trim();
-  return verifyTokenSha256(candidate, config.accessToken);
+  return hasValidBearer(req, url);
 }
 
 const server = http.createServer(async (req, res) => {
   activeResponses.add(res);
   res.on('close', () => activeResponses.delete(res));
 
+  const rawReqPath = String(req.url || '/').split('?')[0];
   const url = new URL(req.url || '/', `http://${req.headers.host || LOOPBACK_IPV4}`);
+  const reqOrigin = req.headers.origin ? String(req.headers.origin) : '';
+  const allowedOrigin = reqOrigin ? resolveCorsOrigin(reqOrigin, corsAllowlist) : null;
 
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Reelnode-Token, If-Match, X-Client-Id',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    });
+    if (reqOrigin && !allowedOrigin) {
+      return sendError(res, 403, 'ORIGIN_NOT_ALLOWED');
+    }
+    const preflightHeaders = {
+      Vary: 'Origin',
+      'Access-Control-Allow-Headers': ALLOW_HEADERS,
+      'Access-Control-Allow-Methods': ALLOW_METHODS,
+    };
+    if (allowedOrigin) preflightHeaders['Access-Control-Allow-Origin'] = allowedOrigin;
+    res.writeHead(204, preflightHeaders);
     return res.end();
   }
 
   if (url.pathname === '/api/health' && req.method === 'GET') {
+    if (reqOrigin && !allowedOrigin) {
+      return sendError(res, 403, 'ORIGIN_NOT_ALLOWED');
+    }
     return sendJson(res, 200, {
       ok: true,
       service: 'reelnode-server',
@@ -383,8 +498,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/') || url.pathname === '/mcp') {
-    if (!isAuthorized(req, url)) {
-      return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+    const sameOriginHumanReview = isSameOriginHumanReviewIntent(req, url);
+    if (!isAuthorized(req, url) && !sameOriginHumanReview) {
+      return sendError(res, 401, 'Unauthorized');
+    }
+    // Non-Bearer requests (unauthenticated loopback mode) must pass Host + Origin + CSRF header checks.
+    if (!hasValidBearer(req, url)) {
+      if (!isTrustedHostHeader(req.headers.host, trustedHosts)) {
+        return sendError(res, 403, 'HOST_NOT_ALLOWED');
+      }
+      if (reqOrigin) {
+        if (!allowedOrigin) {
+          return sendError(res, 403, 'ORIGIN_NOT_ALLOWED');
+        }
+        const isWrite = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
+        if (isWrite && !hasCustomHeaderEvidence(req)) {
+          return sendError(res, 403, 'CSRF_HEADER_REQUIRED');
+        }
+      }
     }
   }
 
@@ -434,12 +565,15 @@ const server = http.createServer(async (req, res) => {
   // Live SSE push endpoint
   if (url.pathname === '/api/events' && req.method === 'GET') {
     const filterProject = url.searchParams.get('projectId') || '';
-    res.writeHead(200, {
+    const sseHeaders = {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
-      'Access-Control-Allow-Origin': process.env.REELNODE_CORS_ORIGIN || '*',
-    });
+      'X-Content-Type-Options': 'nosniff',
+      Vary: 'Origin',
+    };
+    if (allowedOrigin) sseHeaders['Access-Control-Allow-Origin'] = allowedOrigin;
+    res.writeHead(200, sseHeaders);
     res.write(': connected\n\n');
     const unsub = eventBus.subscribe((ev) => {
       if (filterProject && ev.projectId !== filterProject) return;
@@ -523,21 +657,35 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  const agentReviewMatch = /^\/api\/agent\/reviews\/([^/]+)\/decision$/.exec(url.pathname);
+  const agentReviewMatch = AGENT_REVIEW_DECISION_RE.exec(url.pathname);
   if (agentReviewMatch && req.method === 'POST') {
     try {
       const nodeId = decodeURIComponent(agentReviewMatch[1]);
       const body = await readJsonBody(req);
+      // Never trust client-supplied humanProof; verify independent credential or same-origin human review intent server-side.
+      const cred = verifyHumanReviewCredential(req.headers, config.dataDir, process.env);
+      const sameOriginHumanReview = isSameOriginHumanReviewIntent(req, url);
+      const safeBody = {
+        decision: body?.decision,
+        feedback: body?.feedback,
+        projectId: body?.projectId,
+        reviewerId: body?.reviewerId,
+        reviewerType: body?.reviewerType,
+        humanProof: cred.ok === true || sameOriginHumanReview,
+      };
       const out = await withProjectLock(lockDir, '_agent_runtime', () =>
-        decideAgentReview(config.dataDir, store, nodeId, body)
+        decideAgentReview(config.dataDir, store, nodeId, safeBody)
       );
-      if (!out.ok) return sendJson(res, out.status || 400, out);
+      if (!out.ok) return sendError(res, out.status || 400, out.error, out);
+      if (String(safeBody.reviewerType || '').trim().toLowerCase() === 'human' && cred.ok === true && cred.mode === 'confirmation_code') {
+        rotateHumanReviewCode(config.dataDir, process.env);
+      }
       if (out.event) {
         eventBus.emit(out.event.projectId, out.event, String(req.headers['x-client-id'] || 'reviewer'));
       }
       return sendJson(res, 200, out);
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      return sendError(res, err.statusCode || 400, err.message, err.code ? { code: err.code } : {});
     }
   }
 
@@ -653,6 +801,9 @@ const server = http.createServer(async (req, res) => {
             projectId,
             decision: result.verdict === 'PASS' ? 'approve' : 'reject',
             feedback: result.reworkFeedback || 'Continuity QA passed against master anchor',
+            reviewerType: 'qa_agent',
+            reviewerId: 'consistency-qa',
+            humanProof: false,
           })
         );
         if (reviewOutcome?.ok && reviewOutcome.event) {
@@ -2254,7 +2405,7 @@ const server = http.createServer(async (req, res) => {
           : withProjectLock(lockDir, '_bridge_accounts', () => dispatchBridgeJob(config.dataDir, projectId, body, process.env))
       );
       if (!result.ok) {
-        const status = /INVALID|DISALLOWED|TRAVERSAL|UNSAFE|SEGMENT/i.test(String(result.error || '')) ? 400 : 400;
+        const status = Number.isInteger(result.status) && result.status >= 400 && result.status < 600 ? result.status : 400;
         return sendJson(res, status, result);
       }
       if (result.status !== 'duplicate' && result.job) {
@@ -2295,7 +2446,7 @@ const server = http.createServer(async (req, res) => {
           : withProjectLock(lockDir, '_bridge_accounts', runBatch)
       );
       if (!result.ok) {
-        const status = result.error === 'ALL_ACCOUNTS_COOLDOWN' ? 429 : 400;
+        const status = Number.isInteger(result.status) && result.status >= 400 && result.status < 600 ? result.status : (result.error === 'ALL_ACCOUNTS_COOLDOWN' ? 429 : 400);
         return sendJson(res, status, result);
       }
       eventBus.emit(projectId, { op: 'bridge_dispatch_batch', count: result.dispatchedCount }, String(req.headers['x-client-id'] || 'bridge'));
@@ -2507,33 +2658,30 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const check = await assertSafeOutboundUrlWithDns(upstreamUrl);
-      if (!check.ok) return sendJson(res, 403, { ok: false, error: check.error });
-
       const headers = { 'Content-Type': 'application/json' };
-      if (config.geminiApiKey && shouldAttachGeminiKey(check.url, allowedAiHosts)) {
+      if (config.geminiApiKey && shouldAttachGeminiKey(upstreamUrl, allowedAiHosts)) {
         headers['x-goog-api-key'] = config.geminiApiKey;
       }
-      const upstream = await fetch(check.url, {
+      const upstream = await fetchPinnedSafeUrl(upstreamUrl, {
         method: 'POST',
         headers,
-        redirect: 'manual',
-        body: JSON.stringify({
+        timeoutMs: UPSTREAM_TIMEOUT_MS,
+        maxBytes: UPSTREAM_MAX_BYTES,
+        body: {
           mode: validated.mode,
           featherPx: validated.featherPx,
           prompt: validated.prompt,
           geometry,
           imageRef: body.imageRef || null,
           strokes: Array.isArray(body.strokes) ? body.strokes : [],
-        }),
+        },
       });
-      if (upstream.status >= 300 && upstream.status < 400) {
-        return sendJson(res, 403, { ok: false, error: '安全拦截：禁止上游重定向', status: upstream.status });
+      if (upstream.redirected || (upstream.status >= 300 && upstream.status < 400)) {
+        return sendError(res, 403, '安全拦截：禁止上游重定向', { status: upstream.status });
       }
-      const text = await upstream.text();
-      return sendJson(res, upstream.status, { ok: upstream.ok, mode: 'api', status: upstream.status, text });
+      return sendJson(res, upstream.status, { ok: upstream.ok, mode: 'api', status: upstream.status, text: upstream.text });
     } catch (err) {
-      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+      return sendError(res, err.statusCode || 400, err.message, err.code ? { code: err.code } : {});
     }
   }
 
@@ -2723,72 +2871,133 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Server-side AI proxy with SSRF protection, redirect: 'manual', and strict key-host pinning
+  // Server-side AI proxy with DNS-pinned SSRF protection, no redirects, timeout, body cap, and strict key-host pinning
   if (url.pathname === '/api/ai/request' && req.method === 'POST') {
     try {
       const body = await readJsonBody(req);
       const targetUrl = String(body.url || '');
-      const check = await assertSafeOutboundUrlWithDns(targetUrl);
-      if (!check.ok) return sendJson(res, 403, { ok: false, error: check.error });
-
+      let parsedHost = '';
+      try { parsedHost = new URL(targetUrl).hostname.toLowerCase(); } catch {
+        return sendError(res, 403, '无效的 URL');
+      }
       const headers = { 'Content-Type': 'application/json' };
-      if (body.provider === 'openai' && config.openaiApiKey && new URL(check.url).hostname === 'api.openai.com') {
+      if (body.provider === 'openai' && config.openaiApiKey && parsedHost === 'api.openai.com') {
         headers.Authorization = `Bearer ${config.openaiApiKey}`;
-      } else if (config.geminiApiKey && shouldAttachGeminiKey(check.url, allowedAiHosts)) {
+      } else if (config.geminiApiKey && shouldAttachGeminiKey(targetUrl, allowedAiHosts)) {
         headers['x-goog-api-key'] = config.geminiApiKey;
       }
 
-      const upstream = await fetch(check.url, {
+      const upstream = await fetchPinnedSafeUrl(targetUrl, {
         method: body.method || 'POST',
         headers,
-        redirect: 'manual',
-        body: body.body ? JSON.stringify(body.body) : undefined,
+        timeoutMs: UPSTREAM_TIMEOUT_MS,
+        maxBytes: UPSTREAM_MAX_BYTES,
+        body: body.body !== undefined ? body.body : undefined,
       });
-      if (upstream.status >= 300 && upstream.status < 400) {
-        return sendJson(res, 403, { ok: false, error: '安全拦截：禁止上游重定向', status: upstream.status });
+      if (upstream.redirected || (upstream.status >= 300 && upstream.status < 400)) {
+        return sendError(res, 403, '安全拦截：禁止上游重定向', { status: upstream.status });
       }
-      const text = await upstream.text();
-      return sendJson(res, upstream.status, { ok: upstream.ok, status: upstream.status, text });
+      return sendJson(res, upstream.status, { ok: upstream.ok, status: upstream.status, text: upstream.text });
     } catch (err) {
-      return sendJson(res, err.statusCode || 502, { ok: false, error: err.message });
+      return sendError(res, err.statusCode || 502, err.message, err.code ? { code: err.code } : {});
     }
   }
 
-  // Media streaming with realpath symlink guard + segment validation + Range support
+  // Media streaming with realpath symlink guard + segment validation + MIME/nosniff/CSP sandbox + strict Range support
   if (url.pathname.startsWith('/api/media/') && req.method === 'GET') {
     const rawRest = url.pathname.slice('/api/media/'.length);
     const parts = rawRest.split('/');
     const projectId = parts.shift() || '';
     const relFile = parts.join('/');
     const safe = resolveSafeMediaRealpath(config.dataDir, projectId, relFile);
-    if (!safe.ok) return sendJson(res, 403, { ok: false, error: safe.error });
-    if (!fs.existsSync(safe.path)) return sendJson(res, 404, { ok: false, error: 'Media not found' });
+    if (!safe.ok) return sendError(res, 403, safe.error);
+    if (!fs.existsSync(safe.path)) return sendError(res, 404, 'Media not found');
     const stat = fs.statSync(safe.path);
+    if (!stat.isFile()) return sendError(res, 404, 'Media not found');
+    const securityHeaders = {
+      'Content-Type': getMimeType(safe.path),
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': 'sandbox',
+      'Accept-Ranges': 'bytes',
+      ...getCorsHeaders(req),
+    };
     const range = req.headers.range;
     if (range) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range);
-      const start = m && m[1] ? parseInt(m[1], 10) : 0;
-      const end = m && m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1;
+      const parsedRange = parseHttpRange(range, stat.size);
+      if (!parsedRange.ok) {
+        res.writeHead(416, {
+          ...securityHeaders,
+          'Content-Range': parsedRange.contentRange,
+        });
+        return res.end();
+      }
+      const { start, end } = parsedRange;
       res.writeHead(206, {
+        ...securityHeaders,
         'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-        'Accept-Ranges': 'bytes',
         'Content-Length': end - start + 1,
       });
       return fs.createReadStream(safe.path, { start, end }).pipe(res);
     }
-    res.writeHead(200, { 'Content-Length': stat.size, 'Accept-Ranges': 'bytes' });
+    res.writeHead(200, { ...securityHeaders, 'Content-Length': stat.size });
     return fs.createReadStream(safe.path).pipe(res);
   }
 
-  // SPA fallback
-  if (fs.existsSync(path.join(distDir, 'index.html'))) {
-    const filePath = path.join(distDir, url.pathname === '/' ? 'index.html' : url.pathname);
-    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
-      return fs.createReadStream(filePath).pipe(res);
-    }
-    return fs.createReadStream(path.join(distDir, 'index.html')).pipe(res);
+  // Read-only static serving for the production canvas (/reelnode-mvp.html & /canvas/*)
+  if (req.method === 'GET' && url.pathname === '/reelnode-mvp.html') {
+    return serveStaticFile(res, path.join(REPO_ROOT, 'reelnode-mvp.html'), REPO_ROOT);
   }
-  return sendJson(res, 404, { ok: false, error: 'Not found' });
+
+  if (req.method === 'GET' && (rawReqPath.startsWith('/canvas/') || url.pathname.startsWith('/canvas/'))) {
+    const rawRel = rawReqPath.startsWith('/canvas/')
+      ? rawReqPath.slice('/canvas/'.length)
+      : url.pathname.slice('/canvas/'.length);
+    const parts = rawRel.split('/');
+    const safeParts = [];
+    for (const part of parts) {
+      const chk = assertSafeSegment(part);
+      if (!chk.ok) return sendError(res, 403, chk.error);
+      safeParts.push(chk.value);
+    }
+    const targetPath = path.resolve(CANVAS_DIR, ...safeParts);
+    if (!targetPath.startsWith(CANVAS_DIR + path.sep)) {
+      return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+    }
+    return serveStaticFile(res, targetPath, CANVAS_DIR);
+  }
+
+  // SPA fallback (realpath sandboxed inside distDir, with MIME + nosniff)
+  if (req.method === 'GET' && !url.pathname.startsWith('/api/') && fs.existsSync(path.join(distDir, 'index.html'))) {
+    const rawPath = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/g, '');
+    if (/%25/i.test(rawPath) || rawPath.includes('\\')) {
+      return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+    }
+    let decodedRel;
+    try {
+      decodedRel = decodeURIComponent(rawPath);
+    } catch {
+      return sendError(res, 400, 'INVALID_PATH_ENCODING');
+    }
+    if (decodedRel.includes('\0') || decodedRel.includes('\\') || /^[a-zA-Z]:/.test(decodedRel)) {
+      return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+    }
+    const candidate = path.resolve(distDir, decodedRel);
+    const realDist = fs.realpathSync(distDir);
+    if (candidate !== distDir && !candidate.startsWith(distDir + path.sep)) {
+      return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+    }
+    const sym = checkSymlinkEscape(candidate, distDir);
+    if (!sym.ok) return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      const realTarget = fs.realpathSync(candidate);
+      if (!realTarget.startsWith(realDist + path.sep)) {
+        return sendError(res, 403, 'PATH_TRAVERSAL_BLOCKED');
+      }
+      return serveStaticFile(res, realTarget, distDir);
+    }
+    return serveStaticFile(res, path.join(distDir, 'index.html'), distDir);
+  }
+  return sendError(res, 404, 'Not found');
 });
 
 function gracefulShutdown(sig) {
@@ -2845,6 +3054,18 @@ try {
   }
 } catch (err) {
   console.error(`[reelnode-server] Startup production recovery failed: ${err.message}`);
+}
+
+// Initialize human review confirmation code when REELNODE_HUMAN_REVIEW_TOKEN is not set (log path only, never the code).
+try {
+  const hr = ensureHumanReviewCode(config.dataDir, process.env);
+  if (hr.mode === 'confirmation_code' && hr.codePath) {
+    console.log(`[reelnode-server] Human review confirmation code file ready: ${hr.codePath}`);
+  } else {
+    console.log('[reelnode-server] Human review mode: REELNODE_HUMAN_REVIEW_TOKEN');
+  }
+} catch (err) {
+  console.error(`[reelnode-server] Human review credential init failed: ${err.message}`);
 }
 
 server.listen(config.port, config.host, () => {

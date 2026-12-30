@@ -732,6 +732,14 @@ function connectNodes(fromId, toId) {
   }
   const fromN = state.nodes.find(n => n.id === fromId);
   const toN = state.nodes.find(n => n.id === toId);
+  if (fromN && toN && typeof isPortTypeCompatible === 'function' && !isPortTypeCompatible(fromN.type, toN.type)) {
+    const srcTypes = (typeof getNodePortSpec === 'function' ? getNodePortSpec(fromN.type).out : []).join('/') || fromN.type;
+    const dstTypes = (typeof getNodePortSpec === 'function' ? getNodePortSpec(toN.type).in : []).join('/') || toN.type;
+    const msg = `端口类型不兼容：「${fromN.title}」输出(${srcTypes}) 无法连接到「${toN.title}」输入(${dstTypes})`;
+    logActivity(msg, 'warn');
+    toast(`⚠ ${msg}`);
+    return false;
+  }
   if (fromN && toN && toN.type === 'video' && isVideoRefSourceType(fromN.type)) {
     const check = checkVideoRefConnectionLimit(state.nodes, state.edges, fromId, toId, MAX_OMNI_REFS);
     if (!check.allowed) {
@@ -758,6 +766,7 @@ function connectNodes(fromId, toId) {
   computeProjectCost();
   renderInspector();
   toast('已创建连线');
+  return true;
 }
 
 const PROTECTED_DELETE_STATUSES = new Set(['claimed', 'in_progress', 'awaiting_review']);
@@ -1163,6 +1172,14 @@ function getImgCache(key, dataUrl) {
 
 // Export / Import
 function exportJson() {
+  const vault = typeof window !== 'undefined' && typeof window.getSubjectVault === 'function' ? window.getSubjectVault() : (typeof subjectVault !== 'undefined' ? subjectVault : undefined);
+  const cam = typeof window !== 'undefined' && typeof window.getCameraConfig === 'function' ? window.getCameraConfig() : (typeof cameraConfig !== 'undefined' ? cameraConfig : undefined);
+  const envelope = typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.exportEnvelope === 'function'
+    ? window.ReelNodeEnvelope.exportEnvelope({
+        subjectVault: vault,
+        cameraConfig: cam,
+      })
+    : undefined;
   const payload = JSON.stringify({
     version: '1.1.0',
     app: 'ReelNode MVP',
@@ -1173,6 +1190,9 @@ function exportJson() {
     groups: state.groups,
     timelineOrder: state.timelineOrder,
     viewport: state.viewport,
+    subjectVault: vault,
+    cameraConfig: cam,
+    envelope,
     referenceMeta: typeof buildReferenceMetaForSave === 'function' ? buildReferenceMetaForSave() : undefined,
     swimlaneState: typeof computeSwimlaneLayout === 'function'
       ? { columns: computeSwimlaneLayout(state.nodes).lanes.map((l) => ({ id: l.id, label: l.label, count: l.count })) }
@@ -1218,23 +1238,67 @@ function fallbackCopy(str) {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 function escapeAttr(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
+function cleanupRemovedNodeRuntime(prevNodes, nextNodes) {
+  const nextIds = new Set((Array.isArray(nextNodes) ? nextNodes : []).map((n) => n && n.id).filter(Boolean));
+  const seen = new Set();
+  const candidates = [];
+  (Array.isArray(prevNodes) ? prevNodes : []).forEach((n) => {
+    if (n && n.id && !nextIds.has(n.id) && !seen.has(n.id)) {
+      seen.add(n.id);
+      candidates.push(n.id);
+    }
+  });
+  if (typeof activePolls === 'object' && activePolls) {
+    Object.keys(activePolls).forEach((id) => {
+      if (!nextIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        candidates.push(id);
+      }
+    });
+  }
+  if (typeof mediaCache === 'object' && mediaCache) {
+    Object.keys(mediaCache).forEach((id) => {
+      if (!nextIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        candidates.push(id);
+      }
+    });
+  }
+  candidates.forEach((id) => {
+    if (typeof activePolls === 'object' && activePolls && activePolls[id]) {
+      try { if (activePolls[id].timer) clearInterval(activePolls[id].timer); } catch { /* ignore */ }
+      delete activePolls[id];
+    }
+    if (typeof revokeNodeMedia === 'function') revokeNodeMedia(id);
+    else if (typeof mediaCache === 'object' && mediaCache && mediaCache[id]) delete mediaCache[id];
+  });
+}
+
 function undo() {
   if (historyStack.length === 0) { toast('没有可撤销的操作'); return; }
-  redoStack.push(JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder }));
+  const prevNodes = state.nodes;
+  redoStack.push(typeof buildHistorySnapshot === 'function'
+    ? buildHistorySnapshot()
+    : JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder }));
   const prev = JSON.parse(historyStack.pop());
   Object.assign(state, prev);
+  cleanupRemovedNodeRuntime(prevNodes, state.nodes);
   saveLocal(); renderAll(); toast('已撤销');
 }
 function redo() {
   if (redoStack.length === 0) { toast('没有可重做的操作'); return; }
-  historyStack.push(JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder }));
+  const prevNodes = state.nodes;
+  historyStack.push(typeof buildHistorySnapshot === 'function'
+    ? buildHistorySnapshot()
+    : JSON.stringify({ nodes: state.nodes, edges: state.edges, groups: state.groups, timelineOrder: state.timelineOrder }));
   const next = JSON.parse(redoStack.pop());
   Object.assign(state, next);
+  cleanupRemovedNodeRuntime(prevNodes, state.nodes);
   saveLocal(); renderAll(); toast('已重做');
 }

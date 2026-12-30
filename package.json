@@ -2,7 +2,7 @@
   "name": "reelnode-desktop",
   "version": "2.3.0",
   "type": "module",
-  "description": "Cross-platform infinite-canvas AI video creation studio (Electron + React + Vite + TypeScript + @xyflow/react + Gemini Veo/Omni/Imagen/TTS + MCP + FFmpeg)",
+  "description": "Cross-platform infinite-canvas AI video creation studio (Electron + Gemini Veo/Omni/Imagen/TTS + MCP + FFmpeg)",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -31,13 +31,10 @@
     "dist:linux": "npm run build && electron-builder --linux AppImage deb"
   },
   "dependencies": {
-    "@xyflow/react": "^12.3.5",
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",
-    "lucide-react": "^0.460.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "zustand": "^5.0.0"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

@@ -1457,20 +1457,81 @@ function renderReferenceInspectorSection(body, sel) {
   const dispatchBtn = card.querySelector('#inspDispatchBridge');
   if (dispatchBtn) {
     dispatchBtn.addEventListener('click', () => {
-      const payload = assembleOrderedReferencePayloadForNode(sel.id);
-      dispatchBridgeJobFromCanvas({
-        projectId: (typeof state !== 'undefined' && state && state.projectId) || 'default',
-        nodeId: sel.id,
-        kind: sel.type === 'video' ? 'video' : 'image',
-        prompt: payload.promptWithRefs || getNodePromptText(sel),
-        entityTags: payload.references.map((r) => r.slot).filter(Boolean),
-        references: payload.referenceImages,
-        cameraSpecs: (sel.data && sel.data.camera) || '',
-        era: (sel.data && sel.data.era) || '',
-        isGridSheet: Boolean(sel.data && sel.data.isGridSheet),
-      });
+      dispatchBridgeJobFromCanvas(buildBridgeDispatchPayloadForNode(sel));
     });
   }
+}
+
+function mapNodeTypeToRefOrderType(nodeType) {
+  const t = String(nodeType || '').trim().toLowerCase();
+  if (t === 'tail_frame' || t === 'last_frame' || t === 'first_frame') return 'tail_frame';
+  if (t === 'video' || t === 'motion_video') return 'video';
+  if (t === 'audio' || t === 'voice' || t === 'bgm' || t === 'sfx') return 'audio';
+  if (t === 'character_card') return 'character';
+  if (t === 'scene_card') return 'scene';
+  if (t === 'prop_card') return 'prop';
+  if (t === 'storyboard') return 'storyboard';
+  if (t === 'style') return 'style';
+  return 'image';
+}
+
+function buildReferenceOrderFromEntries(entries = []) {
+  return (Array.isArray(entries) ? entries : []).map((r, i) => {
+    const out = {
+      index: i + 1,
+      type: mapNodeTypeToRefOrderType(r && r.type),
+    };
+    if (r && r.type) out.role = String(r.type);
+    if (r && r.nodeId) out.id = String(r.nodeId);
+    if (r && r.imageUrl) out.url = String(r.imageUrl);
+    if (r && r.path) out.path = String(r.path);
+    if (r && (r.slot || r.shortLabel || r.title)) out.name = String(r.slot || r.shortLabel || r.title);
+    if (r && r.tag) out.tag = String(r.tag);
+    return out;
+  });
+}
+
+function buildBridgeDispatchPayloadForNode(sel) {
+  const node = sel && typeof sel === 'object' ? sel : {};
+  const d = node.data && typeof node.data === 'object' ? node.data : {};
+  const payload = node.id ? assembleOrderedReferencePayloadForNode(node.id) : { references: [], referenceImages: [], promptWithRefs: '' };
+  const entityTags = payload.references.map((r) => r.slot).filter(Boolean);
+  const referenceOrder = buildReferenceOrderFromEntries(payload.references);
+  const movementVal = (typeof d.movement === 'string' && d.movement.trim())
+    ? d.movement.trim()
+    : ((typeof d.move === 'string' && d.move.trim()) ? d.move.trim() : '');
+  const hasProps = d.props !== undefined && d.props !== null && !(typeof d.props === 'string' && d.props.trim() === '');
+  const jobPayload = {
+    projectId: (typeof state !== 'undefined' && state && state.projectId) || 'default',
+    nodeId: node.id || '',
+    kind: node.type === 'video' ? 'video' : 'image',
+    prompt: payload.promptWithRefs || getNodePromptText(node),
+    entityTags,
+    references: payload.referenceImages,
+    referenceOrder,
+  };
+  if (d.camera) jobPayload.cameraSpecs = d.camera;
+  if (d.era) jobPayload.era = d.era;
+  if (d.isGridSheet !== undefined) jobPayload.isGridSheet = Boolean(d.isGridSheet);
+  if (hasProps) jobPayload.props = d.props;
+  if (d.isStatic !== undefined) jobPayload.isStatic = Boolean(d.isStatic);
+  if (movementVal) jobPayload.movement = movementVal;
+  if (typeof d.lastFramePrompt === 'string' && d.lastFramePrompt.trim()) jobPayload.lastFramePrompt = d.lastFramePrompt.trim();
+  if (typeof d.image_prompt === 'string' && d.image_prompt.trim()) jobPayload.image_prompt = d.image_prompt.trim();
+  if (typeof d.video_prompt === 'string' && d.video_prompt.trim()) jobPayload.video_prompt = d.video_prompt.trim();
+  if (d.propCount !== undefined && Number.isFinite(Number(d.propCount))) jobPayload.propCount = Number(d.propCount);
+  if (d.protocol) jobPayload.protocol = d.protocol;
+  if (d.applySanitizer === true) jobPayload.applySanitizer = true;
+  if (d.tailFrameRelay && typeof d.tailFrameRelay === 'object') {
+    jobPayload.tailFrameRelay = d.tailFrameRelay;
+  }
+  if (d.tailFrameConfirmation && typeof d.tailFrameConfirmation === 'object') {
+    jobPayload.tailFrameConfirmation = d.tailFrameConfirmation;
+  }
+  if (d.tailFrame && typeof d.tailFrame === 'object') {
+    jobPayload.tailFrame = d.tailFrame;
+  }
+  return jobPayload;
 }
 
 async function dispatchBridgeJobFromCanvas(jobOpts = {}) {
@@ -1492,13 +1553,25 @@ async function dispatchBridgeJobFromCanvas(jobOpts = {}) {
     prompt: String(opts.prompt || ''),
     entityTags: Array.isArray(opts.entityTags) ? opts.entityTags : [],
     references: Array.isArray(opts.references) ? opts.references : [],
+    ...(Array.isArray(opts.referenceOrder) ? { referenceOrder: opts.referenceOrder } : {}),
     ...(opts.provider ? { provider: opts.provider } : {}),
+    ...(opts.providerId ? { providerId: opts.providerId } : {}),
+    ...(opts.protocol ? { protocol: opts.protocol } : {}),
+    ...(opts.cut && typeof opts.cut === 'object' ? { cut: opts.cut } : {}),
     ...(opts.cameraSpecs ? { cameraSpecs: opts.cameraSpecs } : {}),
     ...(opts.era ? { era: opts.era } : {}),
     ...(opts.isGridSheet !== undefined ? { isGridSheet: Boolean(opts.isGridSheet) } : {}),
     ...(opts.props !== undefined ? { props: opts.props } : {}),
+    ...(opts.propCount !== undefined ? { propCount: opts.propCount } : {}),
     ...(opts.isStatic !== undefined ? { isStatic: Boolean(opts.isStatic) } : {}),
     ...(opts.movement ? { movement: opts.movement } : {}),
+    ...(opts.lastFramePrompt ? { lastFramePrompt: opts.lastFramePrompt } : {}),
+    ...(opts.image_prompt ? { image_prompt: opts.image_prompt } : {}),
+    ...(opts.video_prompt ? { video_prompt: opts.video_prompt } : {}),
+    ...(opts.applySanitizer === true ? { applySanitizer: true } : {}),
+    ...(opts.tailFrameRelay && typeof opts.tailFrameRelay === 'object' ? { tailFrameRelay: opts.tailFrameRelay } : {}),
+    ...(opts.tailFrameConfirmation && typeof opts.tailFrameConfirmation === 'object' ? { tailFrameConfirmation: opts.tailFrameConfirmation } : {}),
+    ...(opts.tailFrame && typeof opts.tailFrame === 'object' ? { tailFrame: opts.tailFrame } : {}),
   };
   try {
     const resp = await fetch(`${base}/api/bridge/dispatch`, {
@@ -1641,8 +1714,13 @@ function ensurePropCardPaletteButton() {
 
 if (typeof window !== 'undefined') {
   window.dispatchBridgeJobFromCanvas = dispatchBridgeJobFromCanvas;
+  window.buildBridgeDispatchPayloadForNode = buildBridgeDispatchPayloadForNode;
+  window.buildReferenceOrderFromEntries = buildReferenceOrderFromEntries;
   window.ReelNodeBridgeDispatch = {
     dispatch: dispatchBridgeJobFromCanvas,
+    buildPayloadForNode: buildBridgeDispatchPayloadForNode,
+    buildReferenceOrder: buildReferenceOrderFromEntries,
+    mapNodeTypeToRefOrderType,
     resolveSafeLocalBackendBase,
   };
 }

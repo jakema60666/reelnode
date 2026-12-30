@@ -24,9 +24,129 @@ import {
   getRetryDecision,
   computeCheckpointResume,
 } from '../src/core/executorProtocol.js';
+import { maskSecrets, sanitizeLogUrl, mediaErrorMessage } from './webBridge.mjs';
 
 function queueFilePath(dataDir) {
   return path.resolve(dataDir, 'task-queue.json');
+}
+
+function cancelMarkerPath(dataDir, taskId) {
+  const safeId = String(taskId || '').replace(/[^A-Za-z0-9_.-]/g, '_');
+  return path.resolve(dataDir, 'task-cancels', `${safeId}.cancel`);
+}
+
+function writeCancelMarker(dataDir, taskId, reason = '') {
+  const marker = cancelMarkerPath(dataDir, taskId);
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  const tmp = `${marker}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({
+    taskId: String(taskId || ''),
+    reason: maskSecrets(String(reason || '用户已取消')),
+    cancelledAt: new Date().toISOString(),
+  }, null, 2) + '\n', 'utf-8');
+  fs.renameSync(tmp, marker);
+  return marker;
+}
+
+function hasCancelMarker(dataDir, taskId) {
+  if (!taskId) return false;
+  return fs.existsSync(cancelMarkerPath(dataDir, taskId));
+}
+
+function clearCancelMarker(dataDir, taskId) {
+  const marker = cancelMarkerPath(dataDir, taskId);
+  if (fs.existsSync(marker)) {
+    try { fs.unlinkSync(marker); } catch { /* ignore */ }
+  }
+}
+
+export function appendQueueTaskLog(dataDir, taskId, entry = {}) {
+  const safeId = String(taskId || '').replace(/[^A-Za-z0-9_.-]/g, '_');
+  if (!safeId) return { ok: false, error: 'TASK_ID_REQUIRED' };
+  const logFile = path.resolve(dataDir, 'task-logs', `${safeId}.log.jsonl`);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  const sanitized = { ts: new Date().toISOString(), event: maskSecrets(String(entry.event || 'info')).slice(0, 80) };
+  for (const [k, v] of Object.entries(entry || {})) {
+    if (k === 'ts' || k === 'event' || v === undefined) continue;
+    if (/^(?:api[-_]?key|apikey|token|access[-_]?token|refresh[-_]?token|authorization|cookie|secret|password|passwd|credential|session)$/i.test(k)) continue;
+    if (/(?:url|uri|endpoint)$/i.test(k) && typeof v === 'string') sanitized[k] = sanitizeLogUrl(v);
+    else if (typeof v === 'string') sanitized[k] = maskSecrets(v);
+    else sanitized[k] = v;
+  }
+  fs.appendFileSync(logFile, JSON.stringify(sanitized) + '\n', 'utf-8');
+  return { ok: true, logFile, entry: sanitized };
+}
+
+export function readQueueTaskLog(dataDir, taskId) {
+  const safeId = String(taskId || '').replace(/[^A-Za-z0-9_.-]/g, '_');
+  const logFile = path.resolve(dataDir, 'task-logs', `${safeId}.log.jsonl`);
+  if (!fs.existsSync(logFile)) return { ok: true, logFile, entries: [] };
+  const entries = [];
+  for (const line of fs.readFileSync(logFile, 'utf-8').split('\n').filter(Boolean)) {
+    try { entries.push(JSON.parse(line)); } catch { /* skip broken line */ }
+  }
+  return { ok: true, logFile, entries };
+}
+
+class CorruptQueueJsonError extends Error {
+  constructor(filePath, backupPath, cause) {
+    super(`task-queue.json 损坏，已备份至 ${path.basename(backupPath)} 且未清空原文件：${mediaErrorMessage(cause)}`);
+    this.name = 'CorruptQueueJsonError';
+    this.code = 'CORRUPT_JSON';
+    this.status = 500;
+    this.filePath = filePath;
+    this.backupPath = backupPath;
+  }
+}
+
+function corruptErrorResult(err) {
+  return {
+    ok: false,
+    status: 500,
+    error: 'CORRUPT_JSON',
+    code: 'CORRUPT_JSON',
+    filePath: err.filePath,
+    backupPath: err.backupPath,
+    message: err.message,
+  };
+}
+
+function readQueueState(dataDir) {
+  const file = queueFilePath(dataDir);
+  if (!fs.existsSync(file)) return { tasks: [], executors: [] };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('task-queue.json root must be a JSON object');
+    }
+    const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks.map(hydrateTask) : [];
+    const executors = Array.isArray(parsed?.executors) ? parsed.executors : [];
+    return { tasks, executors };
+  } catch (err) {
+    const backupPath = `${file}.corrupt`;
+    try { fs.copyFileSync(file, backupPath); } catch { /* keep error explicit */ }
+    throw new CorruptQueueJsonError(file, backupPath, err);
+  }
+}
+
+function assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken = true } = {}) {
+  if (!executorId) {
+    return { ok: false, status: 409, error: 'LEASE_OWNER_REQUIRED' };
+  }
+  const hasIssuedLease = Boolean(current.leaseToken);
+  if (requireToken && hasIssuedLease && !leaseToken) {
+    return { ok: false, status: 409, error: 'LEASE_TOKEN_REQUIRED' };
+  }
+  if (current.executorId && current.executorId !== executorId) {
+    return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
+  }
+  if (hasIssuedLease && leaseToken && current.leaseToken !== leaseToken) {
+    return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
+  }
+  if (!hasIssuedLease && requireToken && current.executorId && !leaseToken) {
+    return { ok: false, status: 409, error: 'LEASE_TOKEN_REQUIRED' };
+  }
+  return null;
 }
 
 function nowIso(nowInput) {
@@ -48,19 +168,6 @@ function hydrateTask(task) {
     ...task,
     ...execFields,
   };
-}
-
-function readQueueState(dataDir) {
-  const file = queueFilePath(dataDir);
-  if (!fs.existsSync(file)) return { tasks: [], executors: [] };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    const tasks = Array.isArray(parsed?.tasks) ? parsed.tasks.map(hydrateTask) : [];
-    const executors = Array.isArray(parsed?.executors) ? parsed.executors : [];
-    return { tasks, executors };
-  } catch {
-    return { tasks: [], executors: [] };
-  }
 }
 
 function writeQueueStateAtomic(dataDir, state) {
@@ -173,7 +280,12 @@ function touchExecutor(executors, executorId, tsIso, extra = {}) {
 }
 
 export function listExecutors(dataDir) {
-  const { tasks, executors } = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
+  const { tasks, executors } = state;
   const enriched = executors.map((ex) => {
     const activeTasks = tasks.filter((t) => t.executorId === ex.executorId && (t.status === 'running' || t.phase === 'claimed'));
     return {
@@ -195,7 +307,11 @@ export function registerExecutor(dataDir, descriptor = {}) {
   if (!executorId) {
     return { ok: false, status: 400, error: 'EXECUTOR_ID_REQUIRED' };
   }
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const tsIso = nowIso(descriptor.now);
   touchExecutor(state.executors, executorId, tsIso, descriptor);
   writeQueueStateAtomic(dataDir, state);
@@ -209,7 +325,12 @@ export function registerExecutor(dataDir, descriptor = {}) {
 }
 
 export function listQueueTasks(dataDir, options = {}) {
-  const { tasks, executors } = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
+  const { tasks, executors } = state;
   const modality = String(options.modality || '').trim().toLowerCase();
   const filtered = modality ? tasks.filter((t) => t.modality === modality) : tasks;
   return {
@@ -224,7 +345,11 @@ export function listQueueTasks(dataDir, options = {}) {
 }
 
 export function enqueueQueueTask(dataDir, rawTask = {}, options = {}) {
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const baseTask = createQueueTask({ ...rawTask, status: 'queued' });
   const resolved = resolveTaskEngine({
     modality: baseTask.modality,
@@ -281,7 +406,13 @@ export function claimQueueTask(dataDir, options = {}) {
   const leaseMs = Math.max(1000, Number(options.leaseMs ?? DEFAULT_LEASE_MS) || DEFAULT_LEASE_MS);
   const tsIso = nowIso(options.now);
   const ts = nowMs(options.now);
-  const state = readQueueState(dataDir);
+  const state = (() => {
+    try { return readQueueState(dataDir); } catch (err) {
+      if (err instanceof CorruptQueueJsonError) return err;
+      throw err;
+    }
+  })();
+  if (state instanceof CorruptQueueJsonError) return corruptErrorResult(state);
   const targetId = String(options.taskId || '').trim();
   const filterModality = String(options.modality || '').trim().toLowerCase();
   const allowedMods = Array.isArray(options.modalities) && options.modalities.length
@@ -294,6 +425,9 @@ export function claimQueueTask(dataDir, options = {}) {
   if (targetId) {
     idx = state.tasks.findIndex((t) => t.id === targetId);
     if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${targetId}` };
+    if (state.tasks[idx].status === 'cancelled' || hasCancelMarker(dataDir, targetId)) {
+      return { ok: false, status: 409, error: 'TASK_CANCELLED', cancelMarkerPresent: hasCancelMarker(dataDir, targetId) };
+    }
     const check = canClaimTask(state.tasks[idx], executorId, ts);
     if (!check.ok) {
       return {
@@ -319,6 +453,7 @@ export function claimQueueTask(dataDir, options = {}) {
   } else {
     for (let i = 0; i < state.tasks.length; i += 1) {
       const candidate = state.tasks[i];
+      if (candidate.status === 'cancelled' || hasCancelMarker(dataDir, candidate.id)) continue;
       if (filterModality && candidate.modality !== filterModality) continue;
       if (allowedMods && !allowedMods.has(candidate.modality)) continue;
       if (!isTopoLayerReady(state.tasks, candidate)) {
@@ -417,20 +552,23 @@ export function heartbeatQueueTask(dataDir, taskId, options = {}) {
   const tsIso = nowIso(options.now);
   const ts = nowMs(options.now);
 
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
 
+  if (current.status === 'cancelled' || hasCancelMarker(dataDir, id)) {
+    return { ok: false, status: 409, error: 'TASK_CANCELLED', cancelMarkerPresent: hasCancelMarker(dataDir, id) };
+  }
   if (current.status !== 'running' && current.phase !== 'claimed') {
     return { ok: false, status: 409, error: `TASK_NOT_RUNNING:${current.status}` };
   }
-  if (executorId && current.executorId && current.executorId !== executorId) {
-    return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
-  }
-  if (leaseToken && current.leaseToken && current.leaseToken !== leaseToken) {
-    return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
-  }
+  const leaseErr = assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken: true });
+  if (leaseErr) return leaseErr;
 
   const checkpoint = mergeCheckpoint(current.checkpoint, options.checkpoint, options.lastCompletedStep, tsIso);
   const progress = options.progress !== undefined
@@ -472,10 +610,19 @@ export function completeQueueTask(dataDir, taskId, options = {}) {
   const idempotencyKey = String(options.idempotencyKey || '').trim();
   const tsIso = nowIso(options.now);
 
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
+
+  // Cancel-marker guard: a late completion must NEVER overwrite a cancelled task
+  if (current.status === 'cancelled' || hasCancelMarker(dataDir, id)) {
+    return { ok: false, status: 409, error: 'TASK_CANCELLED', cancelMarkerPresent: hasCancelMarker(dataDir, id) };
+  }
 
   // Idempotent callback check
   if (current.status === 'succeeded') {
@@ -492,12 +639,8 @@ export function completeQueueTask(dataDir, taskId, options = {}) {
   }
 
   if (current.status === 'running' || current.phase === 'claimed') {
-    if (executorId && current.executorId && current.executorId !== executorId) {
-      return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
-    }
-    if (leaseToken && current.leaseToken && current.leaseToken !== leaseToken) {
-      return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
-    }
+    const leaseErr = assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken: true });
+    if (leaseErr) return leaseErr;
   } else if (current.status !== 'queued') {
     return { ok: false, status: 409, error: `CANNOT_COMPLETE_FROM_STATUS:${current.status}` };
   }
@@ -564,21 +707,24 @@ export function failQueueTask(dataDir, taskId, options = {}) {
   const leaseToken = String(options.leaseToken || '').trim();
   const tsIso = nowIso(options.now);
 
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
 
+  if (current.status === 'cancelled' || hasCancelMarker(dataDir, id)) {
+    return { ok: false, status: 409, error: 'TASK_CANCELLED', cancelMarkerPresent: hasCancelMarker(dataDir, id) };
+  }
   if (current.status === 'succeeded') {
     return { ok: false, status: 409, error: 'TASK_ALREADY_SUCCEEDED', task: current };
   }
   if (current.status === 'running' || current.phase === 'claimed') {
-    if (executorId && current.executorId && current.executorId !== executorId) {
-      return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
-    }
-    if (leaseToken && current.leaseToken && current.leaseToken !== leaseToken) {
-      return { ok: false, status: 409, error: 'LEASE_TOKEN_MISMATCH' };
-    }
+    const leaseErr = assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken: true });
+    if (leaseErr) return leaseErr;
   }
 
   const resolvedFail = resolveTaskEngine(current);
@@ -591,7 +737,7 @@ export function failQueueTask(dataDir, taskId, options = {}) {
       kind: options.kind || options.failureKind,
       code: options.code,
       statusCode: options.statusCode,
-      message: options.error || options.message || '',
+      message: mediaErrorMessage(options.error || options.message || ''),
     },
     effectiveAttempts,
     {
@@ -610,7 +756,7 @@ export function failQueueTask(dataDir, taskId, options = {}) {
     ...current,
     status: decision.nextStatus,
     phase: decision.nextPhase,
-    error: decision.message,
+    error: maskSecrets(decision.message),
     failureKind: decision.kind,
     failureEngine: failureEngineId,
     failureLabel: decision.label,
@@ -634,6 +780,12 @@ export function failQueueTask(dataDir, taskId, options = {}) {
     promoteQueuedTasks(state.tasks, options.caps, options.now);
   }
   writeQueueStateAtomic(dataDir, state);
+  appendQueueTaskLog(dataDir, id, {
+    event: 'task_failed',
+    kind: decision.kind,
+    error: updated.error,
+    nextStatus: decision.nextStatus,
+  });
 
   return {
     ok: true,
@@ -647,9 +799,14 @@ export function failQueueTask(dataDir, taskId, options = {}) {
 export function releaseQueueTaskLease(dataDir, taskId, options = {}) {
   const id = String(taskId || '').trim();
   const executorId = String(options.executorId || '').trim();
+  const leaseToken = String(options.leaseToken || '').trim();
   const tsIso = nowIso(options.now);
 
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
@@ -657,8 +814,9 @@ export function releaseQueueTaskLease(dataDir, taskId, options = {}) {
   if (current.status === 'succeeded' || current.status === 'cancelled') {
     return { ok: false, status: 409, error: `TASK_TERMINAL:${current.status}` };
   }
-  if (executorId && current.executorId && current.executorId !== executorId && !options.force) {
-    return { ok: false, status: 409, error: 'LEASE_OWNER_MISMATCH', holder: current.executorId };
+  if (!options.force) {
+    const leaseErr = assertLeaseMatchFailClosed(current, executorId, leaseToken, { requireToken: false });
+    if (leaseErr) return leaseErr;
   }
 
   const updated = hydrateTask({
@@ -688,7 +846,11 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
   const id = String(taskId || '').trim();
   const tsIso = nowIso(options.now);
 
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
@@ -696,6 +858,10 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
   if (current.status === 'succeeded') {
     return { ok: false, status: 409, error: 'TASK_ALREADY_SUCCEEDED', task: current };
   }
+
+  const hasHandle = Boolean(current.externalTaskUrl || current.externalHandle || current.externalTaskId);
+  const expired = current.downloadExpired === true || current.phase === 'download_expired';
+  const pollOnly = (hasHandle || expired) && options.forceResubmit !== true;
 
   const resumeOverride = options.fallbackToDefault === true
     ? ''
@@ -729,8 +895,15 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
     overrideApplied: resolvedResume.overrideApplied,
     mode: resolvedResume.mode,
     status: 'queued',
-    phase: 'queued',
-    progress: current.status === 'cancelled' ? 0 : progress,
+    phase: pollOnly ? (expired ? 'refresh_link_only' : 'poll_status_only') : 'queued',
+    ...(pollOnly ? {
+      recoveryAction: expired ? 'refresh_status_only' : 'poll_status_only',
+      resubmitAllowed: false,
+    } : {
+      recoveryAction: 'submit',
+      resubmitAllowed: true,
+    }),
+    progress: current.status === 'cancelled' && !pollOnly ? 0 : progress,
     error: '',
     failureKind: '',
     failureEngine: '',
@@ -748,10 +921,19 @@ export function resumeQueueTask(dataDir, taskId, options = {}) {
 
   state.tasks[idx] = updated;
   writeQueueStateAtomic(dataDir, state);
+  clearCancelMarker(dataDir, id);
+  appendQueueTaskLog(dataDir, id, {
+    event: pollOnly ? 'task_resume_poll_only' : 'task_resumed',
+    externalTaskUrl: updated.externalTaskUrl || '',
+    resubmitAllowed: !pollOnly,
+  });
 
   return {
     ok: true,
     status: 200,
+    pollOnly,
+    resubmitAllowed: !pollOnly,
+    action: pollOnly ? (expired ? 'refresh_status_only' : 'poll_status_only') : 'submit',
     resumeFrom: resumeInfo,
     task: updated,
     summary: summarizeQueue(state.tasks, options.caps),
@@ -762,7 +944,11 @@ export function reclaimExpiredLeases(dataDir, options = {}) {
   const tsIso = nowIso(options.now);
   const ts = nowMs(options.now);
   const reclaimUnleased = options.reclaimUnleased !== false;
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const reclaimedIds = [];
 
   for (let i = 0; i < state.tasks.length; i += 1) {
@@ -799,33 +985,112 @@ export function reclaimExpiredLeases(dataDir, options = {}) {
   };
 }
 
-export function cancelQueueTask(dataDir, taskId, options = {}) {
+export function recordTaskExternalHandle(dataDir, taskId, handleInfo = {}) {
   const id = String(taskId || '').trim();
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+  const externalTaskUrl = handleInfo.externalTaskUrl ? sanitizeLogUrl(handleInfo.externalTaskUrl) : (current.externalTaskUrl || '');
+  const externalHandle = handleInfo.externalHandle ? maskSecrets(String(handleInfo.externalHandle).trim()) : (current.externalHandle || '');
+  const externalTaskId = handleInfo.externalTaskId ? maskSecrets(String(handleInfo.externalTaskId).trim()) : (current.externalTaskId || '');
+  const updated = hydrateTask({
+    ...current,
+    externalTaskUrl,
+    externalHandle,
+    externalTaskId,
+    resubmitAllowed: false,
+    updatedAt: nowIso(handleInfo.now),
+  });
+  state.tasks[idx] = updated;
+  writeQueueStateAtomic(dataDir, state);
+  appendQueueTaskLog(dataDir, id, {
+    event: 'external_handle_recorded',
+    externalTaskUrl,
+    externalHandle,
+    externalTaskId,
+  });
+  return { ok: true, status: 200, task: updated, resubmitAllowed: false };
+}
+
+export function markTaskDownloadExpired(dataDir, taskId, info = {}) {
+  const id = String(taskId || '').trim();
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
+  const current = state.tasks[idx];
+  const expiredAt = nowIso(info.now);
+  const reason = maskSecrets(String(info.reason || 'MEDIA_ASSET_URL_EXPIRED'));
+  const updated = hydrateTask({
+    ...current,
+    phase: 'download_expired',
+    downloadExpired: true,
+    downloadExpiredAt: expiredAt,
+    downloadExpiredReason: reason,
+    resubmitAllowed: false,
+    recoveryAction: 'refresh_status_only',
+    updatedAt: expiredAt,
+  });
+  state.tasks[idx] = updated;
+  writeQueueStateAtomic(dataDir, state);
+  appendQueueTaskLog(dataDir, id, {
+    event: 'download_url_expired',
+    reason,
+    expiredUrl: info.expiredUrl || '',
+    recoveryAction: 'refresh_status_only',
+    resubmitAllowed: false,
+  });
+  return { ok: true, status: 200, task: updated, action: 'refresh_status_only', resubmitAllowed: false };
+}
+
+export function cancelQueueTask(dataDir, taskId, options = {}) {
+  const id = String(taskId || '').trim();
+  const reason = maskSecrets(options.reason || '用户已取消');
+  // Placeholder-first cancel marker prevents out-of-order late completions from overwriting cancel state
+  const markerPath = writeCancelMarker(dataDir, id, reason);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
+  const idx = state.tasks.findIndex((t) => t.id === id);
+  if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}`, cancelMarkerPath: markerPath };
   const tr = transitionQueueTask(state.tasks[idx], 'cancelled', {
-    error: options.reason || '用户已取消',
+    error: reason,
     phase: 'cancelled',
     leaseToken: '',
     leaseExpiresAt: '',
     nextRetryAt: '',
   });
-  if (!tr.ok) return { ok: false, status: 409, error: tr.error };
+  if (!tr.ok) return { ok: false, status: 409, error: tr.error, cancelMarkerPath: markerPath };
   state.tasks[idx] = hydrateTask(tr.task);
   promoteQueuedTasks(state.tasks, options.caps, options.now);
   writeQueueStateAtomic(dataDir, state);
+  appendQueueTaskLog(dataDir, id, { event: 'task_cancelled', reason });
   return {
     ok: true,
     status: 200,
     task: state.tasks[idx],
+    cancelMarkerPath: markerPath,
     summary: summarizeQueue(state.tasks, options.caps),
   };
 }
 
 export function retryQueueTask(dataDir, taskId, options = {}) {
   const id = String(taskId || '').trim();
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
@@ -844,6 +1109,9 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
       error: resolvedRetry.error,
     };
   }
+  const hasHandle = Boolean(current.externalTaskUrl || current.externalHandle || current.externalTaskId);
+  const expired = current.downloadExpired === true || current.phase === 'download_expired';
+  const pollOnly = (hasHandle || expired) && options.forceResubmit !== true;
   const tr = transitionQueueTask(current, 'queued', {
     provider: resolvedRetry.provider,
     engineId: resolvedRetry.engineId,
@@ -854,8 +1122,19 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
     overrideApplied: resolvedRetry.overrideApplied,
     mode: resolvedRetry.mode,
     error: '',
-    progress: 0,
-    phase: 'queued',
+    progress: pollOnly ? (Number(current.progress) || 0) : 0,
+    phase: pollOnly ? (expired ? 'refresh_link_only' : 'poll_status_only') : 'queued',
+    ...(pollOnly ? {
+      recoveryAction: expired ? 'refresh_status_only' : 'poll_status_only',
+      resubmitAllowed: false,
+    } : {
+      recoveryAction: 'submit',
+      resubmitAllowed: true,
+      externalTaskUrl: '',
+      externalHandle: '',
+      externalTaskId: '',
+      downloadExpired: false,
+    }),
     failureKind: '',
     failureEngine: '',
     failureLabel: '',
@@ -870,13 +1149,22 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
   });
   if (!tr.ok) return { ok: false, status: 409, error: tr.error };
   state.tasks[idx] = hydrateTask(tr.task);
-  if (options.autoStart !== false) {
+  if (!pollOnly && options.autoStart !== false) {
     promoteQueuedTasks(state.tasks, options.caps, options.now);
   }
   writeQueueStateAtomic(dataDir, state);
+  clearCancelMarker(dataDir, id);
+  appendQueueTaskLog(dataDir, id, {
+    event: pollOnly ? 'task_retry_poll_only' : 'task_retry_queued',
+    externalTaskUrl: state.tasks[idx].externalTaskUrl || '',
+    resubmitAllowed: !pollOnly,
+  });
   return {
     ok: true,
     status: 200,
+    pollOnly,
+    resubmitAllowed: !pollOnly,
+    action: pollOnly ? (expired ? 'refresh_status_only' : 'poll_status_only') : 'submit',
     task: state.tasks[idx],
     summary: summarizeQueue(state.tasks, options.caps),
   };
@@ -884,10 +1172,17 @@ export function retryQueueTask(dataDir, taskId, options = {}) {
 
 export function updateQueueTaskStatus(dataDir, taskId, nextStatus, patch = {}, options = {}) {
   const id = String(taskId || '').trim();
-  const state = readQueueState(dataDir);
+  let state;
+  try { state = readQueueState(dataDir); } catch (err) {
+    if (err instanceof CorruptQueueJsonError) return corruptErrorResult(err);
+    throw err;
+  }
   const idx = state.tasks.findIndex((t) => t.id === id);
   if (idx < 0) return { ok: false, status: 404, error: `TASK_NOT_FOUND:${id}` };
   const current = state.tasks[idx];
+  if (nextStatus !== 'cancelled' && (current.status === 'cancelled' || hasCancelMarker(dataDir, id))) {
+    return { ok: false, status: 409, error: 'TASK_CANCELLED', cancelMarkerPresent: hasCancelMarker(dataDir, id) };
+  }
   const nextPatch = { ...patch };
   if (patch && patch.engineOverride !== undefined) {
     const resolvedPatch = resolveTaskEngine({
