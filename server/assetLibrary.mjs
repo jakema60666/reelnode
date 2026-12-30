@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readJsonStrictSync } from './securityR2.mjs';
 import {
   ASSET_LIBRARY_CATEGORIES,
   validateAssetLibraryItem,
@@ -86,37 +87,25 @@ function readLibraryStore(dataDir) {
       changelog: [],
     };
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
-    const baseRev = Number.isInteger(parsed?.revision) && parsed.revision >= 0
-      ? parsed.revision
-      : (rawItems.length > 0 ? 1 : 0);
-    const items = rawItems
-      .map((item) => normalizeStoredItem(item, baseRev, parsed?.updatedByDevice || 'server'))
-      .filter((item) => item && item.id);
-    const maxItemRev = items.reduce((acc, i) => Math.max(acc, i.revision || 0), 0);
-    const revision = Math.max(baseRev, maxItemRev);
-    return {
-      schemaVersion: ASSET_LIBRARY_SCHEMA_VERSION,
-      version: ASSET_LIBRARY_SCHEMA_VERSION,
-      revision,
-      updatedAt: parsed?.updatedAt || null,
-      updatedByDevice: sanitizeDeviceId(parsed?.updatedByDevice, 'server'),
-      items,
-      changelog: Array.isArray(parsed?.changelog) ? parsed.changelog.slice(-MAX_CHANGELOG_ENTRIES) : [],
-    };
-  } catch {
-    return {
-      schemaVersion: ASSET_LIBRARY_SCHEMA_VERSION,
-      version: ASSET_LIBRARY_SCHEMA_VERSION,
-      revision: 0,
-      updatedAt: null,
-      updatedByDevice: 'server',
-      items: [],
-      changelog: [],
-    };
-  }
+  const parsed = readJsonStrictSync(file);
+  const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+  const baseRev = Number.isInteger(parsed?.revision) && parsed.revision >= 0
+    ? parsed.revision
+    : (rawItems.length > 0 ? 1 : 0);
+  const items = rawItems
+    .map((item) => normalizeStoredItem(item, baseRev, parsed?.updatedByDevice || 'server'))
+    .filter((item) => item && item.id);
+  const maxItemRev = items.reduce((acc, i) => Math.max(acc, i.revision || 0), 0);
+  const revision = Math.max(baseRev, maxItemRev);
+  return {
+    schemaVersion: ASSET_LIBRARY_SCHEMA_VERSION,
+    version: ASSET_LIBRARY_SCHEMA_VERSION,
+    revision,
+    updatedAt: parsed?.updatedAt || null,
+    updatedByDevice: sanitizeDeviceId(parsed?.updatedByDevice, 'server'),
+    items,
+    changelog: Array.isArray(parsed?.changelog) ? parsed.changelog.slice(-MAX_CHANGELOG_ENTRIES) : [],
+  };
 }
 
 function writeLibraryStoreAtomic(dataDir, store, deviceId = 'server') {

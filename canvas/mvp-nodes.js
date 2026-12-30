@@ -212,12 +212,12 @@ function buildVideoBody(body, node) {
     </div>
     <div class="row">
       <select class="select" data-k="model" title="选择 Veo 或 Google Flow 视频模型">
-        ${GEMINI_VIDEO_PRESETS.map(p => `<option value="${p.id}" ${modelId === p.id ? 'selected' : ''}>${p.label}${p.family === 'omni' ? ' (Flow)' : ''}</option>`).join('')}
+        ${GEMINI_VIDEO_PRESETS.map(p => `<option value="${escapeAttr(p.id)}" ${modelId === p.id ? 'selected' : ''}>${escapeHtml(p.label)}${p.family === 'omni' ? ' (Flow)' : ''}</option>`).join('')}
       </select>
     </div>
     <div>
       <div class="field-label">运镜预设</div>
-      <div class="chips">${CAMERA_MOVES.map(m => `<span class="chip ${move === m.id ? 'active' : ''}" data-m="${m.id}">${m.label}</span>`).join('')}</div>
+      <div class="chips">${CAMERA_MOVES.map(m => `<span class="chip ${move === m.id ? 'active' : ''}" data-m="${escapeAttr(m.id)}">${escapeHtml(m.label)}</span>`).join('')}</div>
     </div>
     <div>
       <div class="field-label"><span>时长（最高 ${maxDur}s）</span><span style="font-family:var(--font-mono);color:var(--accent-cyan)">${dur}s</span></div>
@@ -354,75 +354,12 @@ function buildVideoBody(body, node) {
     });
   }
   body.querySelector('[data-act=gen]').addEventListener('click', () => {
-    if (activePolls[node.id]) return;
-    activePolls[node.id] = { status: isOmni ? 'Omni 排队中' : 'Veo 生成中', elapsed: 0, timer: null };
-    const patchPollBanner = (pollState) => {
-      const nodeEl = typeof document !== 'undefined' ? document.getElementById(`node-${node.id}`) : null;
-      if (!nodeEl) return false;
-      let banner = nodeEl.querySelector('.poll-banner');
-      if (pollState) {
-        if (!banner && typeof document.createElement === 'function') {
-          banner = document.createElement('div');
-          banner.className = 'poll-banner';
-          banner.innerHTML = `<span style="display:flex;align-items:center;gap:5px;"><span class="spinner"></span>${escapeHtml(pollState.status)} · ${String(pollState.elapsed).padStart(2,'0')}s</span><button class="btn btn-sm btn-danger" data-act="cancel-poll">取消</button>`;
-          const cancelInline = banner.querySelector('[data-act=cancel-poll]');
-          if (cancelInline) {
-            cancelInline.addEventListener('click', () => {
-              if (activePolls[node.id]) { clearInterval(activePolls[node.id].timer); delete activePolls[node.id]; }
-              patchPollBanner(null);
-              const gBtn = nodeEl.querySelector('[data-act=gen]');
-              if (gBtn) gBtn.disabled = false;
-              toast('已取消视频生成任务');
-            });
-          }
-          const genBtnRow = nodeEl.querySelector('[data-act=gen]');
-          const targetRow = genBtnRow && genBtnRow.parentNode;
-          const nodeBody = nodeEl.querySelector('.node-body');
-          if (targetRow && targetRow.parentNode) targetRow.parentNode.insertBefore(banner, targetRow);
-          else if (nodeBody) nodeBody.appendChild(banner);
-        } else if (banner) {
-          const statusSpan = banner.querySelector('span');
-          if (statusSpan) {
-            statusSpan.innerHTML = `<span class="spinner"></span>${escapeHtml(pollState.status)} · ${String(pollState.elapsed).padStart(2,'0')}s`;
-          }
-        }
-      } else if (banner && typeof banner.remove === 'function') {
-        banner.remove();
-      }
-      if (typeof updateNodePatch === 'function') updateNodePatch(node.id);
-      return true;
-    };
-    const startBtn = body.querySelector('[data-act=gen]');
-    if (startBtn) startBtn.disabled = true;
-    if (!patchPollBanner(activePolls[node.id])) renderNodes();
-    activePolls[node.id].timer = setInterval(() => {
-      const p = activePolls[node.id];
-      if (!p) return;
-      p.elapsed += 1;
-      if (p.elapsed === 1) p.status = isOmni ? 'Omni 渲染中' : 'Veo 轮询中';
-      if (p.elapsed >= 3) {
-        clearInterval(p.timer);
-        delete activePolls[node.id];
-        node.data.seed = node.id + '_' + Date.now();
-        node.data.generated = true;
-        saveLocal();
-        const nodeEl = typeof document !== 'undefined' ? document.getElementById(`node-${node.id}`) : null;
-        if (nodeEl) {
-          const img = nodeEl.querySelector('.media-box img');
-          if (img) {
-            const nextMoveObj = CAMERA_MOVES.find(m => m.id === (node.data.move || 'push')) || CAMERA_MOVES[0];
-            img.src = generateDemoFrame(node.data.seed, node.title, '16:9', `运镜：${nextMoveObj.label}`);
-          }
-          const genBtn = nodeEl.querySelector('[data-act=gen]');
-          if (genBtn) genBtn.disabled = false;
-        }
-        if (!patchPollBanner(null)) renderNodes();
-        syncTimelineFromGraph(true);
-        toast(`已完成「${moveObj.label} · ${node.data.duration || dur}s」视频片段生成`);
-      } else {
-        if (!patchPollBanner(p)) renderNodes();
-      }
-    }, 1000);
+    const hasVidApi = Boolean(settings && ((settings.geminiKey && settings.geminiKey.trim()) || (settings.llmKey && settings.llmKey.trim())));
+    const errMsg = hasVidApi
+      ? '画布直连 API 视频生成接口当前未接通，请走网页订阅桥接或后端任务队列（未启动假轮询、未写入演示帧）'
+      : '当前未接通视频生成接口，请使用网页订阅桥接或导入本地视频（未启动假轮询、未写入演示帧）';
+    if (typeof logActivity === 'function') logActivity(errMsg, 'err');
+    toast(`⚠ ${errMsg}`);
   });
 }
 
@@ -616,9 +553,9 @@ function buildAudioBody(body, node) {
       <button class="chip ${mode === 'TTS' ? 'active' : ''}" data-mode="TTS" style="text-align:center;">TTS 配音</button>
       <button class="chip ${mode === 'BGM' ? 'active' : ''}" data-mode="BGM" style="text-align:center;">BGM / Lyria</button>
     </div>
-    ${mode === 'TTS' ? `<select class="select nodrag nowheel" data-k="voice" data-field-key="voice" title="Gemini TTS 预设音色">${TTS_VOICES.map(v => `<option value="${v}" ${(node.data.voice || 'Kore') === v ? 'selected' : ''}>音色：${v}</option>`).join('')}</select>` : ''}
+    ${mode === 'TTS' ? `<select class="select nodrag nowheel" data-k="voice" data-field-key="voice" title="Gemini TTS 预设音色">${TTS_VOICES.map(v => `<option value="${escapeAttr(v)}" ${(node.data.voice || 'Kore') === v ? 'selected' : ''}>音色：${escapeHtml(v)}</option>`).join('')}</select>` : ''}
     <textarea class="textarea nodrag nowheel" data-field-key="text" rows="2" placeholder="${mode === 'TTS' ? '输入需要合成的台词文本...' : '描述音乐风格、情绪与节奏...'}">${escapeHtml(node.data.text || '')}</textarea>
-    <div class="audio-wave" id="wave_${node.id}">${bars}</div>
+    <div class="audio-wave" id="wave_${escapeAttr(node.id)}">${bars}</div>
     <div class="row">
       <button class="btn btn-sm" data-act="import">${cachedAudio ? '更换音频' : '导入音频'}</button>
       <button class="btn btn-sm btn-primary" data-act="play">▶ 试听预览</button>
@@ -1011,7 +948,7 @@ function renderTimeline() {
     el.style.width = `${Math.max(54, clip.duration * pxPerSec)}px`;
     el.dataset.nodeId = clip.nodeId;
     const moveLabel = (CAMERA_MOVES.find(m => m.id === node.data.move) || CAMERA_MOVES[0]).label;
-    el.innerHTML = `<div class="tl-clip-title">${escapeHtml(node.title)}</div><div class="tl-clip-meta">${moveLabel} · ${clip.duration.toFixed(1)}s</div><div class="tl-clip-resize" title="拖拽调整时长"></div>`;
+    el.innerHTML = `<div class="tl-clip-title">${escapeHtml(node.title)}</div><div class="tl-clip-meta">${escapeHtml(moveLabel)} · ${clip.duration.toFixed(1)}s</div><div class="tl-clip-resize" title="拖拽调整时长"></div>`;
 
     el.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', clip.nodeId));
     el.addEventListener('dragover', (e) => e.preventDefault());
@@ -1051,7 +988,7 @@ function renderTimeline() {
     el.className = 'tl-clip audio-clip';
     el.style.width = `${Math.max(70, clip.duration * pxPerSec)}px`;
     el.dataset.nodeId = clip.nodeId;
-    el.innerHTML = `<div class="tl-clip-title">${escapeHtml(node.title)}</div><div class="tl-clip-meta">${node.data.mode || 'BGM'} · ${clip.duration.toFixed(1)}s</div>`;
+    el.innerHTML = `<div class="tl-clip-title">${escapeHtml(node.title)}</div><div class="tl-clip-meta">${escapeHtml(node.data.mode || 'BGM')} · ${clip.duration.toFixed(1)}s</div>`;
     aLane.appendChild(el);
   });
 
@@ -1180,7 +1117,7 @@ function exportJson() {
         cameraConfig: cam,
       })
     : undefined;
-  const payload = JSON.stringify({
+  const exportObj = {
     version: '1.1.0',
     app: 'ReelNode MVP',
     projectId: typeof getCurrentProjectId === 'function' ? getCurrentProjectId() : ((state && state.projectId) || 'default'),
@@ -1197,7 +1134,29 @@ function exportJson() {
     swimlaneState: typeof computeSwimlaneLayout === 'function'
       ? { columns: computeSwimlaneLayout(state.nodes).lanes.map((l) => ({ id: l.id, label: l.label, count: l.count })) }
       : undefined,
-  }, null, 2);
+  };
+  const sanitizedExport = (() => {
+    if (typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.stripSecretsDeep === 'function') {
+      return window.ReelNodeEnvelope.stripSecretsDeep(exportObj);
+    }
+    const SECRET_RE = /(?:api[_-]?key|secret|token|password|credential|access[_-]?key|private[_-]?key|gemini[_-]?key|llm[_-]?key)/i;
+    const SECRET_KEY_SUFFIX_RE = /(?:Key|KEY|[_-]key)$/;
+    const strip = (val, seen = new WeakSet()) => {
+      if (val === null || val === undefined || typeof val !== 'object') return val;
+      if (seen.has(val)) return undefined;
+      seen.add(val);
+      if (Array.isArray(val)) return val.map((it) => strip(it, seen));
+      const out = {};
+      Object.keys(val).forEach((k) => {
+        if (/^settings$/i.test(k) || SECRET_RE.test(k) || SECRET_KEY_SUFFIX_RE.test(k) || /^reelnode_.*(?:key|settings)/i.test(k)) return;
+        const next = strip(val[k], seen);
+        if (next !== undefined) out[k] = next;
+      });
+      return out;
+    };
+    return strip(exportObj);
+  })();
+  const payload = JSON.stringify(sanitizedExport, null, 2);
   downloadFile('reelnode-project.json', payload, 'application/json');
   toast('已导出项目文件 reelnode-project.json');
 }

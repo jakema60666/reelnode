@@ -498,13 +498,19 @@ function getAgentStatusMeta(node) {
   if (!status) return null;
   const percent = Math.max(0, Math.min(100, Number((node.data && node.data.agentPercent) || 0)));
   const message = (node && node.data && node.data.agentMessage) || '';
-  const badgeLabel = status === 'pending'
-    ? '待领取'
-    : (status === 'claimed' || status === 'in_progress')
-      ? `Muse 生成中 · ${percent}%`
-      : status === 'awaiting_review'
-        ? '待审片'
-        : '已入轨';
+  const badgeLabel = typeof formatAgentStatusLabel === 'function'
+    ? formatAgentStatusLabel(status, percent)
+    : (() => {
+        const key = String(status).trim().toLowerCase();
+        if (key === 'pending') return '待领取';
+        if (key === 'claimed') return `已领取 · ${percent}%`;
+        if (key === 'in_progress') return `生成中 · ${percent}%`;
+        if (key === 'awaiting_review') return '待审片';
+        if (key === 'done' || key === 'approved' || key === 'completed') return '已入轨';
+        if (key === 'failed') return '失败';
+        if (key === 'rejected') return '已打回';
+        return `未知状态（${status}）`;
+      })();
   return { status, percent, message, badgeLabel };
 }
 
@@ -2211,13 +2217,11 @@ function buildScriptBody(body, node) {
   `;
   storyBar.querySelector('input').addEventListener('input', (e) => { node.data.storyPrompt = e.target.value; saveLocal(); });
   storyBar.querySelector('[data-act=ai-shots]').addEventListener('click', () => {
-    const pText = (node.data.storyPrompt || '雨夜追击').trim();
-    pushHistory();
-    node.data.shots.push(
-      { num: String(node.data.shots.length + 1).padStart(2, '0'), size: 'ECU', move: 'push', duration: 3, imgPrompt: `${pText} · 眼神特写与霓虹倒影`, vidPrompt: '慢推聚焦瞳孔', sfx: '心跳声渐强' }
-    );
-    if (!rerenderSingleNode(node.id)) renderNodes();
-    toast(settings.geminiKey ? '已触发 Gemini 分镜生成（演示预览已追加镜头）' : '已根据梗概演示扩写 1 个分镜');
+    const errMsg = settings.geminiKey
+      ? '直连 Gemini 分镜生成接口当前未接通，请走网页订阅桥接或后端剧本解析接口（未修改分镜数据）'
+      : '未接通内置分镜扩写接口，请使用「+ 新增镜头」或导入剧本 / 走网页订阅桥接（未追加占位镜头）';
+    if (typeof logActivity === 'function') logActivity(errMsg, 'err');
+    toast(`⚠ ${errMsg}`);
   });
   body.appendChild(storyBar);
   actions.innerHTML = `
@@ -2378,12 +2382,11 @@ function buildImageBody(body, node) {
     node.data.lens = e.target.value; saveLocal();
   });
   body.querySelector('[data-act=gen]').addEventListener('click', () => {
-    node.data.seed = node.id + '_' + Date.now();
-    node.data.generated = true;
-    delete (mediaCache[node.id] || {}).imgUrl;
-    saveLocal();
-    if (!rerenderSingleNode(node.id)) renderNodes();
-    toast(hasImgApi ? '已触发 API 图像适配器（预览中以本地帧占位）' : '已生成本地演示关键帧');
+    const errMsg = hasImgApi
+      ? '画布直连 API 图像生成接口当前未接通，请走网页订阅桥接或后端生成接口（未写入占位帧）'
+      : '当前未接通图像生成接口，请使用网页订阅桥接或导入本地图片（未写入占位帧）';
+    if (typeof logActivity === 'function') logActivity(errMsg, 'err');
+    toast(`⚠ ${errMsg}`);
   });
 }
 

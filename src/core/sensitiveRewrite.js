@@ -444,38 +444,85 @@ export function detectSensitivePhrases(inputText = '', options = {}) {
 }
 
 const CHAR_LOCK_BLOCK_RE = /\[\[CHAR_LOCK:([\s\S]*?)\]\]/gi;
+const PROTECTED_LOCK_BLOCK_RE = /\[\[(CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK)(?::([\s\S]*?))?\]\]/gi;
 
-function findEnclosingCharLock(source, start, end) {
-  const re = new RegExp(CHAR_LOCK_BLOCK_RE.source, CHAR_LOCK_BLOCK_RE.flags);
+function findEnclosingLockBlock(source, start, end) {
+  const re = new RegExp(PROTECTED_LOCK_BLOCK_RE.source, PROTECTED_LOCK_BLOCK_RE.flags);
   let m;
   while ((m = re.exec(source)) !== null) {
     const bStart = m.index;
     const bEnd = bStart + m[0].length;
     if (start >= bStart && end <= bEnd) {
-      return { start: bStart, end: bEnd, block: m[0], inner: m[1] };
+      return {
+        tag: m[1].toUpperCase(),
+        start: bStart,
+        end: bEnd,
+        block: m[0],
+        inner: m[2] || '',
+        innerStart: bStart + m[1].length + 3, // `[[${tag}:` length
+      };
     }
     if (m.index === re.lastIndex) re.lastIndex += 1;
   }
   return null;
 }
 
-function parseCanonicalCharLock(inner) {
-  const parts = String(inner || '').split('|').map((p) => p.trim()).filter(Boolean);
-  if (parts.length < 4) return null;
-  const name = parts[0];
+function findEnclosingCharLock(source, start, end) {
+  const enc = findEnclosingLockBlock(source, start, end);
+  if (!enc || enc.tag !== 'CHAR_LOCK') return null;
+  return enc;
+}
+
+function parseCanonicalCharLock(inner, innerStart = 0) {
+  const src = String(inner || '');
+  const segments = [];
+  let cursor = 0;
+  while (cursor <= src.length) {
+    const pipeIdx = src.indexOf('|', cursor);
+    const segEnd = pipeIdx === -1 ? src.length : pipeIdx;
+    const rawSeg = src.slice(cursor, segEnd);
+    const leadWs = rawSeg.match(/^\s*/)[0].length;
+    const trailWs = rawSeg.match(/\s*$/)[0].length;
+    const trimStart = cursor + leadWs;
+    const trimEnd = segEnd - trailWs;
+    if (trimEnd > trimStart) {
+      segments.push({
+        text: src.slice(trimStart, trimEnd),
+        start: innerStart + trimStart,
+        end: innerStart + trimEnd,
+      });
+    }
+    if (pipeIdx === -1) break;
+    cursor = pipeIdx + 1;
+  }
+  if (segments.length < 4) return null;
+  const name = segments[0].text;
   let age = null;
   let appearance = null;
   let outfit = null;
   let fp = null;
-  for (let i = 1; i < parts.length; i += 1) {
-    const seg = parts[i];
-    if (/^年龄\s*[:：]/.test(seg)) age = seg.replace(/^年龄\s*[:：]\s*/, '');
-    else if (/^外观\s*[:：]/.test(seg)) appearance = seg.replace(/^外观\s*[:：]\s*/, '');
-    else if (/^服装\s*[:：]/.test(seg)) outfit = seg.replace(/^服装\s*[:：]\s*/, '');
-    else if (/^fp\s*=\s*/i.test(seg)) fp = seg.replace(/^fp\s*=\s*/i, '');
+  const spans = {};
+  for (let i = 1; i < segments.length; i += 1) {
+    const seg = segments[i];
+    const agePrefix = /^年龄\s*[:：]\s*/.exec(seg.text);
+    const appPrefix = /^外观\s*[:：]\s*/.exec(seg.text);
+    const outPrefix = /^服装\s*[:：]\s*/.exec(seg.text);
+    const fpPrefix = /^fp\s*=\s*/i.exec(seg.text);
+    if (agePrefix) {
+      age = seg.text.slice(agePrefix[0].length);
+      spans.age = { start: seg.start + agePrefix[0].length, end: seg.end, field: 'age' };
+    } else if (appPrefix) {
+      appearance = seg.text.slice(appPrefix[0].length);
+      spans.appearance = { start: seg.start + appPrefix[0].length, end: seg.end, field: 'appearance' };
+    } else if (outPrefix) {
+      outfit = seg.text.slice(outPrefix[0].length);
+      spans.outfit = { start: seg.start + outPrefix[0].length, end: seg.end, field: 'outfit' };
+    } else if (fpPrefix) {
+      fp = seg.text.slice(fpPrefix[0].length);
+    }
   }
   if (!name || age === null || appearance === null || outfit === null) return null;
-  return { name, age, appearance, outfit, fp };
+  return { name, age, appearance, outfit, fp, spans };
 }
 
 function findMatchingCard(cards, name) {
@@ -498,17 +545,61 @@ function collectCharacterCards(options = {}) {
   return null;
 }
 
-function replaceWithoutDupSuffix(str, match, replacement) {
-  const idx = str.indexOf(match);
-  if (idx < 0) return str;
-  const after = str.slice(idx + match.length);
-  const effReplacement = (replacement === '少年' && after.startsWith('少年')) ? '' : replacement;
-  return str.slice(0, idx) + effReplacement + after;
+function replaceWithoutDupSuffix(str, match, replacement, offset = -1) {
+  const src = String(str ?? '');
+  if (typeof offset === 'number' && offset >= 0 && offset + match.length <= src.length) {
+    if (src.slice(offset, offset + match.length) !== match) return src;
+    const after = src.slice(offset + match.length);
+    const effReplacement = (replacement === '少年' && after.startsWith('少年')) ? '' : replacement;
+    return src.slice(0, offset) + effReplacement + after;
+  }
+  return src;
+}
+
+function findExactFieldMatch(parsed, target) {
+  if (!parsed || !parsed.spans || !target) return null;
+  for (const field of ['age', 'appearance', 'outfit']) {
+    const span = parsed.spans[field];
+    if (!span) continue;
+    if (target.start >= span.start && target.end <= span.end) {
+      const localStart = target.start - span.start;
+      const localEnd = target.end - span.start;
+      const fieldValue = parsed[field];
+      if (fieldValue.slice(localStart, localEnd) === target.match) {
+        return { field, localStart, localEnd, originalFieldValue: fieldValue };
+      }
+    }
+  }
+  return null;
+}
+
+function syncCardLockFieldAtOffset(lockText, originalFieldValue, localStart, match, replacement) {
+  if (typeof lockText !== 'string' || !originalFieldValue) return lockText;
+  const fieldStart = lockText.indexOf(originalFieldValue);
+  if (fieldStart < 0) return lockText;
+  // Ambiguous duplicate full-field occurrence: refuse blind mutation
+  if (lockText.indexOf(originalFieldValue, fieldStart + 1) >= 0) return lockText;
+  return replaceWithoutDupSuffix(lockText, match, replacement, fieldStart + localStart);
+}
+
+function nonCharLockBlockResult(source, enclosing) {
+  const tag = enclosing.tag;
+  const message = `检测到敏感词位于 ${tag} 锁定块内：请先修改对应资产/场景/道具/造型来源数据并重新生成 ${tag}，禁止直接改写锁定块正文导致指纹漂移。`;
+  return {
+    text: source,
+    applied: false,
+    reason: 'lock_block_requires_card_update',
+    lockType: tag,
+    message,
+  };
 }
 
 function applyCharLockRewrite(source, target, options = {}) {
-  const enclosing = findEnclosingCharLock(source, target.start, target.end);
+  const enclosing = findEnclosingLockBlock(source, target.start, target.end);
   if (!enclosing) return null;
+  if (enclosing.tag !== 'CHAR_LOCK') {
+    return nonCharLockBlockResult(source, enclosing);
+  }
 
   const replacement = typeof target.suggestion === 'string' ? target.suggestion : '';
   const blockMsg = '检测到敏感词位于 CHAR_LOCK 锁定块内：请先修改角色卡年龄/外观字段并重新生成 CHAR_LOCK，或在调用改写时传入 options.characterCard / options.characters 以联动更新角色卡并重算 lockHash。';
@@ -518,17 +609,19 @@ function applyCharLockRewrite(source, target, options = {}) {
       text: source,
       applied: false,
       reason: 'char_lock_requires_card_update',
+      lockType: 'CHAR_LOCK',
       message: blockMsg,
     };
   }
 
-  const parsed = parseCanonicalCharLock(enclosing.inner);
+  const parsed = parseCanonicalCharLock(enclosing.inner, enclosing.innerStart);
   const cards = collectCharacterCards(options);
   if (!parsed || !cards || cards.length === 0) {
     return {
       text: source,
       applied: false,
       reason: 'char_lock_requires_card_update',
+      lockType: 'CHAR_LOCK',
       message: blockMsg,
     };
   }
@@ -539,20 +632,34 @@ function applyCharLockRewrite(source, target, options = {}) {
       text: source,
       applied: false,
       reason: 'char_lock_requires_card_update',
+      lockType: 'CHAR_LOCK',
       message: `未找到角色「${parsed.name}」对应角色卡：${blockMsg}`,
     };
   }
 
+  const located = findExactFieldMatch(parsed, target);
+  if (!located) {
+    return {
+      text: source,
+      applied: false,
+      reason: 'char_lock_requires_card_update',
+      lockType: 'CHAR_LOCK',
+      message: blockMsg,
+    };
+  }
+
   const nextCard = { ...cards[cardIdx] };
-  const nextAge = parsed.age.includes(target.match)
-    ? replaceWithoutDupSuffix(parsed.age, target.match, replacement)
-    : parsed.age;
-  const nextAppearance = parsed.appearance.includes(target.match)
-    ? replaceWithoutDupSuffix(parsed.appearance, target.match, replacement)
-    : parsed.appearance;
-  const nextOutfit = parsed.outfit.includes(target.match)
-    ? replaceWithoutDupSuffix(parsed.outfit, target.match, replacement)
-    : parsed.outfit;
+  let nextAge = parsed.age;
+  let nextAppearance = parsed.appearance;
+  let nextOutfit = parsed.outfit;
+
+  if (located.field === 'age') {
+    nextAge = replaceWithoutDupSuffix(parsed.age, target.match, replacement, located.localStart);
+  } else if (located.field === 'appearance') {
+    nextAppearance = replaceWithoutDupSuffix(parsed.appearance, target.match, replacement, located.localStart);
+  } else if (located.field === 'outfit') {
+    nextOutfit = replaceWithoutDupSuffix(parsed.outfit, target.match, replacement, located.localStart);
+  }
 
   if (nextCard.data && typeof nextCard.data === 'object') {
     nextCard.data = {
@@ -566,13 +673,13 @@ function applyCharLockRewrite(source, target, options = {}) {
     if (nextAppearance !== parsed.appearance) nextCard.appearance = nextAppearance;
     if (nextOutfit !== parsed.outfit) nextCard.outfit = nextOutfit;
   }
-  if (typeof nextCard.lock === 'string' && nextCard.lock.includes(target.match)) {
-    nextCard.lock = replaceWithoutDupSuffix(nextCard.lock, target.match, replacement);
+  if (typeof nextCard.lock === 'string') {
+    nextCard.lock = syncCardLockFieldAtOffset(nextCard.lock, located.originalFieldValue, located.localStart, target.match, replacement);
   }
-  if (nextCard.data && typeof nextCard.data.lock === 'string' && nextCard.data.lock.includes(target.match)) {
+  if (nextCard.data && typeof nextCard.data.lock === 'string') {
     nextCard.data = {
       ...nextCard.data,
-      lock: replaceWithoutDupSuffix(nextCard.data.lock, target.match, replacement),
+      lock: syncCardLockFieldAtOffset(nextCard.data.lock, located.originalFieldValue, located.localStart, target.match, replacement),
     };
   }
 
@@ -605,8 +712,9 @@ function applyCharLockRewrite(source, target, options = {}) {
  * Pure opt-in single-finding rewrite helper.
  * Replaces ONLY the exact user-selected occurrence verified by start/end/match.
  * For findings inside [[CHAR_LOCK:...]], requires character card linkage to sync
- * age/appearance/outfit and recompute lockHash; otherwise explicitly blocks so
- * prompt and lockHash can never drift out of sync.
+ * age/appearance/outfit and recompute lockHash; for non-CHAR metadata locks
+ * (SCENE_LOCK/PROP_LOCK/IDENTITY_LOCK/OUTFIT/LIGHTING/STYLE_PACK), explicitly blocks
+ * so prompt and lock fingerprint can never drift out of sync.
  */
 export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = [], options = {}) {
   const source = typeof text === 'string' ? text : text == null ? '' : String(text);
@@ -630,7 +738,7 @@ export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = []
     return { text: source, applied: false, reason: 'offset_mismatch' };
   }
 
-  // Handle findings inside [[CHAR_LOCK:...]] atomically with card sync + lockHash recompute
+  // Handle findings inside protected metadata locks atomically or block explicitly
   const lockOutcome = applyCharLockRewrite(source, target, options);
   if (lockOutcome) return lockOutcome;
 
@@ -647,49 +755,93 @@ export function applyRewriteSuggestion(text, findingIdOrObject, allFindings = []
 }
 
 function applyCharLockRewriteBatch(source, lockBlock, targetFindings, options = {}) {
+  if (lockBlock.tag !== 'CHAR_LOCK') {
+    return nonCharLockBlockResult(source, lockBlock);
+  }
   const blockMsg = '检测到敏感词位于 CHAR_LOCK 锁定块内：请先修改角色卡年龄/外观字段并重新生成 CHAR_LOCK，或在调用改写时传入 options.characterCard / options.characters 以联动更新角色卡并重算 lockHash。';
   if (options.allowCharLockRewrite === false) {
-    return { text: source, applied: false, reason: 'char_lock_requires_card_update', message: blockMsg };
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: blockMsg };
   }
-  const parsed = parseCanonicalCharLock(lockBlock.inner);
+  const parsed = parseCanonicalCharLock(lockBlock.inner, lockBlock.innerStart);
   const cards = collectCharacterCards(options);
   if (!parsed || !cards || cards.length === 0) {
-    return { text: source, applied: false, reason: 'char_lock_requires_card_update', message: blockMsg };
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: blockMsg };
   }
   const cardIdx = findMatchingCard(cards, parsed.name);
   if (cardIdx < 0) {
-    return { text: source, applied: false, reason: 'char_lock_requires_card_update', message: `未找到角色「${parsed.name}」对应角色卡：${blockMsg}` };
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: `未找到角色「${parsed.name}」对应角色卡：${blockMsg}` };
   }
 
-  let nextAge = parsed.age;
-  let nextAppearance = parsed.appearance;
-  let nextOutfit = parsed.outfit;
+  const origFields = { age: parsed.age, appearance: parsed.appearance, outfit: parsed.outfit };
+  const nextFields = { age: parsed.age, appearance: parsed.appearance, outfit: parsed.outfit };
   const nextCard = { ...cards[cardIdx] };
   const appliedIds = [];
-  for (const target of targetFindings) {
+  // Track exact lock text field anchor offsets before mutating fields
+  const lockTopFieldStarts = {};
+  const lockDataFieldStarts = {};
+  for (const field of ['age', 'appearance', 'outfit']) {
+    if (typeof nextCard.lock === 'string' && origFields[field]) {
+      const idx = nextCard.lock.indexOf(origFields[field]);
+      if (idx >= 0 && nextCard.lock.indexOf(origFields[field], idx + 1) < 0) lockTopFieldStarts[field] = idx;
+    }
+    if (nextCard.data && typeof nextCard.data.lock === 'string' && origFields[field]) {
+      const idx = nextCard.data.lock.indexOf(origFields[field]);
+      if (idx >= 0 && nextCard.data.lock.indexOf(origFields[field], idx + 1) < 0) lockDataFieldStarts[field] = idx;
+    }
+  }
+
+  // Descending order guarantees earlier offsets in the same field never shift.
+  const ordered = targetFindings.slice().sort((a, b) => b.start - a.start);
+  const lockTopOps = [];
+  const lockDataOps = [];
+  for (const target of ordered) {
     const replacement = typeof target.suggestion === 'string' ? target.suggestion : '';
     if (!replacement) continue;
-    let changed = false;
-    if (nextAge.includes(target.match)) {
-      nextAge = replaceWithoutDupSuffix(nextAge, target.match, replacement);
-      changed = true;
+    const located = findExactFieldMatch(parsed, target);
+    if (!located) continue;
+    const before = nextFields[located.field];
+    const after = replaceWithoutDupSuffix(before, target.match, replacement, located.localStart);
+    if (after !== before) {
+      nextFields[located.field] = after;
+      if (target.id) appliedIds.push(target.id);
+      if (lockTopFieldStarts[located.field] !== undefined) {
+        lockTopOps.push({ offset: lockTopFieldStarts[located.field] + located.localStart, match: target.match, replacement });
+      }
+      if (lockDataFieldStarts[located.field] !== undefined) {
+        lockDataOps.push({ offset: lockDataFieldStarts[located.field] + located.localStart, match: target.match, replacement });
+      }
     }
-    if (nextAppearance.includes(target.match)) {
-      nextAppearance = replaceWithoutDupSuffix(nextAppearance, target.match, replacement);
-      changed = true;
-    }
-    if (nextOutfit.includes(target.match)) {
-      nextOutfit = replaceWithoutDupSuffix(nextOutfit, target.match, replacement);
-      changed = true;
-    }
-    if (typeof nextCard.lock === 'string' && nextCard.lock.includes(target.match)) {
-      nextCard.lock = replaceWithoutDupSuffix(nextCard.lock, target.match, replacement);
-    }
-    if (nextCard.data && typeof nextCard.data.lock === 'string' && nextCard.data.lock.includes(target.match)) {
-      nextCard.data = { ...nextCard.data, lock: replaceWithoutDupSuffix(nextCard.data.lock, target.match, replacement) };
-    }
-    if (changed && target.id) appliedIds.push(target.id);
   }
+  if (appliedIds.length === 0) {
+    return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: blockMsg };
+  }
+
+  if (typeof nextCard.lock === 'string' && lockTopOps.length > 0) {
+    lockTopOps.sort((a, b) => b.offset - a.offset);
+    let nextLock = nextCard.lock;
+    let lastEnd = Infinity;
+    for (const op of lockTopOps) {
+      if (op.offset + op.match.length > lastEnd) continue;
+      nextLock = replaceWithoutDupSuffix(nextLock, op.match, op.replacement, op.offset);
+      lastEnd = op.offset;
+    }
+    nextCard.lock = nextLock;
+  }
+  if (nextCard.data && typeof nextCard.data.lock === 'string' && lockDataOps.length > 0) {
+    lockDataOps.sort((a, b) => b.offset - a.offset);
+    let nextLock = nextCard.data.lock;
+    let lastEnd = Infinity;
+    for (const op of lockDataOps) {
+      if (op.offset + op.match.length > lastEnd) continue;
+      nextLock = replaceWithoutDupSuffix(nextLock, op.match, op.replacement, op.offset);
+      lastEnd = op.offset;
+    }
+    nextCard.data = { ...nextCard.data, lock: nextLock };
+  }
+
+  const nextAge = nextFields.age;
+  const nextAppearance = nextFields.appearance;
+  const nextOutfit = nextFields.outfit;
 
   if (nextCard.data && typeof nextCard.data === 'object') {
     nextCard.data = {
@@ -729,8 +881,9 @@ function applyCharLockRewriteBatch(source, lockBlock, targetFindings, options = 
  * Pure opt-in batch rewrite helper.
  * Replaces all non-ignored findings descending by offset so positions never drift.
  * Lock-block findings in the same [[CHAR_LOCK:...]] block are grouped and synced
- * with provided character cards, recomputing lockHash once per block; otherwise
- * they are blocked explicitly without corrupting lockHash.
+ * with provided character cards, recomputing lockHash once per block; non-CHAR
+ * lock blocks (SCENE_LOCK/PROP_LOCK/IDENTITY_LOCK/OUTFIT/LIGHTING/STYLE_PACK)
+ * are always blocked explicitly without corrupting fingerprints.
  */
 export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
   const source = typeof text === 'string' ? text : text == null ? '' : String(text);
@@ -750,12 +903,12 @@ export function applyAllRewriteSuggestions(text, findings = [], options = {}) {
     .slice()
     .sort((a, b) => b.start - a.start);
 
-  // Separate body findings from CHAR_LOCK-enclosed findings (grouped by lock block start)
+  // Separate body findings from protected lock-block findings (grouped by lock block start)
   const lockGroups = new Map();
   const bodyCandidates = [];
   for (const f of candidates) {
     if (source.slice(f.start, f.end) !== f.match) continue;
-    const enc = findEnclosingCharLock(source, f.start, f.end);
+    const enc = findEnclosingLockBlock(source, f.start, f.end);
     if (enc) {
       if (!lockGroups.has(enc.start)) lockGroups.set(enc.start, { block: enc, findings: [] });
       lockGroups.get(enc.start).findings.push(f);

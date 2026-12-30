@@ -16,10 +16,16 @@
   const ENVELOPE_PREFIX = 'reelnode_project_envelope_v1::';
   const CONFLICT_BACKUP_PREFIX = 'reelnode_project_envelope_conflict_backup_v1::';
   const ACTIVE_PROJECT_KEY = 'reelnode_active_project_id_v1';
+  const SETTINGS_KEY = 'reelnode_studio_settings_v1';
   const TRACKED_PREFIX = 'reelnode_';
   const EXCLUDED_KEYS = new Set([
     ACTIVE_PROJECT_KEY,
+    SETTINGS_KEY,
   ]);
+  const EXCLUDED_KEY_PATTERN = /(key|settings)/i;
+  const SECRET_FIELD_RE = /(?:api[_-]?key|secret|token|password|credential|access[_-]?key|private[_-]?key|gemini[_-]?key|llm[_-]?key)/i;
+  const SECRET_KEY_SUFFIX_RE = /(?:Key|KEY|[_-]key)$/;
+  const IMPORT_ENDPOINT_RE = /^(?:gemini|llm|omni|bgm)(?:url|endpoint)$/i;
 
   let _storageRef = null;
   let _installed = false;
@@ -37,7 +43,50 @@
     if (EXCLUDED_KEYS.has(k)) return true;
     if (k.startsWith(ENVELOPE_PREFIX)) return true;
     if (k.startsWith(CONFLICT_BACKUP_PREFIX)) return true;
+    if (EXCLUDED_KEY_PATTERN.test(k)) return true;
     return false;
+  }
+
+  function isForbiddenSectionKey(key) {
+    const k = String(key || '');
+    if (!k) return false;
+    if (/^settings$/i.test(k)) return true;
+    if (EXCLUDED_KEYS.has(k)) return true;
+    if (k.startsWith(TRACKED_PREFIX) && EXCLUDED_KEY_PATTERN.test(k)) return true;
+    return false;
+  }
+
+  function stripSecretsDeep(value, opts, seen) {
+    if (value === null || value === undefined || typeof value !== 'object') return value;
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const dropEndpoints = Boolean(options.dropEndpoints);
+    const visited = seen || new WeakSet();
+    if (visited.has(value)) return undefined;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => stripSecretsDeep(item, options, visited));
+    }
+    const out = {};
+    Object.keys(value).forEach((k) => {
+      if (isForbiddenSectionKey(k)) return;
+      if (SECRET_FIELD_RE.test(k) || SECRET_KEY_SUFFIX_RE.test(k)) return;
+      if (dropEndpoints && IMPORT_ENDPOINT_RE.test(k)) return;
+      const next = stripSecretsDeep(value[k], options, visited);
+      if (next !== undefined) out[k] = next;
+    });
+    return out;
+  }
+
+  function stripForbiddenSectionsInPlace(sections) {
+    if (!sections || typeof sections !== 'object') return false;
+    let removed = false;
+    Object.keys(sections).forEach((k) => {
+      if (isForbiddenSectionKey(k)) {
+        delete sections[k];
+        removed = true;
+      }
+    });
+    return removed;
   }
 
   function envelopeKey(projectId) {
@@ -141,12 +190,14 @@
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return null;
       if (!parsed.sections || typeof parsed.sections !== 'object') parsed.sections = {};
+      const cleanedForbidden = stripForbiddenSectionsInPlace(parsed.sections);
       return {
         schemaVersion: Number(parsed.schemaVersion) || SCHEMA_VERSION,
         revision: Math.max(0, Number(parsed.revision) || 0),
         updatedAt: String(parsed.updatedAt || new Date().toISOString()),
         projectId: sanitizeProjectId(parsed.projectId || pid),
         sections: parsed.sections,
+        _hadForbiddenSections: cleanedForbidden,
       };
     } catch {
       return null;
@@ -251,7 +302,8 @@
     const existing = readEnvelopeRaw(pid, st);
     const base = existing || makeEmptyEnvelope(pid);
     const sections = cloneValue(base.sections || {});
-    let dirty = !existing;
+    let dirty = !existing || Boolean(existing && existing._hadForbiddenSections);
+    if (stripForbiddenSectionsInPlace(sections)) dirty = true;
     let migratedCount = 0;
     let backfilledCount = 0;
 
@@ -300,11 +352,12 @@
   }
 
   function mirrorLegacySet(key, valueStr, storage) {
-    if (_internalWrite || isExcludedKey(key)) return;
+    if (_internalWrite || isExcludedKey(key) || isForbiddenSectionKey(key)) return;
     const st = storage || getStorage();
     const pid = resolveCurrentProjectId();
     const existing = readEnvelopeRaw(pid, st) || makeEmptyEnvelope(pid);
     const sections = cloneValue(existing.sections || {});
+    stripForbiddenSectionsInPlace(sections);
     sections[key] = safeParseJson(valueStr);
     // Do not throw into callers that expect localStorage.setItem to succeed,
     // but check revision conflict and preserve backup cleanly.
@@ -395,6 +448,9 @@
   }
 
   function setSection(name, value, opts) {
+    if (isForbiddenSectionKey(name)) {
+      return { ok: false, skipped: true, error: 'EXCLUDED_SECRET_SECTION' };
+    }
     const options = opts && typeof opts === 'object' ? opts : {};
     const pid = sanitizeProjectId(options.projectId || resolveCurrentProjectId());
     const st = options.storage || getStorage();
@@ -424,17 +480,20 @@
     const pid = sanitizeProjectId(projectId || resolveCurrentProjectId());
     const env = getEnvelope(pid);
     const sections = cloneValue(env.sections || {});
+    stripForbiddenSectionsInPlace(sections);
     if (extraSections && typeof extraSections === 'object') {
       Object.keys(extraSections).forEach((k) => {
+        if (isForbiddenSectionKey(k)) return;
         if (extraSections[k] !== undefined) sections[k] = cloneValue(extraSections[k]);
       });
     }
+    const cleanSections = stripSecretsDeep(sections);
     return {
       schemaVersion: SCHEMA_VERSION,
       revision: env.revision,
       updatedAt: new Date().toISOString(),
       projectId: pid,
-      sections,
+      sections: cleanSections && typeof cleanSections === 'object' ? cleanSections : {},
     };
   }
 
@@ -446,13 +505,15 @@
     const st = options.storage || getStorage();
     const pid = sanitizeProjectId(options.projectId || rawEnvelope.projectId || resolveCurrentProjectId());
     const rawSections = (rawEnvelope.sections && typeof rawEnvelope.sections === 'object') ? rawEnvelope.sections : {};
-    const sections = cloneValue(rawSections);
+    const clonedSections = cloneValue(rawSections);
+    stripForbiddenSectionsInPlace(clonedSections);
+    const sections = stripSecretsDeep(clonedSections, { dropEndpoints: true }) || {};
     const res = writeEnvelope(pid, sections, { storage: st, force: options.force !== false, silent: options.silent });
     if (res.ok && st) {
       _activeProjectId = pid;
       try { rawSet(st, ACTIVE_PROJECT_KEY, pid); } catch { /* ignore */ }
       Object.keys(sections).forEach((k) => {
-        if (isExcludedKey(k)) return;
+        if (isExcludedKey(k) || isForbiddenSectionKey(k)) return;
         try {
           if (sections[k] !== undefined && sections[k] !== null) {
             rawSet(st, k, safeStringify(sections[k]));
@@ -509,8 +570,11 @@
     SCHEMA_VERSION,
     ENVELOPE_PREFIX,
     CONFLICT_BACKUP_PREFIX,
+    SETTINGS_KEY,
     envelopeKey,
     isExcludedKey,
+    isForbiddenSectionKey,
+    stripSecretsDeep,
     install,
     migrateAndBackfill,
     getEnvelope,

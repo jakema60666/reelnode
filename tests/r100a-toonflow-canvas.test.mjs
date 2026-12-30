@@ -478,11 +478,15 @@ test('r100a P0-3: review decision sends human header & body, refuses fake succes
   ctx.injectInspectorReviewCard();
 
   // Failure path: 403 must keep awaiting_review intact!
+  // Contract updated (R101): spoofable X-ReelNode-Review-Intent header was removed from canvas;
+  // only independent human credential headers are sent when entered in the in-memory inputs.
   const failOut = await ctx.window._lastSubmitReviewDecision('approve');
   assert.equal(failOut.ok, false);
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /\/api\/agent\/reviews\/n_rev_1\/decision$/);
-  assert.equal(requests[0].headers['X-ReelNode-Review-Intent'], 'human-decision');
+  assert.equal(requests[0].headers['X-ReelNode-Review-Intent'], undefined);
+  assert.equal(requests[0].headers['x-reelnode-human-confirmation'], undefined);
+  assert.equal(requests[0].headers['x-reelnode-human-review-token'], undefined);
   assert.deepEqual(requests[0].body, {
     decision: 'approve',
     feedback: '构图很好',

@@ -382,7 +382,8 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
           protocol: 'web_bridge',
           basisHash: 'basis_batch_1',
           references: batchJobs[0].references,
-          params: {},
+          // Contract updated (R101): dispatch inputHash binds expectedExt and cameraSpecs via buildBridgeDispatchParams.
+          params: { expectedExt: 'png', cameraSpecs: '' },
           referenceOrder: refOrderForBatch,
         }),
         basisHash: 'basis_batch_1',

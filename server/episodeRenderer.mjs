@@ -1625,13 +1625,25 @@ export async function renderEpisodeMp4(dataDir, projectId = 'default', opts = {}
   }
 }
 
-export function createEpisodeRenderMcpHandlers(dataDir) {
+export function createEpisodeRenderMcpHandlers(dataDir, opts = {}) {
+  const eventBus = opts?.eventBus || null;
   return {
     render_episode_mp4: (params = {}) => {
       const safeParams = { ...params };
       delete safeParams.ffmpegBin;
       delete safeParams.ffprobeBin;
-      return renderEpisodeMp4(dataDir, String(safeParams.projectId || 'default'), safeParams);
+      const projectId = String(safeParams.projectId || 'default');
+      if (eventBus && typeof eventBus.emit === 'function') {
+        safeParams.onProgress = (prog) => {
+          eventBus.emit(projectId, { op: 'render_episode_mp4_progress', ...prog }, 'mcp');
+        };
+      }
+      return renderEpisodeMp4(dataDir, projectId, safeParams).then((out) => {
+        if (out?.ok && eventBus && typeof eventBus.emit === 'function') {
+          eventBus.emit(projectId, { op: 'render_episode_mp4', output: out.relativePath, bytes: out.bytes }, 'mcp');
+        }
+        return out;
+      });
     },
     render_plan_preview: (params = {}) => {
       const safeParams = { ...params };

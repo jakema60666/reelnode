@@ -3,12 +3,13 @@ import { pathToFileURL } from 'node:url';
 import readline from 'node:readline';
 import { parseEnvConfig, createJsonProjectStore, createMcpHandlers } from './core.mjs';
 import { withProjectLock } from './concurrency.mjs';
-import { createAgentMcpHandlers } from './agentRuntime.mjs';
+import { createAgentMcpHandlers, AGENT_RUNTIME_TOOLS, getAgentTaskProjectId } from './agentRuntime.mjs';
 import { createConsistencyMcpHandlers } from './consistencyEngine.mjs';
 import { createProductionMcpHandlers } from './productionGuards.mjs';
 import { createAssetPoolMcpHandlers } from './assetPool.mjs';
 import { createOrchestratorMcpHandlers } from './directorOrchestrator.mjs';
 import { createTimelineMcpHandlers } from './timelinePlanner.mjs';
+import { assertSafeSegment } from './securityR2.mjs';
 import { createEpisodeRenderMcpHandlers } from './episodeRenderer.mjs';
 import { EPISODE_QC_TOOL_SCHEMA, createEpisodeQcMcpHandlers } from './episodeQc.mjs';
 import { createEpisodeSpecMcpHandlers } from './episodeSpec.mjs';
@@ -269,13 +270,6 @@ function startStdioMcp() {
   };
 
   const lockDir = path.join(config.dataDir, 'locks');
-  const AGENT_RUNTIME_TOOLS = new Set([
-    'list_pending_tasks',
-    'claim_task',
-    'report_progress',
-    'submit_asset',
-    'request_review',
-  ]);
   const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
   const handleLine = async (line) => {
@@ -308,10 +302,20 @@ function startStdioMcp() {
       }
       try {
         const toolArgs = params?.arguments || {};
-        const lockKey = AGENT_RUNTIME_TOOLS.has(params?.name)
+        const toolName = params?.name;
+        const lockKey = AGENT_RUNTIME_TOOLS.has(toolName)
           ? '_agent_runtime'
           : String(toolArgs.projectId || 'default');
-        const out = await withProjectLock(lockDir, lockKey, () => fn(toolArgs));
+        const out = await withProjectLock(lockDir, lockKey, () => {
+          if (toolName === 'submit_asset') {
+            const targetProjectId = getAgentTaskProjectId(config.dataDir, toolArgs.taskId);
+            const pCheck = targetProjectId ? assertSafeSegment(targetProjectId) : { ok: false };
+            if (pCheck.ok && pCheck.value !== '_agent_runtime') {
+              return withProjectLock(lockDir, pCheck.value, () => fn(toolArgs));
+            }
+          }
+          return fn(toolArgs);
+        });
         const isError = Boolean(out && typeof out === 'object' && out.ok === false);
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',

@@ -595,13 +595,26 @@ test('P1-5: /api/queue POST->GET topology metadata roundtrip, validation & layer
     assert.equal(gotL1.source, 'group_rerun');
     assert.equal(gotL1.reason, 'downstream node');
 
-    // Complete layer 0 -> layer 1 must automatically promote to running with leaseExpiresAt
-    const comp = await srv.req(`/api/queue/${l0.json.task.id}/complete`, 'POST', { executorId: 'w0' });
+    // Contract updated (R101C-6): promoteQueuedTasks issues executorId + leaseToken on promoted running tasks.
+    // Completing without leaseToken MUST fail closed with 409 LEASE_TOKEN_REQUIRED.
+    assert.ok(gotL0.executorId, 'promoted layer 0 must have executorId');
+    assert.ok(gotL0.leaseToken && gotL0.leaseToken.startsWith('lease_'), 'promoted layer 0 must expose leaseToken to authenticated GET /api/queue');
+    const compNoToken = await srv.req(`/api/queue/${l0.json.task.id}/complete`, 'POST', { executorId: gotL0.executorId });
+    assert.equal(compNoToken.status, 409);
+    assert.equal(compNoToken.json.error, 'LEASE_TOKEN_REQUIRED');
+
+    // Complete layer 0 using issued executorId + leaseToken -> layer 1 must automatically promote to running with leaseExpiresAt
+    const comp = await srv.req(`/api/queue/${l0.json.task.id}/complete`, 'POST', {
+      executorId: gotL0.executorId,
+      leaseToken: gotL0.leaseToken,
+    });
     assert.equal(comp.status, 200);
+    assert.ok(Array.isArray(comp.json.promoted) && comp.json.promoted.some((p) => p.taskId === l1.json.task.id && p.leaseToken));
     const list2 = await srv.req('/api/queue');
     const afterL1 = list2.json.tasks.find((t) => t.id === l1.json.task.id);
     assert.equal(afterL1.status, 'running', 'layer 1 must promote once layer 0 is terminal');
     assert.ok(afterL1.leaseExpiresAt);
+    assert.ok(afterL1.leaseToken && afterL1.leaseToken.startsWith('lease_'));
 
     // Task without groupId/topoLayer still promotes immediately (unchanged behavior)
     const free = await srv.req('/api/queue', 'POST', { modality: 'image', title: 'free-task' });

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { assertSafeSegment } from './securityR2.mjs';
+import { assertSafeSegment, readJsonStrictSync } from './securityR2.mjs';
 import {
   CHINESE_CHARS_PER_SEC_NOMINAL,
   CHINESE_CHARS_PER_SEC_MAX,
@@ -1399,12 +1399,18 @@ export function getEpisodeSpec(dataDir, projectId = DEFAULT_PROJECT_ID) {
     return { ok: true, exists: false, revision: 0, spec: null, path: target.filePath };
   }
   try {
-    const raw = JSON.parse(fs.readFileSync(target.filePath, 'utf-8'));
+    const raw = readJsonStrictSync(target.filePath);
     const revision = Number(raw?._revision || 1);
     const spec = raw?.spec || raw;
     return { ok: true, exists: true, revision, spec, updatedAt: raw?._updatedAt || null };
   } catch (err) {
-    return { ok: false, status: 500, error: `Failed to read episode-spec.json: ${err?.message || String(err)}` };
+    return {
+      ok: false,
+      status: err.statusCode || 500,
+      code: err.code || 'CORRUPT_JSON',
+      error: `Failed to read episode-spec.json: ${err?.message || String(err)}`,
+      backupPath: err.backupPath,
+    };
   }
 }
 
@@ -1423,7 +1429,8 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
   if (!target.ok) return { ok: false, status: 400, error: target.error };
 
   const prev = getEpisodeSpec(dataDir, effectiveProjectId);
-  const prevSpec = prev.ok && prev.exists ? prev.spec : null;
+  if (!prev.ok) return prev;
+  const prevSpec = prev.exists ? prev.spec : null;
   const diff = prevSpec ? diffEpisodeSpecs(prevSpec, validated.spec) : {
     impact: validated.spec.shots.length > 0 ? 'structural' : 'none',
     addedShots: validated.spec.shots.map((s) => s.shotId),

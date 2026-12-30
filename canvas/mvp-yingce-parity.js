@@ -1490,11 +1490,16 @@
           state.groups = Array.isArray(parsed.groups) ? parsed.groups : [];
           state.timelineOrder = Array.isArray(parsed.timelineOrder) ? parsed.timelineOrder : [];
           if (parsed.envelope && typeof parsed.envelope === 'object' && typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.importEnvelope === 'function') {
-            window.ReelNodeEnvelope.importEnvelope(parsed.envelope, { projectId: state.projectId, force: true, silent: true });
+            // Strip any credential/settings segments before importing into the envelope; never touch local SETTINGS_KEY.
+            const safeEnv = (typeof window.ReelNodeEnvelope.stripSecretsDeep === 'function')
+              ? window.ReelNodeEnvelope.stripSecretsDeep(parsed.envelope, { dropEndpoints: true })
+              : parsed.envelope;
+            window.ReelNodeEnvelope.importEnvelope(safeEnv, { projectId: state.projectId, force: true, silent: true });
           } else if (typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.syncProjectId === 'function') {
             window.ReelNodeEnvelope.syncProjectId(state.projectId);
           }
-          if (Array.isArray(parsed.subjectVault) && typeof window !== 'undefined' && typeof window.setSubjectVault === 'function') {
+          // Explicitly ignore any imported settings / API keys / custom endpoint URLs.
+          if (Array.isArray(parsed.subjectVault) && typeof window !== 'undefined' && window.setSubjectVault === 'function') {
             window.setSubjectVault(parsed.subjectVault);
           }
           if (parsed.cameraConfig && typeof parsed.cameraConfig === 'object' && typeof window !== 'undefined' && typeof window.setCameraConfig === 'function') {

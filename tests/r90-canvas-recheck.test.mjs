@@ -521,13 +521,15 @@ test('r90-4: refinePrompt included in getNodePromptText, video top ref-slot-bar 
   ctx.updateNodePatch('v1');
   assert.equal(vidEl.querySelector('.ref-slot-bar'), null, 'updateNodePatch must remove lingering ref-slot-bar on video node');
 
-  // 3) demo poll uses patchPollBanner / updateNodePatch instead of unconditional renderNodes()
+  // 3) Contract updated (R101A): fake demo video poll was removed from buildVideoBody [data-act=gen];
+  // clicking generate now reports honestly without starting a fake poll or writing fake takes/frames.
   const genIdx = NODES_SRC.indexOf("body.querySelector('[data-act=gen]').addEventListener('click'");
-  const genEnd = NODES_SRC.indexOf('function loadLocalVideo(', genIdx);
+  const genEnd = NODES_SRC.indexOf('function _resolveSafeLocalBaseForNodes(', genIdx);
+  assert.ok(genIdx >= 0 && genEnd > genIdx, 'video gen click handler must exist');
   const genBlock = NODES_SRC.slice(genIdx, genEnd);
-  assert.ok(genBlock.includes('updateNodePatch(node.id)'), 'video demo poll must call updateNodePatch');
-  assert.ok(genBlock.includes('if (!patchPollBanner(p)) renderNodes();'), 'video demo poll tick must only fall back to renderNodes when node unmounted');
-  assert.equal(/^\s*renderNodes\(\);\s*$/m.test(genBlock), false, 'video demo poll must not unconditionally call full renderNodes()');
+  assert.equal(genBlock.includes('activePolls[node.id] ='), false, 'video gen must not start fake demo poll');
+  assert.ok(genBlock.includes('未启动假轮询'), 'video gen must honestly report no fake poll');
+  assert.equal(/^\s*renderNodes\(\);\s*$/m.test(genBlock), false, 'video gen must not unconditionally call full renderNodes()');
 });
 
 test('r90-5: delete protection blocks claimed/in_progress/awaiting_review nodes on button, Delete key, and deleteNode', () => {

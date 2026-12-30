@@ -7,6 +7,7 @@ import {
   atomicWriteFile,
   fetchPinnedAiRequest,
   getMediaMimeType,
+  isAllowedNavigationUrl,
   isAuthorizedPath,
   parseByteRange,
   resolveSafeMediaPath,
@@ -201,10 +202,11 @@ function createWindow(): void {
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const devUrl = process.env.VITE_DEV_SERVER_URL;
-    if (devUrl && url.startsWith(devUrl)) return;
-    if (overrideOrigin && url.startsWith(overrideOrigin)) return;
-    if (url.startsWith(`${LOCAL_SERVER_BASE}/`)) return;
-    if (url.startsWith('file://')) return;
+    const allowedOrigins = [LOCAL_SERVER_BASE];
+    if (devUrl) allowedOrigins.push(devUrl);
+    if (overrideOrigin) allowedOrigins.push(overrideOrigin);
+    const allowedFileRoots = [app.getAppPath(), path.resolve(__dirname, '..')];
+    if (isAllowedNavigationUrl(url, { allowedOrigins, allowedFileRoots })) return;
     event.preventDefault();
   });
 
@@ -288,10 +290,18 @@ ipcMain.handle('project:saveDialog', async (_evt, content: string, defaultName =
   });
   if (result.canceled || !result.filePath) return { saved: false };
   const targetDir = path.dirname(result.filePath);
-  addAuthorizedDir(targetDir);
-  await atomicWriteFile(result.filePath, String(content ?? ''), 0o600);
-  currentProjectRoot = targetDir;
-  return { saved: true, filePath: result.filePath };
+  const check = isAuthorizedPath(result.filePath, [targetDir], {
+    requireExists: false,
+    allowedExts: ['.json'],
+  });
+  if (!check.ok) {
+    return { saved: false, error: `SAVE_PATH_REJECTED: ${check.error}` };
+  }
+  const safeDir = path.dirname(check.realPath);
+  addAuthorizedDir(safeDir);
+  await atomicWriteFile(check.realPath, String(content ?? ''), 0o600);
+  currentProjectRoot = safeDir;
+  return { saved: true, filePath: check.realPath };
 });
 
 ipcMain.handle('project:openDialog', async () => {
@@ -301,11 +311,20 @@ ipcMain.handle('project:openDialog', async () => {
     filters: [{ name: 'ReelNode 项目文件', extensions: ['json'] }],
   });
   if (result.canceled || !result.filePaths[0]) return null;
-  const targetDir = path.dirname(result.filePaths[0]);
-  addAuthorizedDir(targetDir);
-  const content = await fs.readFile(result.filePaths[0], 'utf-8');
-  currentProjectRoot = targetDir;
-  return { filePath: result.filePaths[0], content };
+  const targetPath = result.filePaths[0];
+  const targetDir = path.dirname(targetPath);
+  const check = isAuthorizedPath(targetPath, [targetDir], {
+    requireExists: true,
+    allowedExts: ['.json'],
+  });
+  if (!check.ok) {
+    return { ok: false, error: `OPEN_PATH_REJECTED: ${check.error}` };
+  }
+  const safeDir = path.dirname(check.realPath);
+  addAuthorizedDir(safeDir);
+  const content = await fs.readFile(check.realPath, 'utf-8');
+  currentProjectRoot = safeDir;
+  return { filePath: check.realPath, content };
 });
 
 // IPC: FFmpeg 导出管线（仅接受结构化参数，禁止透传任意 args）

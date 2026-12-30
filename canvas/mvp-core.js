@@ -303,11 +303,85 @@ function buildHistorySnapshot() {
   });
 }
 
+let _historyBatchDepth = 0;
+let _historyBatchRecorded = false;
+
+function beginHistoryBatch() {
+  if (_historyBatchDepth === 0) _historyBatchRecorded = false;
+  _historyBatchDepth += 1;
+}
+
+function endHistoryBatch() {
+  if (_historyBatchDepth <= 0) {
+    _historyBatchDepth = 0;
+    _historyBatchRecorded = false;
+    return;
+  }
+  _historyBatchDepth -= 1;
+  if (_historyBatchDepth === 0) {
+    const recorded = _historyBatchRecorded;
+    _historyBatchRecorded = false;
+    if (recorded) saveLocal();
+  }
+}
+
+function withHistoryBatch(fn) {
+  beginHistoryBatch();
+  try {
+    return typeof fn === 'function' ? fn() : undefined;
+  } finally {
+    endHistoryBatch();
+  }
+}
+
 function pushHistory() {
+  if (_historyBatchDepth > 0) {
+    if (_historyBatchRecorded) return;
+    _historyBatchRecorded = true;
+    historyStack.push(buildHistorySnapshot());
+    if (historyStack.length > 40) historyStack.shift();
+    redoStack = [];
+    return;
+  }
   historyStack.push(buildHistorySnapshot());
   if (historyStack.length > 40) historyStack.shift();
   redoStack = [];
   saveLocal();
+}
+
+function formatAgentStatusLabel(status, percent) {
+  const raw = String(status == null ? '' : status).trim();
+  const key = raw.toLowerCase();
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (!key || key === 'pending') return '待领取';
+  if (key === 'claimed') return `已领取 · ${pct}%`;
+  if (key === 'in_progress') return `生成中 · ${pct}%`;
+  if (key === 'awaiting_review') return '待审片';
+  if (key === 'done' || key === 'approved' || key === 'completed') return '已入轨';
+  if (key === 'failed') return '失败';
+  if (key === 'rejected') return '已打回';
+  return `未知状态（${raw}）`;
+}
+
+function shouldCopyCanvasNodesOnCtrlC(selIds, winObj) {
+  try {
+    const w = winObj || (typeof window !== 'undefined' ? window : null);
+    if (w && typeof w.getSelection === 'function') {
+      const sel = w.getSelection();
+      const text = sel ? String(typeof sel.toString === 'function' ? sel.toString() : sel) : '';
+      if (text.length > 0) return false;
+    }
+  } catch { /* ignore */ }
+  return Boolean(selIds && selIds.size > 0);
+}
+
+if (typeof window !== 'undefined') {
+  window.beginHistoryBatch = beginHistoryBatch;
+  window.endHistoryBatch = endHistoryBatch;
+  window.withHistoryBatch = withHistoryBatch;
+  window.pushHistory = pushHistory;
+  window.formatAgentStatusLabel = formatAgentStatusLabel;
+  window.shouldCopyCanvasNodesOnCtrlC = shouldCopyCanvasNodesOnCtrlC;
 }
 
 function setSaveIndicatorState(kind, detail) {
@@ -362,6 +436,11 @@ function loadLocal() {
       if (Array.isArray(parsed.nodes) && parsed.nodes.length > 0) {
         state = Object.assign(state, parsed);
         if (!state.projectId) state.projectId = 'default';
+        try {
+          if (typeof window !== 'undefined' && window.ReelNodeEnvelope && typeof window.ReelNodeEnvelope.syncProjectId === 'function') {
+            window.ReelNodeEnvelope.syncProjectId(state.projectId);
+          }
+        } catch { /* ignore */ }
         return true;
       }
     }

@@ -219,7 +219,148 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function computeLockHash(input) {
+    var str = String(input == null ? '' : input).trim();
+    var hash = 0x811c9dc5;
+    for (var i = 0; i < str.length; i += 1) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  }
+
+  var PROTECTED_LOCK_BLOCK_RE = /\[\[(CHAR_LOCK|SCENE_LOCK|PROP_LOCK|IDENTITY_LOCK|OUTFIT|LIGHTING|STYLE_PACK)(?::([\s\S]*?))?\]\]/gi;
+
+  function findEnclosingLockBlock(source, start, end) {
+    var re = new RegExp(PROTECTED_LOCK_BLOCK_RE.source, PROTECTED_LOCK_BLOCK_RE.flags);
+    var m;
+    while ((m = re.exec(source)) !== null) {
+      var bStart = m.index;
+      var bEnd = bStart + m[0].length;
+      if (start >= bStart && end <= bEnd) {
+        return {
+          tag: m[1].toUpperCase(),
+          start: bStart,
+          end: bEnd,
+          block: m[0],
+          inner: m[2] || '',
+          innerStart: bStart + m[1].length + 3,
+        };
+      }
+      if (m.index === re.lastIndex) re.lastIndex += 1;
+    }
+    return null;
+  }
+
+  function parseCanonicalCharLock(inner, innerStart) {
+    var src = String(inner || '');
+    var baseOffset = typeof innerStart === 'number' ? innerStart : 0;
+    var segments = [];
+    var cursor = 0;
+    while (cursor <= src.length) {
+      var pipeIdx = src.indexOf('|', cursor);
+      var segEnd = pipeIdx === -1 ? src.length : pipeIdx;
+      var rawSeg = src.slice(cursor, segEnd);
+      var leadWs = rawSeg.match(/^\s*/)[0].length;
+      var trailWs = rawSeg.match(/\s*$/)[0].length;
+      var trimStart = cursor + leadWs;
+      var trimEnd = segEnd - trailWs;
+      if (trimEnd > trimStart) {
+        segments.push({
+          text: src.slice(trimStart, trimEnd),
+          start: baseOffset + trimStart,
+          end: baseOffset + trimEnd,
+        });
+      }
+      if (pipeIdx === -1) break;
+      cursor = pipeIdx + 1;
+    }
+    if (segments.length < 4) return null;
+    var name = segments[0].text;
+    var age = null;
+    var appearance = null;
+    var outfit = null;
+    var fp = null;
+    var spans = {};
+    for (var i = 1; i < segments.length; i += 1) {
+      var seg = segments[i];
+      var agePrefix = /^年龄\s*[:：]\s*/.exec(seg.text);
+      var appPrefix = /^外观\s*[:：]\s*/.exec(seg.text);
+      var outPrefix = /^服装\s*[:：]\s*/.exec(seg.text);
+      var fpPrefix = /^fp\s*=\s*/i.exec(seg.text);
+      if (agePrefix) {
+        age = seg.text.slice(agePrefix[0].length);
+        spans.age = { start: seg.start + agePrefix[0].length, end: seg.end, field: 'age' };
+      } else if (appPrefix) {
+        appearance = seg.text.slice(appPrefix[0].length);
+        spans.appearance = { start: seg.start + appPrefix[0].length, end: seg.end, field: 'appearance' };
+      } else if (outPrefix) {
+        outfit = seg.text.slice(outPrefix[0].length);
+        spans.outfit = { start: seg.start + outPrefix[0].length, end: seg.end, field: 'outfit' };
+      } else if (fpPrefix) {
+        fp = seg.text.slice(fpPrefix[0].length);
+      }
+    }
+    if (!name || age === null || appearance === null || outfit === null) return null;
+    return { name: name, age: age, appearance: appearance, outfit: outfit, fp: fp, spans: spans };
+  }
+
+  function replaceAtOffset(str, match, replacement, offset) {
+    var src = String(str == null ? '' : str);
+    if (typeof offset !== 'number' || offset < 0 || offset + match.length > src.length) return src;
+    if (src.slice(offset, offset + match.length) !== match) return src;
+    var after = src.slice(offset + match.length);
+    var eff = (replacement === '少年' && after.indexOf('少年') === 0) ? '' : replacement;
+    return src.slice(0, offset) + eff + after;
+  }
+
+  function collectCharacterCards(options) {
+    var opts = options || {};
+    if (Array.isArray(opts.characters)) {
+      return opts.characters.map(function (c) { return c && typeof c === 'object' ? Object.assign({}, c) : c; });
+    }
+    if (Array.isArray(opts.characterCards)) {
+      return opts.characterCards.map(function (c) { return c && typeof c === 'object' ? Object.assign({}, c) : c; });
+    }
+    if (opts.characterCard && typeof opts.characterCard === 'object') {
+      return [Object.assign({}, opts.characterCard)];
+    }
+    return null;
+  }
+
+  function findMatchingCard(cards, name) {
+    var norm = String(name || '').trim().toLowerCase();
+    for (var i = 0; i < cards.length; i += 1) {
+      var c = cards[i];
+      if (!c || typeof c !== 'object') continue;
+      var cands = [c.name, c.characterId, c.id, c.slotTag, c.data && c.data.name, c.data && c.data.slotTag];
+      for (var j = 0; j < cands.length; j += 1) {
+        if (cands[j] && String(cands[j]).trim().toLowerCase() === norm) return i;
+      }
+    }
+    return -1;
+  }
+
+  function findExactFieldMatch(parsed, target) {
+    if (!parsed || !parsed.spans || !target) return null;
+    var fields = ['age', 'appearance', 'outfit'];
+    for (var i = 0; i < fields.length; i += 1) {
+      var field = fields[i];
+      var span = parsed.spans[field];
+      if (!span) continue;
+      if (target.start >= span.start && target.end <= span.end) {
+        var localStart = target.start - span.start;
+        var localEnd = target.end - span.start;
+        if (parsed[field].slice(localStart, localEnd) === target.match) {
+          return { field: field, localStart: localStart, localEnd: localEnd, originalFieldValue: parsed[field] };
+        }
+      }
+    }
+    return null;
   }
 
   function buildMetadataMask(text) {
@@ -299,6 +440,12 @@
     var originalText = typeof inputText === 'string' ? inputText : String(inputText || '');
     var ignored = ignoredSet || new Set();
     var metadataRanges = buildMetadataMask(originalText);
+    var dialogueRanges = [];
+    var dqRe = /[“「『"]([^”」』"\n]*)[”」』"]/g;
+    var dm;
+    while ((dm = dqRe.exec(originalText)) !== null) {
+      dialogueRanges.push({ start: dm.index, end: dm.index + dm[0].length });
+    }
     var rawMatches = [];
 
     for (var r = 0; r < RULES.length; r += 1) {
@@ -313,7 +460,9 @@
           re.lastIndex += 1;
           continue;
         }
-        if (rule.scanScope !== 'prompt_all' && overlapsRange(start, end, metadataRanges)) continue;
+        var inMeta = overlapsRange(start, end, metadataRanges);
+        if (rule.scanScope !== 'prompt_all' && inMeta) continue;
+        var inDialogue = overlapsRange(start, end, dialogueRanges);
         rawMatches.push({
           ruleId: rule.ruleId,
           category: rule.category,
@@ -326,6 +475,9 @@
           reason: rule.reason,
           suggestion: rule.suggestion,
           preserveNote: rule.preserveNote,
+          inMetadata: inMeta,
+          inDialogue: inDialogue,
+          autoRewriteAllowed: !inDialogue,
         });
         if (m.index === re.lastIndex) re.lastIndex += 1;
       }
@@ -364,36 +516,202 @@
     };
   }
 
-  function applyOne(text, finding) {
+  function applyCharLockRewriteBatch(source, lockBlock, targetFindings, options) {
+    var opts = options || {};
+    if (lockBlock.tag !== 'CHAR_LOCK') {
+      return {
+        text: source,
+        applied: false,
+        reason: 'lock_block_requires_card_update',
+        lockType: lockBlock.tag,
+        message: '检测到敏感词位于 ' + lockBlock.tag + ' 锁定块内：请先修改对应来源数据并重新生成 ' + lockBlock.tag + '，禁止直接改写锁定块正文导致指纹漂移。',
+      };
+    }
+    var blockMsg = '检测到敏感词位于 CHAR_LOCK 锁定块内：请先修改角色卡年龄/外观字段并重新生成 CHAR_LOCK，或在调用改写时传入 options.characterCard / options.characters 以联动更新角色卡并重算 lockHash。';
+    if (opts.allowCharLockRewrite === false) {
+      return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: blockMsg };
+    }
+    var parsed = parseCanonicalCharLock(lockBlock.inner, lockBlock.innerStart);
+    var cards = collectCharacterCards(opts);
+    if (!parsed || !cards || cards.length === 0) {
+      return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: blockMsg };
+    }
+    var cardIdx = findMatchingCard(cards, parsed.name);
+    if (cardIdx < 0) {
+      return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: '未找到角色「' + parsed.name + '」对应角色卡：' + blockMsg };
+    }
+
+    var origFields = { age: parsed.age, appearance: parsed.appearance, outfit: parsed.outfit };
+    var nextFields = { age: parsed.age, appearance: parsed.appearance, outfit: parsed.outfit };
+    var nextCard = Object.assign({}, cards[cardIdx]);
+    var ordered = targetFindings.slice().sort(function (a, b) { return b.start - a.start; });
+    var appliedIds = [];
+    for (var i = 0; i < ordered.length; i += 1) {
+      var target = ordered[i];
+      var replacement = typeof target.suggestion === 'string' ? target.suggestion : '';
+      if (!replacement) continue;
+      var located = findExactFieldMatch(parsed, target);
+      if (!located) continue;
+      var before = nextFields[located.field];
+      var after = replaceAtOffset(before, target.match, replacement, located.localStart);
+      if (after !== before) {
+        nextFields[located.field] = after;
+        if (target.id) appliedIds.push(target.id);
+      }
+    }
+    if (appliedIds.length === 0) {
+      return { text: source, applied: false, reason: 'char_lock_requires_card_update', lockType: 'CHAR_LOCK', message: blockMsg };
+    }
+
+    if (nextCard.data && typeof nextCard.data === 'object') {
+      nextCard.data = Object.assign({}, nextCard.data);
+      if (nextFields.age !== origFields.age) nextCard.data.age = nextFields.age;
+      if (nextFields.appearance !== origFields.appearance) nextCard.data.appearance = nextFields.appearance;
+      if (nextFields.outfit !== origFields.outfit) nextCard.data.outfit = nextFields.outfit;
+    } else {
+      if (nextFields.age !== origFields.age) nextCard.age = nextFields.age;
+      if (nextFields.appearance !== origFields.appearance) nextCard.appearance = nextFields.appearance;
+      if (nextFields.outfit !== origFields.outfit) nextCard.outfit = nextFields.outfit;
+    }
+
+    var canonical = 'CHAR|' + parsed.name + '|age=' + nextFields.age + '|appearance=' + nextFields.appearance + '|outfit=' + nextFields.outfit;
+    var nextLockHash = computeLockHash(canonical);
+    var nextBlock = '[[CHAR_LOCK: ' + parsed.name + ' | 年龄:' + (nextFields.age || '待填') + ' | 外观:' + (nextFields.appearance || '待填') + ' | 服装:' + (nextFields.outfit || '待填') + ' | fp=' + nextLockHash + ']]';
+    nextCard.lockHash = nextLockHash;
+    cards[cardIdx] = nextCard;
+
+    var nextText = source.slice(0, lockBlock.start) + nextBlock + source.slice(lockBlock.end);
+    return {
+      text: nextText,
+      applied: true,
+      appliedIds: appliedIds,
+      lockHashRecomputed: true,
+      oldLockHash: parsed.fp || null,
+      lockHash: nextLockHash,
+      updatedBlock: nextBlock,
+      updatedCharacterCard: nextCard,
+      updatedCharacters: cards,
+      syncedCharacterNames: [parsed.name],
+    };
+  }
+
+  function applyOne(text, finding, options) {
     if (!finding || typeof finding.start !== 'number' || typeof finding.end !== 'number') {
-      return { text: text, applied: false };
+      return { text: text, applied: false, reason: 'finding_not_found' };
+    }
+    if (finding.autoRewriteAllowed === false) {
+      return { text: text, applied: false, reason: 'dialogue_verbatim_protected' };
+    }
+    if (!finding.suggestion || typeof finding.suggestion !== 'string') {
+      return { text: text, applied: false, reason: 'empty_suggestion' };
     }
     if (text.slice(finding.start, finding.end) !== finding.match) {
-      return { text: text, applied: false };
+      return { text: text, applied: false, reason: 'offset_mismatch' };
+    }
+    var enclosing = findEnclosingLockBlock(text, finding.start, finding.end);
+    if (enclosing) {
+      return applyCharLockRewriteBatch(text, enclosing, [finding], options);
     }
     return {
       text: text.slice(0, finding.start) + finding.suggestion + text.slice(finding.end),
       applied: true,
+      findingId: finding.id || null,
     };
   }
 
-  function applyAll(text, findings) {
+  function applyAll(text, findings, options) {
     var candidates = (findings || [])
-      .filter(function (f) { return f && !f.ignored && f.suggestion; })
+      .filter(function (f) { return f && !f.ignored && f.autoRewriteAllowed !== false && f.suggestion; })
       .slice()
       .sort(function (a, b) { return b.start - a.start; });
-    var next = text;
-    var lastStart = Infinity;
-    var count = 0;
+    var lockGroups = {};
+    var ops = [];
     for (var i = 0; i < candidates.length; i += 1) {
       var f = candidates[i];
-      if (f.end > lastStart) continue;
-      if (next.slice(f.start, f.end) !== f.match) continue;
-      next = next.slice(0, f.start) + f.suggestion + next.slice(f.end);
-      lastStart = f.start;
-      count += 1;
+      if (text.slice(f.start, f.end) !== f.match) continue;
+      var enc = findEnclosingLockBlock(text, f.start, f.end);
+      if (enc) {
+        var key = String(enc.start);
+        if (!lockGroups[key]) {
+          lockGroups[key] = { kind: 'lock', start: enc.start, end: enc.end, block: enc, findings: [] };
+          ops.push(lockGroups[key]);
+        }
+        lockGroups[key].findings.push(f);
+      } else {
+        ops.push({ kind: 'body', start: f.start, end: f.end, finding: f });
+      }
     }
-    return { text: next, appliedCount: count };
+    ops.sort(function (a, b) { return b.start - a.start; });
+
+    var next = text;
+    var lastStart = Infinity;
+    var appliedIds = [];
+    var blockedFindings = [];
+    var skippedCount = 0;
+    var lockHashRecomputed = false;
+    var currentCards = collectCharacterCards(options);
+    var syncedCharacterNames = [];
+
+    for (var j = 0; j < ops.length; j += 1) {
+      var op = ops[j];
+      if (op.end > lastStart) {
+        skippedCount += op.kind === 'lock' ? op.findings.length : 1;
+        continue;
+      }
+      if (op.kind === 'lock') {
+        var lockOpts = Object.assign({}, options || {});
+        if (currentCards) lockOpts.characters = currentCards;
+        var lockRes = applyCharLockRewriteBatch(next, op.block, op.findings, lockOpts);
+        if (!lockRes || !lockRes.applied) {
+          skippedCount += op.findings.length;
+          for (var k = 0; k < op.findings.length; k += 1) {
+            var bf = op.findings[k];
+            blockedFindings.push({
+              id: bf.id || null,
+              ruleId: bf.ruleId || null,
+              lockType: (lockRes && lockRes.lockType) || op.block.tag,
+              reason: (lockRes && lockRes.reason) || 'lock_block_requires_card_update',
+              message: (lockRes && lockRes.message) || '请先修改对应锁块来源数据再重锁',
+            });
+          }
+          continue;
+        }
+        next = lockRes.text;
+        currentCards = lockRes.updatedCharacters;
+        lockHashRecomputed = true;
+        if (lockRes.syncedCharacterNames) {
+          for (var s = 0; s < lockRes.syncedCharacterNames.length; s += 1) {
+            if (syncedCharacterNames.indexOf(lockRes.syncedCharacterNames[s]) === -1) {
+              syncedCharacterNames.push(lockRes.syncedCharacterNames[s]);
+            }
+          }
+        }
+        if (lockRes.appliedIds) appliedIds = appliedIds.concat(lockRes.appliedIds);
+        lastStart = op.start;
+      } else {
+        var bf2 = op.finding;
+        if (next.slice(bf2.start, bf2.end) !== bf2.match) {
+          skippedCount += 1;
+          continue;
+        }
+        next = next.slice(0, bf2.start) + bf2.suggestion + next.slice(bf2.end);
+        lastStart = bf2.start;
+        if (bf2.id) appliedIds.push(bf2.id);
+      }
+    }
+    var out = {
+      text: next,
+      appliedCount: appliedIds.length,
+      appliedIds: appliedIds,
+      skippedCount: skippedCount,
+      blockedFindings: blockedFindings,
+      lockHashRecomputed: lockHashRecomputed,
+    };
+    if (currentCards && lockHashRecomputed) {
+      out.updatedCharacters = currentCards;
+      out.syncedCharacterNames = syncedCharacterNames;
+    }
+    return out;
   }
 
   function buildModalMarkup() {
@@ -432,7 +750,7 @@
       + '    </div>'
       + '  </div>'
       + '  <div class="sr-footer">'
-      + '    <span class="sr-note">已自动跳过 [[CHAR_LOCK]] / [[SCENE_LOCK]] / [[IDENTITY_LOCK]] / [[OUTFIT]] / [[LIGHTING]] / [[STYLE_PACK]] 元数据块</span>'
+      + '    <span class="sr-note">常规规则跳过 [[CHAR_LOCK]]/[[SCENE_LOCK]]/[[PROP_LOCK]]/[[IDENTITY_LOCK]]/[[OUTFIT]] 等元数据块；未成年岁数/赤裸等高敏规则同步检测锁块并默认阻断改写（仅 CHAR_LOCK 可联动角色卡重算 lockHash），台词原文受保护不自动改写</span>'
       + '    <div style="display:flex;gap:8px;">'
       + '      <button type="button" class="sr-btn" id="srBtnCopy">复制当前文本</button>'
       + '      <button type="button" class="sr-btn" id="srBtnDone">完成</button>'
@@ -504,7 +822,7 @@
         + '      <span style="color:#64748b;">偏移 ' + f.start + '–' + f.end + '</span>'
         + '    </div>'
         + '    <div style="display:flex;gap:6px;">'
-        + '      <button type="button" class="sr-btn sr-btn-apply sr-btn-xs" data-sr-action="apply" data-finding-id="' + escHtml(f.id) + '"' + (f.ignored ? ' disabled' : '') + '>采用此改写</button>'
+        + '      <button type="button" class="sr-btn sr-btn-apply sr-btn-xs" data-sr-action="apply" data-finding-id="' + escHtml(f.id) + '"' + ((f.ignored || f.autoRewriteAllowed === false) ? ' disabled' : '') + '>' + (f.autoRewriteAllowed === false ? '对白受保护' : '采用此改写') + '</button>'
         + '      <button type="button" class="sr-btn sr-btn-xs" data-sr-action="toggle-ignore" data-finding-id="' + escHtml(f.id) + '">' + (f.ignored ? '取消忽略' : '忽略') + '</button>'
         + '    </div>'
         + '  </div>'
@@ -734,16 +1052,16 @@
     }
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
-
-  window.ReelNodeSensitiveRewrite = {
+  var api = {
     openModal: openModal,
     closeModal: closeModal,
     detectSensitivePhrases: detectSensitivePhrases,
+    applyOne: applyOne,
+    applyAll: applyAll,
+    applyRewriteSuggestion: applyOne,
+    applyAllRewriteSuggestions: applyAll,
+    escHtml: escHtml,
+    computeLockHash: computeLockHash,
     DEMO_SAMPLE: DEMO_SAMPLE,
     getState: function () {
       return {
@@ -755,4 +1073,19 @@
       };
     },
   };
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.ReelNodeSensitiveRewrite = api;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
 })();

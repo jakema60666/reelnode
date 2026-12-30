@@ -332,7 +332,8 @@ test('R86 P0-3.3: webBridge deduplicates (targetId, inputHash) dispatches withou
           protocol: 'web_bridge',
           basisHash: j.basisHash,
           references: [],
-          params: {},
+          // Contract updated (R101): dispatch inputHash binds expectedExt (omni-flow-web defaultExt=mp4) and cameraSpecs via buildBridgeDispatchParams.
+          params: { expectedExt: 'mp4', cameraSpecs: '' },
         }),
         basisHash: j.basisHash,
         model: j.providerId,

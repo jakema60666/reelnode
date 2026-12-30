@@ -6,6 +6,8 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
+  - reelnode-mvp.html
+  - canvas/**/*
   - package.json
 asarUnpack:
   - node_modules/ffmpeg-static/**

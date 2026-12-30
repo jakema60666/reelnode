@@ -274,9 +274,12 @@ describe('P1 Executor Protocol — Lease, Heartbeat, Complete, Fail & Resume', (
       assert.equal(res.task.needsHuman, false);
       assert.equal(res.resumeFrom.lastCompletedStep, 'step_1_prep');
 
-      // Release lease keeps checkpoint too
+      // Release lease keeps checkpoint too (and requires valid leaseToken fail-closed)
       const c4 = claimQueueTask(dir, { taskId, executorId: 'w4', now: '2026-12-26T02:01:06.000Z' });
-      const rel = releaseQueueTaskLease(dir, taskId, { executorId: 'w4', reason: 'worker shutdown' });
+      const relNoToken = releaseQueueTaskLease(dir, taskId, { executorId: 'w4', reason: 'missing token' });
+      assert.equal(relNoToken.ok, false);
+      assert.equal(relNoToken.error, 'LEASE_TOKEN_REQUIRED');
+      const rel = releaseQueueTaskLease(dir, taskId, { executorId: 'w4', leaseToken: c4.leaseToken, reason: 'worker shutdown' });
       assert.equal(rel.ok, true);
       assert.equal(rel.task.status, 'queued');
       assert.equal(rel.resumeFrom.lastCompletedStep, 'step_1_prep');

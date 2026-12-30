@@ -86,45 +86,60 @@
     if (!hasClipboardNodes() || typeof state === 'undefined') return { ok: false, nodes: [], edges: [] };
     const options = opts && typeof opts === 'object' ? opts : {};
     const offset = Number.isFinite(Number(options.offset)) ? Number(options.offset) : CLIPBOARD_OFFSET;
-    if (typeof global.pushHistory === 'function') global.pushHistory();
+    const hasWorldTarget = Number.isFinite(Number(options.worldX)) && Number.isFinite(Number(options.worldY));
+    const minSrcX = hasWorldTarget ? Math.min(..._clipboard.nodes.map((n) => Number(n.x) || 0)) : 0;
+    const minSrcY = hasWorldTarget ? Math.min(..._clipboard.nodes.map((n) => Number(n.y) || 0)) : 0;
     const idMap = new Map();
     const createdNodes = [];
     const createdEdges = [];
     const nextSel = new Set();
 
-    _clipboard.nodes.forEach((src) => {
-      const nid = typeof global.uid === 'function' ? global.uid(`n_${src.type}`) : `n_${src.type}_${++state.nextId}`;
-      idMap.set(String(src.id), nid);
-      const clone = JSON.parse(JSON.stringify(src));
-      clone.id = nid;
-      clone.x = Math.round((Number(src.x) || 0) + offset);
-      clone.y = Math.round((Number(src.y) || 0) + offset);
-      clone.title = `${src.title || src.type} 副本`;
-      if (clone.data && typeof clone.data === 'object') {
-        delete clone.data.agentStatus;
-        delete clone.data.agentPercent;
-        delete clone.data.agentMessage;
+    const doPaste = () => {
+      if (typeof global.pushHistory === 'function') global.pushHistory();
+      _clipboard.nodes.forEach((src) => {
+        const nid = typeof global.uid === 'function' ? global.uid(`n_${src.type}`) : `n_${src.type}_${++state.nextId}`;
+        idMap.set(String(src.id), nid);
+        const clone = JSON.parse(JSON.stringify(src));
+        clone.id = nid;
+        if (hasWorldTarget) {
+          clone.x = Math.round(Number(options.worldX) + ((Number(src.x) || 0) - minSrcX));
+          clone.y = Math.round(Number(options.worldY) + ((Number(src.y) || 0) - minSrcY));
+        } else {
+          clone.x = Math.round((Number(src.x) || 0) + offset);
+          clone.y = Math.round((Number(src.y) || 0) + offset);
+        }
+        clone.title = `${src.title || src.type} 副本`;
+        if (clone.data && typeof clone.data === 'object') {
+          delete clone.data.agentStatus;
+          delete clone.data.agentPercent;
+          delete clone.data.agentMessage;
+        }
+        state.nodes.push(clone);
+        createdNodes.push(clone);
+        nextSel.add(nid);
+      });
+
+      _clipboard.edges.forEach((ed) => {
+        const nf = idMap.get(String(ed.from));
+        const nt = idMap.get(String(ed.to));
+        if (!nf || !nt) return;
+        const eid = typeof global.uid === 'function' ? global.uid('e') : `e_${++state.nextId}`;
+        const newEdge = { id: eid, from: nf, to: nt };
+        state.edges.push(newEdge);
+        createdEdges.push(newEdge);
+      });
+
+      // Update clipboard origin offsets so repeated Ctrl+V cascades neatly
+      if (!hasWorldTarget) {
+        _clipboard.nodes.forEach((n) => {
+          n.x = Math.round((Number(n.x) || 0) + offset);
+          n.y = Math.round((Number(n.y) || 0) + offset);
+        });
       }
-      state.nodes.push(clone);
-      createdNodes.push(clone);
-      nextSel.add(nid);
-    });
+    };
 
-    _clipboard.edges.forEach((ed) => {
-      const nf = idMap.get(String(ed.from));
-      const nt = idMap.get(String(ed.to));
-      if (!nf || !nt) return;
-      const eid = typeof global.uid === 'function' ? global.uid('e') : `e_${++state.nextId}`;
-      const newEdge = { id: eid, from: nf, to: nt };
-      state.edges.push(newEdge);
-      createdEdges.push(newEdge);
-    });
-
-    // Update clipboard origin offsets so repeated Ctrl+V cascades neatly
-    _clipboard.nodes.forEach((n) => {
-      n.x = Math.round((Number(n.x) || 0) + offset);
-      n.y = Math.round((Number(n.y) || 0) + offset);
-    });
+    if (typeof global.withHistoryBatch === 'function') global.withHistoryBatch(doPaste);
+    else doPaste();
 
     selectedIds = nextSel;
     if (typeof global.syncTimelineFromGraph === 'function') global.syncTimelineFromGraph(true);
@@ -295,7 +310,10 @@
       items.push({ label: '新增角色卡', action: () => global.addNode && global.addNode('character_card') });
       items.push({ label: '新增场景卡', action: () => global.addNode && global.addNode('scene_card') });
       items.push({ sep: true });
-      items.push({ label: '粘贴节点 (Ctrl+V)', disabled: !hasClipboardNodes(), action: () => pasteNodesFromClipboard() });
+      const pasteOpts = (typeof global.screenToWorld === 'function')
+        ? (() => { const pt = global.screenToWorld(clientX, clientY); return pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? { worldX: pt.x, worldY: pt.y } : undefined; })()
+        : undefined;
+      items.push({ label: '粘贴节点 (Ctrl+V)', disabled: !hasClipboardNodes(), action: () => pasteNodesFromClipboard(pasteOpts) });
       items.push({ label: '撤销 (Ctrl+Z)', action: () => global.undo && global.undo() });
       items.push({ label: '重做 (Ctrl+Y)', action: () => global.redo && global.redo() });
       items.push({ label: '适应视图 (Ctrl+0)', action: () => global.fitCanvasView && global.fitCanvasView() });
@@ -317,7 +335,11 @@
       items.push({ sep: true });
       items.push({ label: '复制选中 (Ctrl+C)', action: () => copySelectedNodesToClipboard() });
       items.push({ label: '创建副本 (Ctrl+D)', action: () => global.duplicateSelected && global.duplicateSelected() });
-      items.push({ label: '删除选中', danger: true, action: () => Array.from(selectedIds).forEach((id) => global.deleteNode && global.deleteNode(id)) });
+      items.push({ label: '删除选中', danger: true, action: () => {
+        const runBulkDel = () => Array.from(selectedIds).forEach((id) => global.deleteNode && global.deleteNode(id));
+        if (typeof global.withHistoryBatch === 'function') global.withHistoryBatch(runBulkDel);
+        else runBulkDel();
+      } });
     }
 
     const menu = document.createElement('div');
@@ -591,6 +613,34 @@
       }
     }
 
+    // Equal spacing detection (vertical column with overlapping X bands)
+    const snappedTop = pTop + (bestDy ? bestDy.diff : 0);
+    const snappedBottom = snappedTop + pSize.h;
+    const sameCol = others
+      .filter((o) => {
+        const os = getNodeSize(o);
+        return !(o.x + os.w < pLeft || o.x > pRight);
+      })
+      .map((o) => ({ node: o, size: getNodeSize(o) }))
+      .sort((a, b) => a.node.y - b.node.y);
+
+    for (let i = 0; i < sameCol.length - 1; i += 1) {
+      const top = sameCol[i];
+      const bot = sameCol[i + 1];
+      const vGap = bot.node.y - (top.node.y + top.size.h);
+      if (vGap <= 12) continue;
+      const gapBelow = snappedTop - (bot.node.y + bot.size.h);
+      if (Math.abs(gapBelow - vGap) <= EQUAL_GAP_TOLERANCE_PX) {
+        spacings.push({ axis: 'v', x: pCx, y1: top.node.y + top.size.h, y2: bot.node.y, gap: Math.round(vGap) });
+        spacings.push({ axis: 'v', x: pCx, y1: bot.node.y + bot.size.h, y2: snappedTop, gap: Math.round(gapBelow) });
+      }
+      const gapAbove = top.node.y - snappedBottom;
+      if (Math.abs(gapAbove - vGap) <= EQUAL_GAP_TOLERANCE_PX) {
+        spacings.push({ axis: 'v', x: pCx, y1: snappedBottom, y2: top.node.y, gap: Math.round(gapAbove) });
+        spacings.push({ axis: 'v', x: pCx, y1: top.node.y + top.size.h, y2: bot.node.y, gap: Math.round(vGap) });
+      }
+    }
+
     return {
       dx: bestDx ? bestDx.diff : 0,
       dy: bestDy ? bestDy.diff : 0,
@@ -611,7 +661,10 @@
       ? `<div class="rn-guide-line rn-guide-v" style="left:${l.pos}px;top:${l.start}px;height:${Math.max(40, l.end - l.start)}px;"></div>`
       : `<div class="rn-guide-line rn-guide-h" style="top:${l.pos}px;left:${l.start}px;width:${Math.max(40, l.end - l.start)}px;"></div>`
     ).join('');
-    const spaceHtml = res.spacings.map((s) => `<div class="rn-spacing-badge" style="left:${Math.round((s.x1 + s.x2) / 2)}px;top:${Math.round(s.y - 12)}px;">↔ ${s.gap}px</div>`).join('');
+    const spaceHtml = res.spacings.map((s) => (s.axis === 'v'
+      ? `<div class="rn-spacing-badge" style="left:${Math.round(s.x - 20)}px;top:${Math.round((s.y1 + s.y2) / 2 - 10)}px;">↕ ${s.gap}px</div>`
+      : `<div class="rn-spacing-badge" style="left:${Math.round((s.x1 + s.x2) / 2)}px;top:${Math.round(s.y - 12)}px;">↔ ${s.gap}px</div>`
+    )).join('');
     layer.innerHTML = lineHtml + spaceHtml;
     return res;
   }
@@ -645,7 +698,7 @@
       if (!isImeEvent(e)) return;
       const t = e.target;
       if (t && t.closest && t.closest('.modal-backdrop, .rn-search-modal, [role="dialog"], .mob-action-sheet, .queue-drawer')) {
-        if (e.key === 'Enter' || e.key === 'Escape') {
+        if (e.key === 'Enter' || e.key === 'Escape' || e.key === ' ' || e.code === 'Space') {
           e.stopPropagation();
         }
       }

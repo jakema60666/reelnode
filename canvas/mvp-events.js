@@ -820,12 +820,11 @@ function ensureArchiveButtons() {
         renderAll();
       }
     } else       if (mode === 'webbridge' && wbDraft) {
-      if (!Array.isArray(imgNode.data.takes)) imgNode.data.takes = [];
-      const tid = `take_${wbDraft.jid}`;
-      imgNode.data.takes.push({ id: tid, label: '网页成片(演示)', source: 'WEB_BRIDGE', filename: wbDraft.expectedFile, seed: tid });
-      imgNode.data.activeTakeId = tid;
-      imgNode.data.generated = true;
-      logActivity(`已完成交接并模拟收片：${wbDraft.expectedFile}`);
+      const demoMsg = `[仅测试·模拟] 未执行真实收片，节点数据未变更：${wbDraft.expectedFile}（请将真实成片放入 Watch Folder 或通过后端桥接回传）`;
+      logActivity(demoMsg, 'info');
+      toast(demoMsg);
+      document.getElementById('r3Modal').classList.remove('open');
+      return;
     } else if (mode === 'director3d') {
       const mm = Math.round(18 / Math.tan(d3State.fovDeg * Math.PI / 360));
       imgNode.data.directorFrame = d3LastDataUrl;
@@ -987,7 +986,10 @@ function ensureArchiveButtons() {
       e.preventDefault();
       if (typeof window.openNodeSearchModal === 'function') window.openNodeSearchModal();
     } else if (mod && lowerKey === 'c') {
-      if (selectedIds.size > 0 && typeof window.copySelectedNodesToClipboard === 'function') {
+      const canCopyNodes = (typeof shouldCopyCanvasNodesOnCtrlC === 'function')
+        ? shouldCopyCanvasNodesOnCtrlC(selectedIds, typeof window !== 'undefined' ? window : null)
+        : (selectedIds.size > 0);
+      if (canCopyNodes && typeof window.copySelectedNodesToClipboard === 'function') {
         e.preventDefault();
         window.copySelectedNodesToClipboard();
       }
@@ -1052,12 +1054,16 @@ function ensureArchiveButtons() {
                 ? protectedEntries[0].g.confirmMessage
                 : `选中的 ${protectedEntries.length} 个节点处于运行中/待审片状态（${names}${protectedEntries.length > 5 ? ' 等' : ''}）。\n确定强制删除这 ${protectedEntries.length} 个受保护节点吗？`;
               if (confirmFn(msg)) {
-                protectedEntries.forEach(({ id }) => deleteNode(id, { force: true, confirm: () => true }));
+                const runForceDel = () => protectedEntries.forEach(({ id }) => deleteNode(id, { force: true, confirm: () => true }));
+                if (typeof withHistoryBatch === 'function') withHistoryBatch(runForceDel);
+                else runForceDel();
               }
             }
           }
         }
-        deletable.forEach(id => deleteNode(id));
+        const runBulkDel = () => deletable.forEach(id => deleteNode(id));
+        if (typeof withHistoryBatch === 'function') withHistoryBatch(runBulkDel);
+        else runBulkDel();
       }
     }
   });
@@ -1115,6 +1121,12 @@ function renderAgentConsole() {
   `).join('');
 }
 
+// In-memory only review credentials (never persisted to localStorage)
+const _reviewCredentials = {
+  confirmation: '',
+  reviewToken: '',
+};
+
 function injectInspectorReviewCard() {
   if (activeInspTab !== 'props') return;
   const body = document.getElementById('inspectorBody');
@@ -1124,7 +1136,19 @@ function injectInspectorReviewCard() {
   sel.data = sel.data || {};
   const st = sel.data.agentStatus || 'pending';
   const pct = Math.max(0, Math.min(100, Number(sel.data.agentPercent || 0)));
-  const stLabel = st === 'pending' ? '待领取' : (st === 'claimed' || st === 'in_progress') ? `Muse 生成中 · ${pct}%` : st === 'awaiting_review' ? '待审片' : '已入轨';
+  const stLabel = typeof formatAgentStatusLabel === 'function'
+    ? formatAgentStatusLabel(st, pct)
+    : (() => {
+        const key = String(st).trim().toLowerCase();
+        if (key === 'pending') return '待领取';
+        if (key === 'claimed') return `已领取 · ${pct}%`;
+        if (key === 'in_progress') return `生成中 · ${pct}%`;
+        if (key === 'awaiting_review') return '待审片';
+        if (key === 'done' || key === 'approved' || key === 'completed') return '已入轨';
+        if (key === 'failed') return '失败';
+        if (key === 'rejected') return '已打回';
+        return `未知状态（${st}）`;
+      })();
   const card = document.createElement('div');
   card.className = 'insp-card';
   card.id = 'agentGateCard';
@@ -1141,6 +1165,8 @@ function injectInspectorReviewCard() {
     ${st === 'awaiting_review' ? `
       <div class="agent-review-box">
         <input class="input" id="agentReviewFeedback" placeholder="审片意见（打回重做时必填或选填）">
+        <input class="input" id="agentHumanConfirmation" type="password" autocomplete="off" placeholder="人工确认码（仅存内存，不落盘）">
+        <input class="input" id="agentHumanReviewToken" type="password" autocomplete="off" placeholder="审片 token（仅存内存，不落盘）">
         <div style="display:flex;gap:6px;">
           <button class="btn btn-sm btn-primary" id="btnAgentApprove" type="button">通过</button>
           <button class="btn btn-sm" id="btnAgentReject" type="button">打回重做</button>
@@ -1149,6 +1175,20 @@ function injectInspectorReviewCard() {
     ` : ''}
   `;
   body.prepend(card);
+  const confirmInp = card.querySelector('#agentHumanConfirmation');
+  const tokenInp = card.querySelector('#agentHumanReviewToken');
+  if (confirmInp) {
+    if (_reviewCredentials.confirmation) confirmInp.value = _reviewCredentials.confirmation;
+    confirmInp.addEventListener('input', (e) => {
+      _reviewCredentials.confirmation = String(e.target.value || '');
+    });
+  }
+  if (tokenInp) {
+    if (_reviewCredentials.reviewToken) tokenInp.value = _reviewCredentials.reviewToken;
+    tokenInp.addEventListener('input', (e) => {
+      _reviewCredentials.reviewToken = String(e.target.value || '');
+    });
+  }
   card.querySelector('#chkRequireReview').addEventListener('change', (e) => {
     sel.data.requireReview = Boolean(e.target.checked);
     saveLocal();
@@ -1157,6 +1197,12 @@ function injectInspectorReviewCard() {
   });
   const submitReviewDecision = async (decision) => {
     const fb = (card.querySelector('#agentReviewFeedback')?.value || '').trim();
+    const confirmInputEl = card.querySelector('#agentHumanConfirmation');
+    const tokenInputEl = card.querySelector('#agentHumanReviewToken');
+    const humanConfirmation = String((confirmInputEl ? confirmInputEl.value : _reviewCredentials.confirmation) || '').trim();
+    const humanReviewToken = String((tokenInputEl ? tokenInputEl.value : _reviewCredentials.reviewToken) || '').trim();
+    _reviewCredentials.confirmation = humanConfirmation;
+    _reviewCredentials.reviewToken = humanReviewToken;
     const label = decision === 'approve' ? '通过' : '打回重做';
     const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
       ? window.confirm.bind(window)
@@ -1188,6 +1234,11 @@ function injectInspectorReviewCard() {
       reviewerId: 'human-user',
       reviewerType: 'human',
     };
+    const headers = {
+      'Content-Type': 'application/json',
+    };
+    if (humanConfirmation) headers['x-reelnode-human-confirmation'] = humanConfirmation;
+    if (humanReviewToken) headers['x-reelnode-human-review-token'] = humanReviewToken;
     const btnAppEl = card.querySelector('#btnAgentApprove');
     const btnRejEl = card.querySelector('#btnAgentReject');
     if (btnAppEl) btnAppEl.disabled = true;
@@ -1195,19 +1246,23 @@ function injectInspectorReviewCard() {
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-ReelNode-Review-Intent': 'human-decision',
-        },
+        headers,
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) {
-        const errMsg = data.message || data.error || `HTTP ${res.status}`;
+        const errCode = String(data.error || data.code || '');
+        const isHumanProofErr = res.status === 403 && (errCode === 'HUMAN_PROOF_REQUIRED' || !errCode || /HUMAN_PROOF_REQUIRED/i.test(String(data.message || '')));
+        const errMsg = isHumanProofErr
+          ? '需填写人工确认码或审片 token 后重试'
+          : (data.message || data.error || `HTTP ${res.status}`);
         toast(`⚠ 审片${label}失败：${errMsg}`);
         if (typeof logActivity === 'function') logActivity(`审片${label}失败 [${sel.id}]：${errMsg}`, 'err');
         pushAgentEvent('agent.review_error', sel.id, `后端拒绝${label}：${errMsg}`, sel.data.agentPercent || 0);
-        return { ok: false, error: errMsg, status: res.status };
+        if (isHumanProofErr && confirmInputEl && typeof confirmInputEl.focus === 'function') {
+          confirmInputEl.focus();
+        }
+        return { ok: false, error: isHumanProofErr ? 'HUMAN_PROOF_REQUIRED' : errMsg, message: errMsg, status: res.status };
       }
       if (decision === 'approve') {
         sel.data.agentStatus = 'done';
