@@ -150,7 +150,14 @@ test('production HTTP path: negative spec 422 and not persisted, expanded spec s
       ...negSpec, projectId: 'r103pos', title: '展开版',
       shots: negShots.map((s, i) => ({
         shotId: s.shotId, sceneId: 'tangwu', order: i + 1, shotSize: s.shotSize,
-        camera: s.camera, action: s.action, dialogue: s.dialogue, durationSec: durs[i],
+        camera: s.camera,
+        action: '宋知夏站在八仙桌边抬眼直视刘长贵，手指攥紧盐纸包又慢慢松开。她目光不躲，嘴角抿住，等对方把话说完。',
+        dialogue: s.dialogue, durationSec: durs[i],
+        stateIn: '站立门边，右手攥盐纸包', stateOut: '站立桌边，盐纸包放下',
+        gaze: '直视刘长贵眼睛', lighting: '上午窗光左侧入，暖灰色温约4500K',
+        sound: { sfx: '堂屋环境底噪，搪瓷缸轻碰桌面', voice: '无' },
+        dialogueStress: s.dialogue.split(/[，。？！、]/)[0].slice(-2),
+        ...(durs[i] > 6 ? { actionPhases: ['起始站定抬眼', '过程开口发问', '反应对方僵住', '出口目光不躲'] } : {}),
       })),
     };
     const posRes = await fetch(`${base}/api/episode-spec`, {
