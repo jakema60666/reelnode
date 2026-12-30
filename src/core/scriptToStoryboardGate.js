@@ -18,7 +18,49 @@
  *   { sceneId, sceneNumber, shotId, shotNumber, category, severity: 'error'|'warning', message, suggestion }
  */
 
-import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits } from './huobaoRules.js';
+import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits, deriveTargetSeconds, EPISODE_MIN_SEC, SEGMENT_PLAN_MIN_SEC, SEGMENT_PLAN_MAX_SEC, SEGMENT_SUBSHOT_MIN, SEGMENT_SUBSHOT_MAX } from './huobaoRules.js';
+
+export { deriveTargetSeconds };
+
+/**
+ * Plan segments as blocks of 2-4 sub-shots totalling 8-15s (same scene).
+ * Flow's 8s cap only splits a planned segment at dispatch time
+ * (dispatchChunks), it never shrinks the plan.
+ */
+export function planSegments(shots = [], opts = {}) {
+  const dispatchCapSec = Number(opts.dispatchCapSec) > 0 ? Number(opts.dispatchCapSec) : FLOW_CLIP_SEC;
+  const segments = [];
+  let cur = null;
+  const flush = () => { if (cur && cur.shotIds.length) segments.push(cur); cur = null; };
+  for (const sh of shots) {
+    const dur = Number(sh?.durationSec ?? sh?.duration) || 0;
+    const sceneId = cleanStr(sh?.sceneId || sh?.scene);
+    const shotId = cleanStr(sh?.shotId || sh?.id);
+    if (cur && (cur.sceneId !== sceneId
+      || cur.shotIds.length >= SEGMENT_SUBSHOT_MAX
+      || (cur.durationSec >= SEGMENT_PLAN_MIN_SEC && cur.shotIds.length >= SEGMENT_SUBSHOT_MIN)
+      || cur.durationSec + dur > SEGMENT_PLAN_MAX_SEC)) flush();
+    if (!cur) cur = { segmentId: `SEG${segments.length + 1}`, sceneId, shotIds: [], durationSec: 0 };
+    cur.shotIds.push(shotId);
+    cur.durationSec = Math.round((cur.durationSec + dur) * 10) / 10;
+  }
+  flush();
+  for (const seg of segments) {
+    seg.dispatchChunks = [];
+    let chunk = { shotIds: [], durationSec: 0 };
+    for (const id of seg.shotIds) {
+      const sh = shots.find((s) => cleanStr(s?.shotId || s?.id) === id);
+      const dur = Number(sh?.durationSec ?? sh?.duration) || 0;
+      if (chunk.shotIds.length && chunk.durationSec + dur > dispatchCapSec) {
+        seg.dispatchChunks.push(chunk); chunk = { shotIds: [], durationSec: 0 };
+      }
+      chunk.shotIds.push(id);
+      chunk.durationSec = Math.round((chunk.durationSec + dur) * 10) / 10;
+    }
+    if (chunk.shotIds.length) seg.dispatchChunks.push(chunk);
+  }
+  return segments;
+}
 import { evaluateDialogueDensity, WARN_RETENTION, BLOCK_RETENTION } from './dialogueDensity.js';
 
 export const VALID_SHOT_SIZES = Object.freeze([
@@ -114,11 +156,14 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
       ? Number(sc.sceneNumber ?? sc.number)
       : idx + 1;
     const scId = cleanStr(sc?.sceneId || sc?.id) || `scene_${scNum}`;
-    sceneOrderMap.set(scId, { index: idx, sceneNumber: scNum, sceneId: scId });
-    sceneOrderMap.set(`num:${scNum}`, { index: idx, sceneNumber: scNum, sceneId: scId });
+    const info = { index: idx, sceneNumber: scNum, sceneId: scId,
+      flashback: Boolean(sc?.flashback), revisitable: Boolean(sc?.revisitable || sc?.flashback) };
+    sceneOrderMap.set(scId, info);
+    sceneOrderMap.set(`num:${scNum}`, info);
   });
 
   let lastSceneOrder = -1;
+  let lastSceneInfo = null;
   let lastShotNumber = 0;
 
   shots.forEach((sh, idx) => {
@@ -169,7 +214,10 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
       });
     } else if (scInfo) {
       coveredScenes.add(scInfo.sceneId);
-      if (scInfo.index < lastSceneOrder) {
+      // Flashback structure legitimately returns to the main scene;
+      // scenes flagged flashback/revisitable may be re-entered.
+      const revisitAllowed = scInfo.revisitable || lastSceneInfo?.flashback;
+      if (scInfo.index < lastSceneOrder && !revisitAllowed) {
         pushIssue({
           sceneId: scInfo.sceneId,
           sceneNumber: scInfo.sceneNumber,
@@ -178,10 +226,11 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
           category: 'scene_order',
           severity: 'error',
           message: `镜头 ${shotId}（#${shotNumber}）场序倒置（回到第 ${scInfo.sceneNumber} 场，前镜已进入更后场次）`,
-          suggestion: '保持分镜严格按剧本场次先后顺序排列，不得跨场穿插错序。',
+          suggestion: '保持分镜按剧本场次顺序；闪回/回主场景结构请给场次标 flashback/revisitable。',
         });
       } else {
         lastSceneOrder = scInfo.index;
+        lastSceneInfo = scInfo;
       }
     }
 
@@ -350,10 +399,22 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
       cursor = b;
     }
   }
-  // episode total duration deviation
-  const targetSeconds = Number(opts.targetSeconds ?? scriptInput?.targetSeconds);
+  // episode total duration: targetSeconds is required in production;
+  // when undeclared it is derived from dialogue volume (never skipped).
+  const explicitTarget = Number(opts.targetSeconds ?? scriptInput?.targetSeconds ?? storyboardInput?.targetSeconds);
+  const dialogueChars = shots.reduce((sum, sh) => sum + countDialogueUnits(cleanStr(sh?.dialogue)).effectiveChars, 0);
+  const { targetSeconds, targetSource } = deriveTargetSeconds({
+    dialogueChars, shotCount: shots.length,
+    explicit: Number.isFinite(explicitTarget) && explicitTarget > 0 ? explicitTarget : null,
+  });
   const totalDurationSec = shots.reduce((sum,sh)=>sum+(Number(sh?.durationSec??sh?.duration)||0),0);
-  if (Number.isFinite(targetSeconds) && targetSeconds > 0 && totalDurationSec > 0) {
+  const production = Boolean(opts.production);
+  if (production && totalDurationSec > 0 && totalDurationSec < EPISODE_MIN_SEC) {
+    pushIssue({category:'episode_floor',severity:'error',
+      message:`整集总时长 ${totalDurationSec}s 低于单集下限 ${EPISODE_MIN_SEC}s（目标 ${targetSeconds}s，来源 ${targetSource}）`,
+      suggestion:'按对白量展开镜数/段数到目标时长，不许先定段数压镜。'});
+  }
+  if ((production || targetSource === 'explicit') && totalDurationSec > 0) {
     const dev = Math.abs(totalDurationSec-targetSeconds)/targetSeconds;
     if (dev > 0.25) pushIssue({category:'episode_duration',severity:'error',
       message:`整集分镜总时长 ${totalDurationSec}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}% >25%`,
@@ -361,6 +422,42 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     else if (dev > 0.15) pushIssue({category:'episode_duration',severity:'warning',
       message:`整集分镜总时长 ${totalDurationSec}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}%`,
       suggestion:'建议对齐 ±15% 内。'});
+  }
+  // metronome: all shots (near-)equal length is banned (laoli C1b)
+  const durations = shots.map((sh)=>Number(sh?.durationSec??sh?.duration)||0).filter((d)=>d>0);
+  if (durations.length >= 8) {
+    const mean = durations.reduce((a,b)=>a+b,0)/durations.length;
+    const sd = Math.sqrt(durations.reduce((a,b)=>a+(b-mean)**2,0)/durations.length);
+    const cv = mean > 0 ? sd/mean : 0;
+    if (cv < 0.03) pushIssue({category:'metronome',severity:'error',
+      message:`等长节拍器：${durations.length} 镜时长几乎全等（均值 ${mean.toFixed(1)}s，变异系数 ${(cv*100).toFixed(1)}%）`,
+      suggestion:'子镜时长由对白容量反推，主镜/反应镜/定格镜拉开档差。'});
+    else if (cv < 0.08) pushIssue({category:'metronome',severity:'warning',
+      message:`镜长过于均匀（变异系数 ${(cv*100).toFixed(1)}%）`,
+      suggestion:'拉开主镜与反应镜时长档差。'});
+  }
+  // declared segments must be blocks of 2-4 sub-shots, 8-15s planned
+  const declaredSegments = Array.isArray(storyboardInput?.segments) ? storyboardInput.segments : null;
+  const plannedSegments = planSegments(shots, { dispatchCapSec: maxClipSec });
+  if (declaredSegments) {
+    const durById = new Map(shots.map((sh)=>[cleanStr(sh?.shotId||sh?.id), Number(sh?.durationSec??sh?.duration)||0]));
+    declaredSegments.forEach((seg, i) => {
+      const ids = Array.isArray(seg?.shotIds) ? seg.shotIds.map(cleanStr) : [];
+      const segDur = ids.reduce((a,id)=>a+(durById.get(id)||0),0);
+      const unknown = ids.filter((id)=>!durById.has(id));
+      if (unknown.length) pushIssue({category:'segment_plan',severity:'error',
+        message:`段 ${seg?.segmentId||i+1} 引用不存在的子镜：${unknown.join('、')}`,
+        suggestion:'段 shotIds 必须与分镜表一致。'});
+      if (ids.length < SEGMENT_SUBSHOT_MIN || ids.length > SEGMENT_SUBSHOT_MAX) pushIssue({category:'segment_plan',severity:'error',
+        message:`段 ${seg?.segmentId||i+1} 装 ${ids.length} 个子镜，要求 ${SEGMENT_SUBSHOT_MIN}-${SEGMENT_SUBSHOT_MAX} 个`,
+        suggestion:'段装子镜头重新分组。'});
+      if (segDur > SEGMENT_PLAN_MAX_SEC) pushIssue({category:'segment_plan',severity:'error',
+        message:`段 ${seg?.segmentId||i+1} 规划时长 ${segDur.toFixed(1)}s 超过 ${SEGMENT_PLAN_MAX_SEC}s`,
+        suggestion:'拆段，Flow 8s 只是派发约束不是规划值。'});
+      else if (segDur > 0 && segDur < SEGMENT_PLAN_MIN_SEC && i < declaredSegments.length - 1) pushIssue({category:'segment_plan',severity:'warning',
+        message:`段 ${seg?.segmentId||i+1} 规划时长 ${segDur.toFixed(1)}s 低于 ${SEGMENT_PLAN_MIN_SEC}s`,
+        suggestion:'与相邻子镜合并成 8-15s 段。'});
+    });
   }
 
   // 5. 100% scene coverage check
@@ -434,7 +531,8 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     sceneCoverage,
     missingScenes,
     shotCount: shots.length,
-    maxClipSec, targetEngine, totalDurationSec: shots.reduce((a,sh)=>a+(Number(sh?.durationSec??sh?.duration)||0),0),
+    maxClipSec, targetEngine, totalDurationSec, targetSeconds, targetSource, dialogueChars,
+    segments: plannedSegments,
     dialogueDensity,
     summary: blocked
       ? `剧本转分镜门禁阻断：${errorCount} 项严重错误（覆盖率 ${(sceneCoverage * 100).toFixed(0)}%）`

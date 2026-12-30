@@ -10,6 +10,7 @@ import {
   SHOT_DURATION_MAX_SEC,
   countDialogueUnits,
 } from '../src/core/huobaoRules.js';
+import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
 
 export const EPISODE_SPEC_VERSION = '1.0';
 export const VALID_ENTRY_KINDS = ['idea', 'novel', 'script', 'storyboard'];
@@ -780,6 +781,9 @@ export function validateEpisodeSpec(spec, opts = {}) {
     if (sh.video_prompt !== undefined || sh.videoPrompt !== undefined) {
       outShot.video_prompt = cleanStr(sh.video_prompt ?? sh.videoPrompt);
     }
+    if (sh.shotSize !== undefined || sh.size !== undefined) outShot.shotSize = cleanStr(sh.shotSize ?? sh.size);
+    if (sh.action !== undefined) outShot.action = cleanStr(sh.action);
+    if (Array.isArray(sh.characters)) outShot.characters = normalizeStringArray(sh.characters);
     return outShot;
   }).filter(Boolean);
 
@@ -869,6 +873,8 @@ export function validateEpisodeSpec(spec, opts = {}) {
       scenes: normalizedScenes,
       voiceMap,
       shots: finalShots,
+      ...(Number(spec.targetSeconds) > 0 ? { targetSeconds: Number(spec.targetSeconds) } : {}),
+      ...(Array.isArray(spec.segments) ? { segments: spec.segments } : {}),
     },
   };
 }
@@ -1425,6 +1431,44 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
     return { ok: false, status: 400, errors: validated.errors, error: validated.errors.join('; ') };
   }
 
+  // Production gate (P0): storyboard-shaped specs must pass Gate B before
+  // anything is persisted. Errors block the write entirely.
+  const spec0 = validated.spec;
+  const storyboardShaped = spec0.shots.length > 0 && (
+    spec0.entryKind === 'storyboard'
+    || spec0.targetSeconds > 0
+    || Array.isArray(spec0.segments)
+    || spec0.shots.some((s) => s.shotSize || s.action)
+  );
+  let storyboardGate = null;
+  if (storyboardShaped) {
+    const sceneNumById = new Map(spec0.scenes.map((s, i) => [s.id, i + 1]));
+    storyboardGate = validateScriptToStoryboard(
+      spec0.scenes.map((s, i) => ({ sceneId: s.id, sceneNumber: i + 1 })),
+      {
+        shots: spec0.shots.map((s, i) => ({
+          shotId: s.shotId, shotNumber: s.order || i + 1,
+          sceneId: s.sceneId || s.sceneRef,
+          sceneNumber: sceneNumById.get(s.sceneId || s.sceneRef) ?? null,
+          shotSize: s.shotSize || '', camera: s.camera,
+          action: s.action || s.visualPrompt, dialogue: s.dialogue,
+          durationSec: s.durationSec, characters: s.characters || [],
+        })),
+        ...(Array.isArray(spec0.segments) ? { segments: spec0.segments } : {}),
+        ...(spec0.targetSeconds > 0 ? { targetSeconds: spec0.targetSeconds } : {}),
+      },
+      { production: true },
+    );
+    if (storyboardGate.blocked) {
+      return {
+        ok: false, status: 422, code: 'STORYBOARD_GATE_BLOCKED',
+        error: storyboardGate.summary,
+        errors: storyboardGate.issues.filter((i) => i.severity === 'error').map((i) => i.message),
+        storyboardGate,
+      };
+    }
+  }
+
   const target = getEpisodeSpecFilePath(dataDir, effectiveProjectId);
   if (!target.ok) return { ok: false, status: 400, error: target.error };
 
@@ -1459,6 +1503,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
     spec: validated.spec,
     diff,
     warnings: validated.warnings,
+    ...(storyboardGate ? { storyboardGate } : {}),
   };
 }
 

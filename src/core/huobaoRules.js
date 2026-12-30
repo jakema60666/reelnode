@@ -53,6 +53,32 @@ export function classifyDurationLayer(durationSec, engine = 'flow') {
 
 export const BLOCK_DURATION_MIN_SEC = 8;
 export const BLOCK_DURATION_MAX_SEC = 15;
+// Episode planning (laoli): single episode 60-180s, default 90s. A segment
+// (block) plans 8-15s holding 2-4 sub-shots; the Flow 8s cap is only a
+// dispatch constraint, never the planning value.
+export const EPISODE_MIN_SEC = 60;
+export const EPISODE_DEFAULT_SEC = 90;
+export const EPISODE_MAX_SEC = 180;
+export const SEGMENT_PLAN_MIN_SEC = BLOCK_DURATION_MIN_SEC;
+export const SEGMENT_PLAN_MAX_SEC = BLOCK_DURATION_MAX_SEC;
+export const SEGMENT_SUBSHOT_MIN = 2;
+export const SEGMENT_SUBSHOT_MAX = 4;
+
+/**
+ * Derive an episode target when targetSeconds is not declared:
+ * dialogue chars / 4.5 chars-per-sec + 55% performance margin
+ * (pauses, reactions, action beats) + 0.5s buffer per shot,
+ * floored at EPISODE_MIN_SEC. ~240 effective chars / 12 shots -> ~84s.
+ */
+export function deriveTargetSeconds({ dialogueChars = 0, shotCount = 0, explicit = null } = {}) {
+  const exp = Number(explicit);
+  if (Number.isFinite(exp) && exp > 0) return { targetSeconds: exp, targetSource: 'explicit' };
+  const chars = Math.max(0, Number(dialogueChars) || 0);
+  const shots = Math.max(0, Number(shotCount) || 0);
+  if (chars <= 0 && shots <= 0) return { targetSeconds: EPISODE_DEFAULT_SEC, targetSource: 'default' };
+  const derived = Math.ceil((chars / CHINESE_CHARS_PER_SEC_MAX) * 1.55 + shots * 0.5);
+  return { targetSeconds: Math.max(EPISODE_MIN_SEC, derived), targetSource: 'derived' };
+}
 
 export const SHOT_DURATION_MIN_SEC = 4;
 export const SHOT_DURATION_MAX_SEC = 12;
