@@ -35,6 +35,12 @@ import {
   triageReworkFailure,
   classifyReworkIssueLayer,
 } from '../src/core/reviewRework.js';
+import {
+  resolveStoryboardMode,
+  compileStoryboardSheet,
+  hasStoryboardSheetBinding,
+  buildStoryboardDispatchBinding,
+} from '../src/core/storyboardSheet.js';
 
 export const ALLOWED_INBOX_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav',
@@ -1035,12 +1041,51 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     }
   }
 
+  // Storyboard sheet mode (default off): image dispatch compiles the
+  // segment's shots into a grid-painter contract page (Gemini web);
+  // video dispatch is gated below on a user-approved sheet image.
+  const storyboardMode = resolveStoryboardMode(payload.projectStoryboardMode, payload.storyboardMode);
+  let storyboardSheetMeta = null;
+  if (storyboardMode === 'sheet' && inferredKind === 'image' && Array.isArray(payload.storyboardShots)) {
+    const compiledSheet = compileStoryboardSheet({
+      shots: payload.storyboardShots,
+      references: Array.isArray(payload.storyboardReferences) ? payload.storyboardReferences : [],
+      style: payload.storyboardStyle || '',
+      aspect: payload.storyboardAspect || '16:9',
+    });
+    if (!compiledSheet.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: compiledSheet.error,
+        code: compiledSheet.code,
+        message: compiledSheet.message,
+      };
+    }
+    const pageIndex = Math.min(
+      Math.max(0, Math.floor(Number(payload.storyboardPageIndex) || 0)),
+      compiledSheet.pageCount - 1,
+    );
+    const page = compiledSheet.pages[pageIndex];
+    basePrompt = page.prompt;
+    storyboardSheetMeta = {
+      mode: 'sheet',
+      stage: 'sheet_image',
+      grid_type: page.grid_type,
+      cellCount: page.cellCount,
+      pageIndex,
+      pageCount: compiledSheet.pageCount,
+      shotCount: compiledSheet.shotCount,
+      cells: page.cells,
+    };
+  }
+
   const contractMeta = applyBridgePromptContracts({
     prompt: basePrompt,
     entityTags,
     references,
     cameraSpecs,
-    isGridSheet: payload.isGridSheet,
+    isGridSheet: payload.isGridSheet || storyboardMode === 'sheet',
     sheetType: payload.sheetType,
     kind: inferredKind,
     era: payload.era || '',
@@ -1061,7 +1106,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     listedCharacters: Array.isArray(payload.listedCharacters) ? payload.listedCharacters : undefined,
   });
   const applySanitizer = payload.applySanitizer === true;
-  const finalPrompt = applySanitizer ? sanitizeRaw.text : contractFinalPrompt;
+  let finalPrompt = applySanitizer ? sanitizeRaw.text : contractFinalPrompt;
   const sanitizeRemoved = [
     ...(sanitizeRaw.report?.modernPropBoilerplate?.removed || []),
     ...(sanitizeRaw.report?.unlistedCharacter?.removed || []),
@@ -1194,6 +1239,83 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     }
   }
 
+  // Storyboard sheet video gate: sheet image must exist and be approved
+  // by the user (independent credential verified server-side) before any
+  // Flow dispatch. Approved sheet goes to referenceOrder[0], dispatch
+  // header is prepended verbatim, first frame stays empty so the sheet
+  // is never mistaken for a first frame.
+  if (storyboardMode === 'sheet' && inferredKind === 'video') {
+    const sheet = payload.storyboardSheet && typeof payload.storyboardSheet === 'object'
+      ? payload.storyboardSheet
+      : null;
+    if (!sheet || !hasStoryboardSheetBinding(sheet)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'STORYBOARD_SHEET_MISSING',
+        code: 'STORYBOARD_SHEET_MISSING',
+        message: '故事板模式派发视频需要已生成的故事板整页图绑定（storyboardSheet.image 的 path/url/id 等），已阻断且未伪造',
+        finalPrompt,
+        rawPrompt,
+        sanitizeReport,
+      };
+    }
+    const approval = sheet.approval || payload.storyboardApproval || null;
+    if (!approval || approval.role !== 'user' || approval.approved !== true) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'STORYBOARD_APPROVAL_REQUIRED',
+        code: 'STORYBOARD_APPROVAL_REQUIRED',
+        message: "故事板页必须经用户审片批准（role='user', approved=true）后才派发 Flow，拒绝自动/代理批准",
+        finalPrompt,
+        rawPrompt,
+        sanitizeReport,
+      };
+    }
+    if (!opts || opts.humanConfirmationVerified !== true) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'STORYBOARD_HUMAN_PROOF_REQUIRED',
+        code: 'STORYBOARD_HUMAN_PROOF_REQUIRED',
+        message: '故事板审片批准必须经服务端独立凭据校验（拒绝请求体自报 role=user）',
+        finalPrompt,
+        rawPrompt,
+        sanitizeReport,
+      };
+    }
+    const binding = buildStoryboardDispatchBinding(sheet);
+    const baseOrder = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
+    const alreadyBound = baseOrder.some((entry) => entry && typeof entry === 'object'
+      && entry.type === 'storyboard'
+      && ['id', 'path', 'url', 'uri', 'mediaUrl', 'relPath', 'outputPath']
+        .some((key) => binding.entry[key] && entry[key] === binding.entry[key]));
+    if (!alreadyBound) baseOrder.unshift(binding.entry);
+    else {
+      const idx = baseOrder.findIndex((entry) => entry && entry.type === 'storyboard');
+      if (idx > 0) baseOrder.unshift(baseOrder.splice(idx, 1)[0]);
+    }
+    effectiveRawOrder = baseOrder;
+    if (!finalPrompt.startsWith(binding.header)) {
+      finalPrompt = `${binding.header}\n${finalPrompt}`;
+    }
+    storyboardSheetMeta = {
+      mode: 'sheet',
+      stage: 'video_dispatch',
+      sheet: binding.entry,
+      header: binding.header,
+      firstFrame: null,
+      approval: {
+        role: 'user',
+        approved: true,
+        humanConfirmationVerified: true,
+        approvedBy: approval.approvedBy || null,
+        approvedAt: approval.approvedAt || null,
+      },
+    };
+  }
+
   // Hard validate {{ref N}} / [图N] slots against typed referenceOrder (NO provider whitelist)
   const fallbackForSlots = explicitReferences !== null ? explicitReferences : [];
   const refValidation = validateReferenceOrderSlots(finalPrompt, effectiveRawOrder, {
@@ -1237,6 +1359,8 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     contractMeta,
     sanitizeReport,
     tailFrameRelay: tailFrameRelayMeta,
+    storyboardMode,
+    storyboardSheet: storyboardSheetMeta,
   };
 }
 
@@ -1461,6 +1585,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     contractMeta,
     sanitizeReport,
     tailFrameRelay,
+    storyboardMode,
+    storyboardSheet,
   } = prepared;
 
   const params = buildBridgeDispatchParams({ ext, cameraSpecs, params: payload.params });
@@ -1601,6 +1727,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ...(compiledProtocol ? { compiledProtocol, compiledValidation } : {}),
     ...(huobaoMeta ? { huobaoMeta } : {}),
     ...(tailFrameRelay ? { tailFrameRelay } : {}),
+    ...(storyboardSheet ? { storyboardMode, storyboardSheet, firstFrame: null } : {}),
     ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
     ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
     ...(payload.externalTaskId ? { externalTaskId: maskSecrets(String(payload.externalTaskId)) } : {}),
@@ -1661,6 +1788,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     compiledValidation,
     lastFramePrompt,
     tailFrameRelay,
+    storyboardMode,
+    storyboardSheet,
     receipt: rcpt,
     job,
     targetUrl: job.targetUrl,
