@@ -1,4 +1,5 @@
 import { ORBIT_PRESETS, buildOrbitMatrix } from '../lib/round2Features.js';
+import { compileVoiceStripPromptLines, normalizeVoiceIdentity } from './voicePipeline.js';
 
 export { ORBIT_PRESETS, buildOrbitMatrix };
 
@@ -157,7 +158,8 @@ export function buildCharacterSheetPrompt(nodeOrData = {}, { includeFaceRow = tr
     details ? `角色锁定特征：${details}` : '',
     '版式要求：single image containing 4 horizontal turnaround views (front, 3/4, side, back / 正面、四分之三、侧面、背面) arranged side-by-side horizontally in one image.',
     '一致性要求：equal height and shared baseline (等高、同一基线), same character and same outfit (同一角色、同一服装造型).',
-    `背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, 无字无水印（no text labels, no watermarks）${includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : ''}.`,
+    `背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting${includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : ''}.`,
+    ...compileVoiceStripPromptLines(d || {}),
     `Aspect Ratio: ${aspectRatio}`,
   ].filter(Boolean).join('\n');
 }
@@ -218,6 +220,14 @@ export function createReferenceNodeData(type, overrides = {}) {
         imageUrl: '',
         voiceSampleUrl: '',
         voiceSampleLabel: '',
+        voiceDescription: '',
+        voiceDescriptionLabel: '',
+        waveformAnchor: '',
+        reuseVoiceFrom: '',
+        voice_audio_url: '',
+        voice_audio_name: '',
+        voiceId: '',
+        ttsVoiceId: '',
         dubbingInstruction: '',
         passportId: '',
         seed: 'char_card',
@@ -400,8 +410,9 @@ export function resolveOrderedReferences(nodes = [], edges = [], targetNodeId = 
       imageUrl,
       locked: refNode.data?.locked !== false,
       stale: Boolean(refNode.data?.stale),
-      voiceSampleUrl: refNode.type === 'character_card' ? String(refNode.data?.voiceSampleUrl || '') : '',
+      voiceSampleUrl: refNode.type === 'character_card' ? String(refNode.data?.voiceSampleUrl || refNode.data?.voice_audio_url || '') : '',
       voiceSampleLabel: refNode.type === 'character_card' ? String(refNode.data?.voiceSampleLabel || '') : '',
+      ...(refNode.type === 'character_card' ? normalizeVoiceIdentity(refNode.data || {}) : {}),
       dubbingInstruction: refNode.type === 'character_card' ? String(refNode.data?.dubbingInstruction || '') : '',
       source,
     };
@@ -444,10 +455,18 @@ export function assembleOrderedReferencePayload(nodes = [], edges = [], targetNo
     ? `${referenceListText}${basePrompt ? `\n\n${basePrompt}` : ''}`
     : basePrompt;
 
+  const referenceAudioUrls = [...new Set(
+    references.map((r) => r.voice_audio_url || r.voiceSampleUrl).filter(Boolean),
+  )];
+  const ttsVoiceIds = references
+    .filter((r) => r.ttsVoiceId || r.voiceId)
+    .map((r) => ({ nodeId: r.nodeId, title: r.title, voiceId: r.voiceId || r.ttsVoiceId, ttsVoiceId: r.ttsVoiceId || r.voiceId }));
   return {
     targetNodeId,
     references,
     referenceImages,
+    referenceAudioUrls,
+    ttsVoiceIds,
     referenceListText,
     promptWithRefs,
   };
@@ -555,8 +574,9 @@ export function buildReferenceSnapshot(nodes = [], edges = []) {
       lockNotes: n.data?.lockNotes || '',
       passportId: n.data?.passportId || '',
       imageUrl: n.data?.imageUrl || '',
-      voiceSampleUrl: n.type === 'character_card' ? String(n.data?.voiceSampleUrl || '') : '',
+      voiceSampleUrl: n.type === 'character_card' ? String(n.data?.voiceSampleUrl || n.data?.voice_audio_url || '') : '',
       voiceSampleLabel: n.type === 'character_card' ? String(n.data?.voiceSampleLabel || '') : '',
+      ...(n.type === 'character_card' ? normalizeVoiceIdentity(n.data || {}) : {}),
       dubbingInstruction: n.type === 'character_card' ? String(n.data?.dubbingInstruction || '') : '',
       stale: Boolean(n.data?.stale),
     }));
@@ -624,6 +644,10 @@ export function syncReferenceNodesToEpisodeSpec(nodes = [], edges = [], existing
         if (rn.imageUrl) existing.sheetImageUrl = rn.imageUrl;
         if (rn.voiceSampleUrl !== undefined) existing.voiceSampleUrl = rn.voiceSampleUrl;
         if (rn.voiceSampleLabel !== undefined) existing.voiceSampleLabel = rn.voiceSampleLabel;
+        for (const f of ['voiceDescription','voiceDescriptionLabel','waveformAnchor','reuseVoiceFrom','voice_audio_url','voice_audio_name','voiceId','ttsVoiceId']) {
+          if (rn[f]) existing[f] = rn[f];
+        }
+        if (rn.voice_audio_url) existing.refAudioPath = rn.voice_audio_url;
         if (rn.dubbingInstruction !== undefined) existing.dubbingInstruction = rn.dubbingInstruction;
       } else {
         characters.push({
@@ -633,8 +657,15 @@ export function syncReferenceNodesToEpisodeSpec(nodes = [], edges = [], existing
           visualSummary: summary,
           sheetImageUrl: rn.imageUrl || '',
           sheetLayout: rn.sheetLayout || 'horizontal_4view',
-          voiceId: '',
-          refAudioPath: rn.voiceSampleUrl || '',
+          voiceId: rn.voiceId || '',
+          ttsVoiceId: rn.ttsVoiceId || rn.voiceId || '',
+          voiceDescription: rn.voiceDescription || '',
+          voiceDescriptionLabel: rn.voiceDescriptionLabel || '',
+          waveformAnchor: rn.waveformAnchor || '',
+          reuseVoiceFrom: rn.reuseVoiceFrom || '',
+          voice_audio_url: rn.voice_audio_url || rn.voiceSampleUrl || '',
+          voice_audio_name: rn.voice_audio_name || '',
+          refAudioPath: rn.voice_audio_url || rn.voiceSampleUrl || '',
           voiceSampleUrl: rn.voiceSampleUrl || '',
           voiceSampleLabel: rn.voiceSampleLabel || '',
           dubbingInstruction: rn.dubbingInstruction || '',

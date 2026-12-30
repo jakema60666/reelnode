@@ -160,6 +160,7 @@ function sanitizeAudioUrl(rawUrl) {
   if (!s || /[\u0000-\u001f\u007f]/.test(s)) return '';
   if (/^https?:\/\//i.test(s)) return s;
   if (/^data:audio\//i.test(s)) return s;
+  if (/^\/api\/voice-pipeline\/reference-audio\/[A-Za-z0-9_-]+\/[a-f0-9-]{36}\.(mp3|wav|m4a|aac)$/i.test(s)) return s;
   return '';
 }
 
@@ -275,7 +276,10 @@ function buildCharacterSheetPrompt(node, opts = {}) {
     details ? '角色锁定特征：' + details : '',
     '版式要求：single image containing 4 horizontal turnaround views (front, 3/4, side, back / 正面、四分之三、侧面、背面) arranged side-by-side horizontally in one image.',
     '一致性要求：equal height and shared baseline (等高、同一基线), same character and same outfit (同一角色、同一服装造型).',
-    '背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting, 无字无水印（no text labels, no watermarks）' + (includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : '') + '.',
+    '背景与光影：solid neutral gray background (纯中性灰背景), flat even studio lighting' + (includeFaceRow ? '; include an optional face close-up row (下方可选面部特写行)' : '') + '.',
+    d.reuseVoiceFrom
+      ? '图底横向细节条（换装造型，高度≤画面6%）：仅沿用第一套造型同一条声纹波形/频谱可视化图形，不重复渲染音色速览标签，全图零文字。'
+      : '图底横向细节条（高度≤画面6%）：左侧声纹波形/频谱可视化图形（voiceprint waveform anchor），右侧英文音色速览标签「' + (d.voiceDescriptionLabel || '<voiceDescriptionLabel ≤8 English words>') + '」——全图唯一允许入图的文字；除图底条外无字无水印，完整 Voice Description 纯文本不进图。',
   ].filter(Boolean).join('\n');
 }
 
@@ -614,8 +618,14 @@ function resolveOrderedReferencesFromGraph(nodes, edges, targetNodeId, opts = {}
       imageUrl: getReferenceImageUrl(refNode, mediaMap),
       locked: isCard ? !(refNode.data && refNode.data.locked === false) : false,
       stale: Boolean(refNode.data && refNode.data.stale),
-      voiceSampleUrl: refNode.type === 'character_card' ? sanitizeAudioUrl((refNode.data && refNode.data.voiceSampleUrl) || '') : '',
+      voiceSampleUrl: refNode.type === 'character_card' ? sanitizeAudioUrl((refNode.data && (refNode.data.voiceSampleUrl || refNode.data.voice_audio_url)) || '') : '',
       voiceSampleLabel: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceSampleLabel) || '') : '',
+      voice_audio_url: refNode.type === 'character_card' ? sanitizeAudioUrl((refNode.data && (refNode.data.voice_audio_url || refNode.data.voiceSampleUrl)) || '') : '',
+      voice_audio_name: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voice_audio_name) || '') : '',
+      voiceId: refNode.type === 'character_card' ? String((refNode.data && (refNode.data.voiceId || refNode.data.ttsVoiceId)) || '') : '',
+      ttsVoiceId: refNode.type === 'character_card' ? String((refNode.data && (refNode.data.ttsVoiceId || refNode.data.voiceId)) || '') : '',
+      voiceDescription: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceDescription) || '') : '',
+      voiceDescriptionLabel: refNode.type === 'character_card' ? String((refNode.data && refNode.data.voiceDescriptionLabel) || '') : '',
       dubbingInstruction: refNode.type === 'character_card' ? String((refNode.data && refNode.data.dubbingInstruction) || '') : '',
       edgeId: edgeId || '',
       edgeIds: edgeId ? [edgeId] : [],
@@ -662,7 +672,9 @@ function assembleOrderedReferencePayloadForNode(targetNodeId) {
   const promptWithRefs = referenceListText
     ? referenceListText + (basePrompt ? '\n\n' + basePrompt : '')
     : basePrompt;
-  return { targetNodeId, references, referenceImages, referenceListText, promptWithRefs };
+  const referenceAudioUrls = [...new Set(references.map((r) => r.voice_audio_url).filter(Boolean))];
+  const ttsVoiceIds = references.filter((r) => r.ttsVoiceId).map((r) => ({ nodeId: r.nodeId, title: r.title, voiceId: r.voiceId, ttsVoiceId: r.ttsVoiceId }));
+  return { targetNodeId, references, referenceImages, referenceAudioUrls, ttsVoiceIds, referenceListText, promptWithRefs };
 }
 
 
@@ -679,6 +691,14 @@ function createReferenceNodeData(type, overrides = {}) {
         imageUrl: '',
         voiceSampleUrl: '',
         voiceSampleLabel: '',
+        voiceDescription: '',
+        voiceDescriptionLabel: '',
+        waveformAnchor: '',
+        reuseVoiceFrom: '',
+        voice_audio_url: '',
+        voice_audio_name: '',
+        voiceId: '',
+        ttsVoiceId: '',
         dubbingInstruction: '',
         passportId: '',
         seed: `char_${Date.now().toString(36)}`,
@@ -1292,7 +1312,19 @@ function renderReferenceInspectorSection(body, sel) {
         <input class="input" id="inspVoiceSampleUrl" value="${escapeAttr(safeInspVoiceUrl)}" placeholder="音频 URL（https://... 或本地 data:audio/...）">
         <div class="field-label">声音样本标签</div>
         <input class="input" id="inspVoiceSampleLabel" value="${escapeAttr(sel.data.voiceSampleLabel || '')}" placeholder="例如：林默-冷峻低音-5s">
-        ${safeInspVoiceUrl ? `<div class="voice-preview-row"><audio controls preload="none" src="${escapeAttr(safeInspVoiceUrl)}"></audio></div>` : ''}
+        ${safeInspVoiceUrl ? `<div class="voice-preview-row"><audio controls preload="none" data-character-voice src="${escapeAttr(safeInspVoiceUrl)}"></audio></div>` : ''}
+        <div class="field-label">参考音频（mp3/wav/m4a/aac，≤20MB）</div>
+        <input type="file" class="input" id="inspVoiceRefFile" accept=".mp3,.wav,.m4a,.aac,audio/mpeg,audio/wav,audio/mp4,audio/aac">
+        ${sel.data.voice_audio_name ? `<div class="field-label">${escapeHtml(sel.data.voice_audio_name)} <button type="button" id="inspVoiceRefRemove">移除参考音频</button></div>` : ''}
+        <div class="field-label">TTS 音频 ID（voiceId）</div>
+        <input class="input" id="inspTtsVoiceId" value="${escapeAttr(sel.data.ttsVoiceId || sel.data.voiceId || '')}" placeholder="例如：tts_voice_001">
+        <div class="field-label">图底音色速览标签（≤8 词英文，唯一入图文字）</div>
+        <input class="input" id="inspVoiceDescLabel" value="${escapeAttr(sel.data.voiceDescriptionLabel || '')}" placeholder="calm young female, clear northern accent">
+        <div class="field-label">完整 Voice Description（2–4 句英文，不进图）</div>
+        <textarea class="textarea" id="inspVoiceDesc" rows="3" placeholder="A calm young female voice with a clear northern accent. She speaks at a measured pace with restrained emotion.">${escapeHtml(sel.data.voiceDescription || '')}</textarea>
+        <div class="field-label">声纹波形锚 / 换装沿用首套角色 ID</div>
+        <input class="input" id="inspWaveformAnchor" value="${escapeAttr(sel.data.waveformAnchor || '')}" placeholder="waveform-anchor-id">
+        <input class="input" id="inspReuseVoiceFrom" value="${escapeAttr(sel.data.reuseVoiceFrom || '')}" placeholder="换装造型填首套角色 ID，留空=首套">
         <div class="field-label">配音指令 / 声线说明</div>
         <textarea class="textarea" id="inspDubbingInstruction" rows="2" placeholder="语速、情绪、停顿、口音说明...">${escapeHtml(sel.data.dubbingInstruction || '')}</textarea>
       `;
@@ -1418,6 +1450,60 @@ function renderReferenceInspectorSection(body, sel) {
     if (dIns) dIns.addEventListener('change', () => {
       sel.data.dubbingInstruction = dIns.value.trim();
       markReferenceUpdated(sel, 'character_dubbing_edited', true);
+    });
+    const bindVoiceField = (sel2, field, reason) => {
+      const el = card.querySelector(sel2);
+      if (el) el.addEventListener('change', () => {
+        sel.data[field] = el.value.trim();
+        if (field === 'ttsVoiceId') sel.data.voiceId = sel.data.ttsVoiceId;
+        markReferenceUpdated(sel, reason, true);
+      });
+    };
+    bindVoiceField('#inspTtsVoiceId', 'ttsVoiceId', 'character_tts_voice_id_edited');
+    bindVoiceField('#inspVoiceDescLabel', 'voiceDescriptionLabel', 'character_voice_label_strip_edited');
+    bindVoiceField('#inspVoiceDesc', 'voiceDescription', 'character_voice_description_edited');
+    bindVoiceField('#inspWaveformAnchor', 'waveformAnchor', 'character_waveform_anchor_edited');
+    bindVoiceField('#inspReuseVoiceFrom', 'reuseVoiceFrom', 'character_reuse_voice_edited');
+    const refFile = card.querySelector('#inspVoiceRefFile');
+    if (refFile) refFile.addEventListener('change', async () => {
+      const file = refFile.files && refFile.files[0];
+      if (!file) return;
+      if (!/\.(mp3|wav|m4a|aac)$/i.test(file.name) || file.size === 0 || file.size > 20 * 1024 * 1024) {
+        if (typeof toast === 'function') toast('参考音频仅支持 mp3/wav/m4a/aac 且 ≤20MB');
+        return;
+      }
+      const buf = await file.arrayBuffer();
+      let bin = '';
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      const resp = await fetch('/api/voice-pipeline/reference-audio', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: 'default', filename: file.name, contentBase64: btoa(bin) }),
+      });
+      const out = await resp.json().catch(() => ({}));
+      if (!resp.ok || !out.voice_audio_url) {
+        if (typeof toast === 'function') toast('参考音频上传失败：' + (out.error || resp.status));
+        return;
+      }
+      sel.data.voice_audio_url = out.voice_audio_url;
+      sel.data.voice_audio_name = out.voice_audio_name;
+      sel.data.voiceSampleUrl = out.voice_audio_url;
+      markReferenceUpdated(sel, 'character_voice_reference_uploaded', true);
+      if (typeof renderInspector === 'function') renderInspector();
+    });
+    const refRemove = card.querySelector('#inspVoiceRefRemove');
+    if (refRemove) refRemove.addEventListener('click', async () => {
+      await fetch('/api/voice-pipeline/reference-audio', { method: 'DELETE' }).catch(() => null);
+      sel.data.voice_audio_url = '';
+      sel.data.voice_audio_name = '';
+      sel.data.voiceSampleUrl = '';
+      markReferenceUpdated(sel, 'character_voice_reference_removed', true);
+      if (typeof renderInspector === 'function') renderInspector();
+    });
+    card.querySelectorAll('audio[data-character-voice]').forEach((a) => {
+      a.addEventListener('play', () => {
+        document.querySelectorAll('audio[data-character-voice]').forEach((o) => { if (o !== a) o.pause(); });
+      });
     });
     const presetSel = card.querySelector('[data-insp-preset]');
     if (presetSel) presetSel.addEventListener('change', (e) => {
