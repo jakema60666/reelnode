@@ -16,6 +16,7 @@
  */
 
 import { evaluateDialogueDensity, WARN_RETENTION, BLOCK_RETENTION } from './dialogueDensity.js';
+import { deriveTargetSeconds, EPISODE_MIN_SEC } from './huobaoRules.js';
 
 export const VALID_INT_EXT = Object.freeze(['INT', 'EXT', 'INT/EXT', '内', '外', '内外', '内景', '外景']);
 export const REQUIRED_CONFLICT_FIELDS = Object.freeze(['goal', 'obstacle', 'turn']);
@@ -89,6 +90,7 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
     ? scriptData
     : (Array.isArray(scriptData?.scenes) ? scriptData.scenes : []);
   const issues = [];
+  let episodeTarget = null; let episodeEstimateSec = null;
 
   const pushIssue = ({ sceneId = '', sceneNumber = null, field = '', category = '', severity = 'error', message = '', suggestion = '' }) => {
     issues.push({
@@ -332,15 +334,22 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
     const cliff = scriptData?.cliff ?? scenes[scenes.length-1]?.cliff;
     if (strict && !cleanStr(typeof cliff==='string'?cliff:cliff?.text))
       pushIssue({field:'cliff',category:'hook',severity:'error',message:'缺少集尾 cliff 悬念字段',suggestion:'hook 与 cliff 双字段分离填写。'});
-    const targetSeconds = Number(opts.targetSeconds ?? scriptData?.targetSeconds);
-    if (Number.isFinite(targetSeconds) && targetSeconds>0) {
-      let est=0;
-      for (const sc of scenes) {
-        const ds=Array.isArray(sc?.dialogues)?sc.dialogues:[];
-        for (const d of ds) est += [...cleanStr(typeof d==='string'?d:(d.text||d.dialogue||d.line)).replace(/\s/g,'')].length/4.5;
-        const acts=(Array.isArray(sc?.actions)?sc.actions.length:0)+(Array.isArray(sc?.flow)?sc.flow.filter(f=>f&&(f.type==='action'||f.action)).length:0);
-        est += acts*2.5;
-      }
+    const explicitTarget = Number(opts.targetSeconds ?? scriptData?.targetSeconds);
+    let est=0; let dialogueChars=0;
+    for (const sc of scenes) {
+      const ds=Array.isArray(sc?.dialogues)?sc.dialogues:[];
+      for (const d of ds) { const n=[...cleanStr(typeof d==='string'?d:(d.text||d.dialogue||d.line)).replace(/\s/g,'')].length; dialogueChars+=n; est += n/4.5; }
+      const acts=(Array.isArray(sc?.actions)?sc.actions.length:0)+(Array.isArray(sc?.flow)?sc.flow.filter(f=>f&&(f.type==='action'||f.action)).length:0);
+      est += acts*2.5;
+    }
+    // targetSeconds required in production; undeclared -> derived, never skipped
+    const derived = deriveTargetSeconds({ dialogueChars, explicit: Number.isFinite(explicitTarget)&&explicitTarget>0?explicitTarget:null });
+    episodeTarget = derived; episodeEstimateSec = Math.round(est*10)/10;
+    if (opts.production && est>0 && est<EPISODE_MIN_SEC) pushIssue({field:'targetSeconds',category:'episode_floor',severity:'error',
+      message:`剧本估算时长 ${est.toFixed(1)}s 低于单集下限 ${EPISODE_MIN_SEC}s（目标 ${derived.targetSeconds}s，来源 ${derived.targetSource}）`,
+      suggestion:'按对白量展开节拍到目标时长，不许整章压扁。'});
+    if (opts.production || derived.targetSource==='explicit') {
+      const targetSeconds = derived.targetSeconds;
       const dev=Math.abs(est-targetSeconds)/targetSeconds;
       if (dev>0.25) pushIssue({field:'targetSeconds',category:'duration_budget',severity:'error',
         message:`剧本估算时长 ${est.toFixed(1)}s 偏离目标 ${targetSeconds}s ${(dev*100).toFixed(1)}% >25%`,suggestion:'增删节拍对齐预算。'});
@@ -403,6 +412,9 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
     sceneCount: scenes.length,
     hookFound,
     hookAtEnding,
+    targetSeconds: episodeTarget?.targetSeconds ?? null,
+    targetSource: episodeTarget?.targetSource ?? null,
+    estimatedSeconds: episodeEstimateSec,
     dialogueDensity,
     summary: blocked
       ? `小说转剧本门禁阻断：${errorCount} 项严重缺失，${warningCount} 项告警`

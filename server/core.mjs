@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { wouldCreateCycle, topoSortLayers } from '../src/core/graphEngine.js';
 import { estimateBatchCost, buildFfmpegFilterComplexArgs } from '../src/core/studioFeatures.js';
 import { resolveSafeMediaRealpath, readJsonStrictSync, writeJsonAtomicSync } from './securityR2.mjs';
+import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
 
 export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
@@ -153,6 +154,19 @@ export function createMcpHandlers(store) {
     script_upsert_shots(params) {
       const { projectId, proj } = getProj(params);
       const shots = Array.isArray(params?.shots) ? params.shots : [];
+      // Production gate (P0): full-episode storyboard upserts must pass
+      // Gate B before persisting; errors block the write.
+      if (params?.production === true || Number(params?.targetSeconds) > 0 || Array.isArray(params?.segments)) {
+        const gate = validateScriptToStoryboard(
+          Array.isArray(params?.scenes) ? params.scenes : [],
+          { shots, ...(Array.isArray(params?.segments) ? { segments: params.segments } : {}),
+            ...(Number(params?.targetSeconds) > 0 ? { targetSeconds: Number(params.targetSeconds) } : {}) },
+          { production: true },
+        );
+        if (gate.blocked) {
+          return { ok: false, status: 422, code: 'STORYBOARD_GATE_BLOCKED', error: gate.summary, storyboardGate: gate };
+        }
+      }
       let scriptNode = (proj.nodes || []).find((n) => n.type === 'script' && (!params?.nodeId || n.id === params.nodeId));
       if (!scriptNode) {
         scriptNode = { id: params?.nodeId || 'script_main', type: 'script', position: { x: 40, y: 40 }, data: { title: '剧本分镜表', shots: [] } };
