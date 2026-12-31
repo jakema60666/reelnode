@@ -16,7 +16,7 @@ import {
   normalizeRegistry, validateProjectMeta, validateSeriesMeta, isValidProjectId,
   nextEpisodeNumber, episodeConflict, parseEpisodeNumber, buildEpisodeSeed,
   mergeTemplateIntoSeed, extractCastFromCanvas, mapSeriesCastToSlots, summarizeProjects,
-  pickerProjects, searchProjects,
+  pickerProjects, searchProjects, authorizeProjectWrite,
 } from '../src/core/projectCenter.js';
 
 export const REGISTRY_FILENAME = 'project-registry.json';
@@ -154,6 +154,13 @@ function findProject(registry, id) {
   return registry.projects.find((p) => p.id === id) || null;
 }
 
+function guardMember(registry, id, actor, action = 'write') {
+  const project = findProject(registry, id);
+  if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const auth = authorizeProjectWrite(project, actor, action);
+  return auth.ok ? null : fail(403, auth.code, auth.message, { role: auth.role, action });
+}
+
 function findSeries(registry, id) {
   return registry.series.find((s) => s.id === id) || null;
 }
@@ -250,7 +257,7 @@ export function createProject(dataDir, input = {}) {
   return { ok: true, project: entry };
 }
 
-export function updateProjectMeta(dataDir, id, patch = {}) {
+export function updateProjectMeta(dataDir, id, patch = {}, actor = '') {
   const bad = checkId(id);
   if (bad) return bad;
   const src = patch && typeof patch === 'object' ? patch : {};
@@ -263,6 +270,8 @@ export function updateProjectMeta(dataDir, id, patch = {}) {
   const registry = loadRegistry(dataDir);
   const project = findProject(registry, id);
   if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const denied = guardMember(registry, id, actor, Object.prototype.hasOwnProperty.call(picked, 'members') ? 'admin' : 'write');
+  if (denied) return denied;
   Object.assign(project, check.value, { updatedAt: nowIso(), metaRevision: (project.metaRevision || 1) + 1 });
   saveRegistry(dataDir, registry);
   return { ok: true, project };
@@ -284,12 +293,14 @@ export function markProjectOpened(dataDir, id) {
   return { ok: true, project };
 }
 
-export function duplicateProject(dataDir, id, input = {}) {
+export function duplicateProject(dataDir, id, input = {}, actor = '') {
   const bad = checkId(id);
   if (bad) return bad;
   const registry = loadRegistry(dataDir);
   const source = findProject(registry, id);
   if (!source) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const deniedDup = guardMember(registry, id, actor, 'write');
+  if (deniedDup) return deniedDup;
   const opts = input && typeof input === 'object' ? input : {};
   const check = validateProjectMeta({
     name: typeof opts.name === 'string' && opts.name.trim() ? opts.name : `${source.name} 副本`.slice(0, 120),
@@ -308,7 +319,7 @@ export function duplicateProject(dataDir, id, input = {}) {
   return { ok: true, project: entry, sourceId: id };
 }
 
-export function trashProject(dataDir, id) {
+export function trashProject(dataDir, id, actor = '') {
   const bad = checkId(id);
   if (bad) return bad;
   if (id === DEFAULT_PROJECT_ID) {
@@ -317,6 +328,8 @@ export function trashProject(dataDir, id) {
   const registry = loadRegistry(dataDir);
   const project = findProject(registry, id);
   if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const deniedTrash = guardMember(registry, id, actor, 'admin');
+  if (deniedTrash) return deniedTrash;
   if (project.status !== 'trashed') {
     project.status = 'trashed';
     project.updatedAt = nowIso();
@@ -326,12 +339,14 @@ export function trashProject(dataDir, id) {
   return { ok: true, project };
 }
 
-export function restoreProject(dataDir, id) {
+export function restoreProject(dataDir, id, actor = '') {
   const bad = checkId(id);
   if (bad) return bad;
   const registry = loadRegistry(dataDir);
   const project = findProject(registry, id);
   if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const deniedRestore = guardMember(registry, id, actor, 'write');
+  if (deniedRestore) return deniedRestore;
   if (project.status === 'trashed') {
     if (project.seriesId && episodeConflict(registry, project.seriesId, project.episodeNumber, project.id)) {
       return fail(409, C.EPISODE_NUMBER_CONFLICT,
@@ -441,13 +456,15 @@ export function createEpisode(dataDir, seriesId, input = {}) {
 /**
  * 现有单项目升级为系列第一集：cast/场景从画布 character_card / scene_card 提取。
  */
-export function promoteProjectToSeries(dataDir, projectId, input = {}) {
+export function promoteProjectToSeries(dataDir, projectId, input = {}, actor = '') {
   const bad = checkId(projectId);
   if (bad) return bad;
   const opts = input && typeof input === 'object' ? input : {};
   const registry = loadRegistry(dataDir);
   const project = findProject(registry, projectId);
   if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${projectId}`);
+  const deniedPromote = guardMember(registry, projectId, actor, 'admin');
+  if (deniedPromote) return deniedPromote;
   if (project.status === 'trashed') return fail(409, C.PROJECT_TRASHED, '回收站中的项目不能升级为系列，请先恢复');
   if (project.seriesId) return fail(409, C.PROJECT_ALREADY_IN_SERIES, '该项目已属于一个系列');
 
@@ -499,12 +516,14 @@ export function promoteProjectToSeries(dataDir, projectId, input = {}) {
    收藏与归档只动注册表元数据（metaRevision+1），不触碰画布本体与
    画布 revision —— 元数据版本与内容版本分离。 */
 
-function mutateMeta(dataDir, id, fn) {
+function mutateMeta(dataDir, id, fn, actor = '') {
   const bad = checkId(id);
   if (bad) return bad;
   const registry = loadRegistry(dataDir);
   const project = findProject(registry, id);
   if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const denied = guardMember(registry, id, actor, 'write');
+  if (denied) return denied;
   const err = fn(project, registry);
   if (err) return err;
   project.updatedAt = nowIso();
@@ -513,22 +532,22 @@ function mutateMeta(dataDir, id, fn) {
   return { ok: true, project: findProject(loadRegistry(dataDir), id) };
 }
 
-export function setProjectFavorite(dataDir, id, favorite) {
+export function setProjectFavorite(dataDir, id, favorite, actor = '') {
   if (typeof favorite !== 'boolean') return fail(422, 'FAVORITE_INVALID', 'favorite 必须是布尔');
-  return mutateMeta(dataDir, id, (p) => { p.favorite = favorite; });
+  return mutateMeta(dataDir, id, (p) => { p.favorite = favorite; }, actor);
 }
 
-export function archiveProject(dataDir, id) {
+export function archiveProject(dataDir, id, actor = '') {
   return mutateMeta(dataDir, id, (p) => {
     if (p.status === 'trashed') return fail(422, C.PROJECT_TRASHED, '回收站项目不能归档');
     p.status = 'archived'; p.archivedAt = nowIso();
-  });
+  }, actor);
 }
 
-export function unarchiveProject(dataDir, id) {
+export function unarchiveProject(dataDir, id, actor = '') {
   return mutateMeta(dataDir, id, (p) => {
     if (p.status === 'archived') { p.status = 'active'; p.archivedAt = null; }
-  });
+  }, actor);
 }
 
 export function projectPicker(dataDir, opts = {}) {

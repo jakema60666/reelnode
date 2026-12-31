@@ -736,3 +736,34 @@ export function searchProjects(registry, canvasesById = {}, query = '', opts = {
   }
   return { ok: true, query: q, hits: hits.slice(0, limit) };
 }
+
+/* ---- Member authorization (minimal usable) ----
+   Roles: owner (all), editor (write, not admin), viewer (read only).
+   Local single-user default: no actor named, or project has no members,
+   resolves to owner so the local user never locks themselves out.
+   A named actor who is not a member of a membered project gets no write. */
+export const PROJECT_ACTIONS = Object.freeze(['read', 'write', 'admin']);
+export function resolveProjectRole(project, actor) {
+  const name = str(actor).slice(0, 80);
+  const members = normalizeMembers(project && project.members);
+  if (!name || members.length === 0) return 'owner';
+  const hit = members.find((m) => m.name === name);
+  return hit ? hit.role : 'none';
+}
+export function authorizeProjectWrite(project, actor, action = 'write') {
+  const role = resolveProjectRole(project, actor);
+  const allowed = action === 'read' ? role !== 'none'
+    : action === 'admin' ? role === 'owner'
+      : role === 'owner' || role === 'editor';
+  return {
+    ok: allowed,
+    role,
+    action,
+    ...(allowed ? {} : {
+      status: 403,
+      code: 'MEMBER_FORBIDDEN',
+      error: 'MEMBER_FORBIDDEN',
+      message: `成员「${str(actor) || '未命名'}」角色 ${role} 无权执行 ${action}`,
+    }),
+  };
+}

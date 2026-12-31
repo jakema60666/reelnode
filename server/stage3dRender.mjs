@@ -5,6 +5,10 @@
  * rasterizer for framing PNG + previs MP4 (no WebGL on the server, so
  * this is a deterministic software 3D projection with painter depth sort).
  *
+ * Lighting: directional key light with gradient torso shading, rim
+ * light, soft layered contact shadows, depth fog and vignette.
+ * Honest gap vs canvas WebGL: no real geometry/textures/GLTF meshes,
+ * no shadow maps or reflections — mannequins stay shaded primitives.
  * Approximations:
  * - Out-of-focus actors/props (when camera.dof.enabled) use depth-based
  *   desaturation plus a local separable box blur on the actor bounding box.
@@ -51,7 +55,7 @@ export function computeDofBlur(depth, rawDof) {
 
 /** Human-readable server renderer notes for panorama / DOF approximations. */
 export function stage3dRenderNotes(spec) {
-  const notes = [];
+  const notes = ['服务端渲染为确定性软件投影（明暗/软阴影/景深近似），与画布 WebGL 的真实几何、贴图与阴影贴图仍有差距。'];
   if (spec?.scene?.panoramaUrl) {
     notes.push('全景背景（等距柱状图）：服务端以渐变天空与地平线近似渲染，不直接采样全景图像像素。');
   }
@@ -160,7 +164,27 @@ function makeCanvas(width, height) {
       for (let i = 0; i + 1 < xs.length; i += 2) rect(xs[i], y, xs[i + 1], y, color);
     }
   };
-  return { buf, width, height, set, rect, circle, ellipse, line, poly };
+  const blend = (x, y, [r, g, b], alpha) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const i = (y * width + x) * 3; const a = clamp(alpha, 0, 1);
+    buf[i] = Math.round(buf[i] * (1 - a) + r * a);
+    buf[i + 1] = Math.round(buf[i + 1] * (1 - a) + g * a);
+    buf[i + 2] = Math.round(buf[i + 2] * (1 - a) + b * a);
+  };
+  const blendEllipse = (cx, cy, rx, ry, color, alpha) => {
+    for (let y = Math.floor(cy - ry); y <= cy + ry; y += 1) {
+      for (let x = Math.floor(cx - rx); x <= cx + rx; x += 1) {
+        const d = ((x - cx) / Math.max(rx, 1)) ** 2 + ((y - cy) / Math.max(ry, 1)) ** 2;
+        if (d <= 1) blend(x, y, color, alpha * (1 - d * 0.75));
+      }
+    }
+  };
+  const blendRect = (x0, y0, x1, y1, color, alpha) => {
+    const xa = Math.max(0, Math.floor(Math.min(x0, x1))); const xb = Math.min(width - 1, Math.ceil(Math.max(x0, x1)));
+    const ya = Math.max(0, Math.floor(Math.min(y0, y1))); const yb = Math.min(height - 1, Math.ceil(Math.max(y0, y1)));
+    for (let y = ya; y <= yb; y += 1) for (let x = xa; x <= xb; x += 1) blend(x, y, color, alpha);
+  };
+  return { buf, width, height, set, rect, circle, ellipse, line, poly, blend, blendEllipse, blendRect };
 }
 
 /** Build a perspective projector for the stage camera (9:16 default). */
@@ -235,6 +259,10 @@ function drawBackground(cv, spec, horizonY) {
   }
 }
 
+const fogMix = (color, depth) => {
+  const f = clamp((depth - 6) / 22, 0, 0.55);
+  return color.map((v, i) => Math.round(v * (1 - f) + [58, 68, 84][i] * f));
+};
 function drawBox(cv, project, center, size, baseColor, blur = 0) {
   const { w, h, d } = size;
   const corners = [];
@@ -242,7 +270,8 @@ function drawBox(cv, project, center, size, baseColor, blur = 0) {
     corners.push(project(center.x + (sx * w) / 2, sy * h, center.z + (sz * d) / 2));
   }
   if (corners.some((c) => !c)) return;
-  const effectiveColor = blur > 0 ? desaturate(baseColor, blur * 0.7) : baseColor;
+  const boxDepth = corners.reduce((sum, c) => sum + c.depth, 0) / corners.length;
+  const effectiveColor = fogMix(blur > 0 ? desaturate(baseColor, blur * 0.7) : baseColor, boxDepth);
   const faces = [
     { idx: [4, 5, 6, 7], f: 1.15 }, // top
     { idx: [0, 1, 5, 4], f: 0.72 },
@@ -253,14 +282,22 @@ function drawBox(cv, project, center, size, baseColor, blur = 0) {
     ...face,
     depth: face.idx.reduce((s, i) => s + corners[i].depth, 0) / 4,
   })).sort((a, b) => b.depth - a.depth);
+  // soft contact shadow under the box
+  const baseCx = corners.slice(0, 4).reduce((sum, c) => sum + c.cx, 0) / 4;
+  const baseCy = Math.max(...corners.slice(0, 4).map((c) => c.cy));
+  const baseW = Math.max(...corners.slice(0, 4).map((c) => c.cx)) - Math.min(...corners.slice(0, 4).map((c) => c.cx));
+  cv.blendEllipse(baseCx, baseCy + 3, Math.max(10, baseW * 0.62), Math.max(4, baseW * 0.09), [5, 7, 10], 0.42);
   for (const face of faces) {
     cv.poly(face.idx.map((i) => [corners[i].cx, corners[i].cy]), shade(effectiveColor, face.f));
   }
+  // top edge highlight (key light catch)
+  cv.line(corners[4].cx, corners[4].cy, corners[5].cx, corners[5].cy, shade(effectiveColor, 1.45), 2);
+  cv.line(corners[5].cx, corners[5].cy, corners[6].cx, corners[6].cy, shade(effectiveColor, 1.3), 2);
 }
 
 function drawActor(cv, project, actor, blur = 0) {
   const rawColor = hexRgb(actor.color);
-  const color = blur > 0 ? desaturate(rawColor, blur) : rawColor;
+  const color = fogMix(blur > 0 ? desaturate(rawColor, blur) : rawColor, (project(actor.position.x, 0, actor.position.z)?.depth) || 5);
   const pose = actor.pose || {};
   const baseY = actor.position.y || 0;
   const heightM = Math.max(0.35, actor.heightM - (pose.crouch || 0) * 0.55);
@@ -278,7 +315,10 @@ function drawActor(cv, project, actor, blur = 0) {
   const shadowColor = blur > 0 ? desaturate([8, 10, 12], blur * 0.6) : [8, 10, 12];
   const rimColor = blur > 0 ? desaturate([14, 18, 22], blur * 0.8) : [14, 18, 22];
   // shadow
-  cv.ellipse(cx, feet.cy, shoulderW * 0.66, bodyH * 0.035 + 2, shadowColor);
+  // layered soft shadow, offset away from key light (upper-left)
+  cv.blendEllipse(cx + shoulderW * 0.14, feet.cy + 2, shoulderW * 0.95, bodyH * 0.055 + 3, shadowColor, 0.30);
+  cv.blendEllipse(cx + shoulderW * 0.08, feet.cy + 1, shoulderW * 0.68, bodyH * 0.04 + 2, shadowColor, 0.42);
+  cv.blendEllipse(cx, feet.cy, shoulderW * 0.44, bodyH * 0.028 + 1, shadowColor, 0.5);
   // legs with gait swing (phase locked to travelled distance)
   const gait = actor.moving ? Math.sin((actor.gaitPhase || 0) * Math.PI * 2) : 0;
   const legSwingPx = gait * shoulderW * 0.34 * (0.4 + (pose.legSwing || 0.6));
@@ -294,6 +334,15 @@ function drawActor(cv, project, actor, blur = 0) {
     [headCx, shoulderY], [headCx + shoulderW / 2, shoulderY],
     [cx + hipW / 2, hipY], [cx, hipY],
   ], shade(color, 0.82));
+  // vertical key-light gradient: bright shoulders fading to hips
+  for (let gy = shoulderY; gy < hipY; gy += 3) {
+    const t = (gy - shoulderY) / Math.max(1, hipY - shoulderY);
+    const half = (shoulderW / 2) * (1 - t) + (hipW / 2) * t;
+    const midX = headCx * (1 - t) + cx * t;
+    cv.blendRect(midX - half, gy, midX + half, gy + 3, [255, 246, 225], 0.16 * (1 - t));
+  }
+  // rim light on the lit shoulder/arm edge
+  cv.line(headCx - shoulderW / 2, shoulderY, cx - hipW / 2, hipY, shade(color, 1.5), Math.max(2, shoulderW * 0.045));
   // arms: gesture raises, armSwing swings opposite legs
   const armSwingPx = -gait * shoulderW * 0.26 * (pose.armSwing ?? 0.4);
   const gestureLift = (pose.gesture || 0) * bodyH * 0.30;
@@ -303,6 +352,10 @@ function drawActor(cv, project, actor, blur = 0) {
   // head with rim + facing tick
   cv.circle(headCx, head.cy + headR, headR + 2, rimColor);
   cv.circle(headCx, head.cy + headR, headR, shade(color, 1.08));
+  // hair cap + face shadow half + specular catch
+  cv.ellipse(headCx, head.cy + headR * 0.55, headR * 0.92, headR * 0.42, shade(color, 0.62));
+  cv.blendEllipse(headCx + headR * 0.42, head.cy + headR * 1.12, headR * 0.58, headR * 0.82, [20, 24, 30], 0.20);
+  cv.blendEllipse(headCx - headR * 0.38, head.cy + headR * 0.78, headR * 0.3, headR * 0.2, [255, 250, 235], 0.35);
   const facingRad = (actor.facingDeg * Math.PI) / 180;
   cv.line(headCx, head.cy + headR,
     headCx + Math.sin(facingRad) * headR * 0.9,
@@ -352,6 +405,14 @@ export function rasterizeStage3dFrame(rawTable, plan, timeSec) {
     if (item.kind === 'actor') drawActor(cv, project, item.e, blur);
     else if (item.kind === 'entrance') drawBox(cv, project, item.e.position, item.e.sizeM, [74, 62, 48], blur);
     else drawBox(cv, project, item.e.position, item.e.sizeM, hexRgb(item.e.color), blur);
+  }
+  // vignette: darken corners deterministically
+  for (let y = 0; y < H; y += 4) {
+    for (let x = 0; x < W; x += 4) {
+      const dx = (x / W - 0.5) * 2; const dy = (y / H - 0.5) * 2;
+      const d = Math.max(0, Math.hypot(dx, dy) - 0.72);
+      if (d > 0) cv.blendRect(x, y, x + 4, y + 4, [4, 6, 9], Math.min(0.34, d * 0.4));
+    }
   }
   const prog = plan.durationSec > 0 ? Math.min(1, timeSec / plan.durationSec) : 0;
   cv.rect(0, H - 5, W - 1, H - 1, [30, 36, 44]);
