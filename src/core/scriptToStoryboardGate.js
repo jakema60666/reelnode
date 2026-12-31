@@ -20,6 +20,9 @@
 
 import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits, deriveTargetSeconds, EPISODE_MIN_SEC, SEGMENT_PLAN_MIN_SEC, SEGMENT_PLAN_MAX_SEC, SEGMENT_SUBSHOT_MIN, SEGMENT_SUBSHOT_MAX, normalizeScriptMode, resolveScriptMode, HUOBAO_EPISODE_MIN_SEC, HUOBAO_EPISODE_MAX_SEC, HUOBAO_SEGMENT_AVG_SEC, HUOBAO_SEGMENT_COUNT_TOLERANCE, HUOBAO_SUBSHOT_MIN_SEC, HUOBAO_SUBSHOT_MAX_SEC } from './huobaoRules.js';
 import { countScriptChars, countNarrationQuota, validateAtMentionBindings, compileHuobaoVideoPrompt } from './scriptMode.js';
+import { validateBlocking } from './blockingStage.js';
+
+export { validateBlocking, compileBlockingDeclaration, buildTopDownBlockingSvg, blockingMapReference, deriveHandoverCards, findAxisCrossings, mirrorAcrossAxis, stageSceneToBlockingTable, blockingTableToStageScene } from './blockingStage.js';
 
 export { deriveTargetSeconds, normalizeScriptMode, resolveScriptMode, compileHuobaoVideoPrompt };
 
@@ -681,6 +684,18 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     }
   }
 
+  // Deep blocking gate: coordinate registry + five-element placements +
+  // geometric axis check + handover inheritance. Production requires a
+  // blocking table per segment (segment.blocking or scene.blocking).
+  const blockingSegments = declaredSegments || plannedSegments;
+  const blockingCheck = validateBlocking({
+    scenes, shots, segments: blockingSegments, production,
+  });
+  for (const iss of blockingCheck.issues) {
+    pushIssue({ category: iss.category, severity: iss.severity,
+      message: iss.message, suggestion: iss.suggestion });
+  }
+
   // Narration quota: laoli OS/VO caps warn; huobao only qualitatively
   // reduces narration — metrics reported, no hard gate, no warning.
   const narrationQuota = countNarrationQuota([
@@ -779,6 +794,7 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     shotCount: shots.length,
     maxClipSec, targetEngine, totalDurationSec, targetSeconds, targetSource, dialogueChars,
     scriptMode, scriptChars, segmentCountCheck, atMentionCheck, narrationQuota,
+    blockingCheck: { ok: blockingCheck.ok, tables: blockingCheck.tables, handoverCards: blockingCheck.handoverCards, crossings: blockingCheck.crossings, declarations: blockingCheck.declarations },
     segments: plannedSegments,
     dialogueDensity,
     summary: blocked

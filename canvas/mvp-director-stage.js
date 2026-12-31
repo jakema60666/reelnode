@@ -36,6 +36,9 @@
     dragOrigPitch: 0,
     dragOrigPanX: 0,
     dragOrigPanY: 0,
+    dragEntityId: '',
+    dragOrigEntityX: 0,
+    dragOrigEntityZ: 0,
     lastWritebackStatus: '未回写',
     canvas: null,
     ctx: null,
@@ -288,7 +291,23 @@
     const prev = scene.lastWriteback;
     const same = prev && prev.stageHash === stageHash && prev.targetShotId === scene.targetShotId;
     const version = same ? Math.max(1, prev.version || 1) : (prev ? (prev.version || 0) + 1 : 1);
-    const promptAnchorText = `[3D导演台锚点 | ${focalMm}mm · ${scale.label} · ${move} | ${stageHash}] 走位：${blockingSummary}；机位：${cameraSummary}。`;
+    const blockingTable = {
+      sceneId: scene.sceneId || '', segmentId: scene.targetShotId || 'shot_01',
+      coordinateSystem: { origin: '3D导演台原点', anchors: scene.entities.filter((e) => e.type === 'prop').map((e) => ({ id: e.id, name: e.name, x: e.x, z: e.z })) },
+      camera: cam ? { id: cam.id, name: cam.name, x: camS.x, z: camS.z, yawDeg: camS.yaw, fovDeg: camS.fov || 45 } : { x: 0, z: 6, yawDeg: 180 },
+      placements: scene.entities.filter((e) => e.type === 'character').map((ch) => {
+        const pose = interpolatePose(scene, ch.id, 0);
+        const anchor = scene.entities.find((e) => e.type === 'prop');
+        return { characterId: ch.id, name: ch.name, x: pose.x, z: pose.z, facingDeg: pose.yaw,
+          anchorId: anchor ? anchor.id : '', anchorSide: 'beside', along: 0.5,
+          posture: ch.posture || 'stand', task: ch.task || '无' };
+      }),
+      axis: (() => { const cs = scene.entities.filter((e) => e.type === 'character');
+        return cs.length >= 2 ? { aId: cs[0].id, bId: cs[1].id } : {}; })(),
+    };
+    const blockingDeclaration = '【站位声明·段首唯一真相源】\n' + blockingTable.placements.map((pl) =>
+      `${pl.name}：${zoneLabel(pl.x, pl.z)}·坐标(${pl.x},${pl.z})·朝向${pl.facingDeg}°·${pl.posture === 'sit' ? '坐' : '站立'}·${pl.task}`).join('\n');
+    const promptAnchorText = `[3D导演台锚点 | ${focalMm}mm · ${scale.label} · ${move} | ${stageHash}] 走位：${blockingSummary}；机位：${cameraSummary}。\n${blockingDeclaration}`;
     return {
       schemaVersion: '1.0.0',
       stageHash,
@@ -301,6 +320,8 @@
       shotScaleCode: scale.code,
       cameraMovement: move,
       blockingSummary,
+      blocking: blockingTable,
+      blockingDeclaration,
       cameraSummary,
       promptAnchorText,
       keyframesJson: scene.keyframes,
@@ -439,6 +460,8 @@
       node.stageHash = wb.stageHash;
       if (node.data && typeof node.data === 'object') {
         node.data.directorStagePrompt = wb.promptAnchorText;
+        if (wb.blocking) node.data.blocking = wb.blocking;
+        if (wb.blockingDeclaration) node.data.blockingDeclaration = wb.blockingDeclaration;
         node.data.stageHash = wb.stageHash;
       }
       if (typeof window.render === 'function') window.render();
@@ -891,7 +914,7 @@
       `  <div class="ds-canvas-wrap">` +
       `    <canvas class="ds-canvas" id="dsCanvas"></canvas>` +
       `    <div class="ds-canvas-hud"><span class="ds-hud-chip" id="dsHudLeft">自由透视</span><span class="ds-hud-chip" id="dsHudRight"></span></div>` +
-      `    <div class="ds-canvas-hint">拖拽旋转视角 · Shift+拖拽平移 · 滚轮缩放（零 CDN 纯原生 Canvas 2D 投影）</div>` +
+      `    <div class="ds-canvas-hint">俯视拖拽实体改站位坐标 · 拖拽旋转视角 · Shift+拖拽平移 · 滚轮缩放</div>` +
       `  </div>` +
       `  <aside class="ds-side-panel">` +
       `    <section class="ds-card">` +
@@ -1064,7 +1087,30 @@
     const canvas = state.canvas;
     canvas.addEventListener('pointerdown', (ev) => {
       state.dragging = true;
-      state.dragMode = ev.shiftKey ? 'pan' : 'orbit';
+      state.dragEntityId = '';
+      if (state.view.mode === 'top' && !ev.shiftKey) {
+        const rect = canvas.getBoundingClientRect();
+        const mx = ev.clientX - rect.left;
+        const my = ev.clientY - rect.top;
+        const camEnt = state.scene.entities.find((e) => e.id === state.scene.activeCameraId && e.type === 'camera')
+          || state.scene.entities.find((e) => e.type === 'camera');
+        const camPose = camEnt ? interpolatePose(state.scene, camEnt.id, state.currentTime) : null;
+        let best = null;
+        let bestDist = 28;
+        for (const ent of state.scene.entities) {
+          const pose = interpolatePose(state.scene, ent.id, state.currentTime);
+          const pt = project(pose, state.view, canvas.width, canvas.height, camPose);
+          const d = Math.hypot(pt.x - mx, pt.y - my);
+          if (d < bestDist) { bestDist = d; best = ent; }
+        }
+        if (best) {
+          state.dragEntityId = best.id;
+          state.selectedEntityId = best.id;
+          state.dragOrigEntityX = best.x;
+          state.dragOrigEntityZ = best.z;
+        }
+      }
+      state.dragMode = state.dragEntityId ? 'entity' : (ev.shiftKey ? 'pan' : 'orbit');
       state.dragStartX = ev.clientX;
       state.dragStartY = ev.clientY;
       state.dragOrigYaw = state.view.orbitYaw;
@@ -1077,7 +1123,20 @@
       if (!state.dragging) return;
       const dx = ev.clientX - state.dragStartX;
       const dy = ev.clientY - state.dragStartY;
-      if (state.dragMode === 'pan' || state.view.mode === 'top' || state.view.mode === 'side') {
+      if (state.dragMode === 'entity' && state.dragEntityId) {
+        const ent = state.scene.entities.find((e) => e.id === state.dragEntityId);
+        if (ent) {
+          const scale = 34 * clamp(state.view.zoom || 1, 0.35, 3.5);
+          ent.x = round2(clamp(state.dragOrigEntityX + dx / scale, -GRID_EXTENT, GRID_EXTENT));
+          ent.z = round2(clamp(state.dragOrigEntityZ + dy / scale, -GRID_EXTENT, GRID_EXTENT));
+          // keep keyframe at current time in sync so pose follows the drag
+          const kf = (state.scene.keyframes || []).find((k) => k.entityId === ent.id
+            && Math.abs(k.t - state.currentTime) < 0.05);
+          if (kf) { kf.x = ent.x; kf.z = ent.z; }
+          renderInspector();
+          renderWritebackBar();
+        }
+      } else if (state.dragMode === 'pan' || state.view.mode === 'top' || state.view.mode === 'side') {
         state.view.panX = state.dragOrigPanX + dx;
         state.view.panY = state.dragOrigPanY + dy;
       } else {
@@ -1086,7 +1145,17 @@
       }
       drawStage();
     });
-    const endDrag = () => { state.dragging = false; };
+    const endDrag = () => {
+      if (state.dragging && state.dragMode === 'entity' && state.dragEntityId) {
+        const ent = state.scene.entities.find((e) => e.id === state.dragEntityId);
+        persistScene({ action: 'updateEntity', entityId: state.dragEntityId,
+          patch: ent ? { x: ent.x, z: ent.z } : {} });
+        if (ent) notify(`站位已更新：${ent.name} (${ent.x}, ${ent.z})`);
+        renderSidePanel();
+      }
+      state.dragging = false;
+      state.dragEntityId = '';
+    };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
     canvas.addEventListener('wheel', (ev) => {
