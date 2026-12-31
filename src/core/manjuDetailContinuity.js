@@ -4,13 +4,13 @@
  * 并做尾帧集成检查。纯函数、零依赖、确定性判定，不调用模型。
  *
  * 规则来源（agy 蜂群深度参考开源，2026-12-27 提炼，零抄码）：
- *  - shuohao novel-staging / novel-storyboard：世界坐标站位、同侧防叠位、
+ *  - spatial staging / storyboard：世界坐标站位、同侧防叠位、
  *    eyeline 必填、景别枚举、空镜 characters=[]、禁双胞胎、禁三视图直喂视频
- *  - Toonflow shotCraft / shotDesign / lightingAndColor / sound /
+ *  - shot craft / shot design / lighting and color / sound /
  *    segmentationAndAssembly：180° 轴线、越轴须建立过程、对切视线左右对应、
  *    跨段衔接三选一、跨段禁硬接未完成动作、单场单光向、受光继承、
  *    声场三选一、音色块冻结
- *  - huobao extractor / storyboard-breaker / character-stylings：
+ *  - long extractor / storyboard-breaker / character-stylings：
  *    造型卡分级绑定、换装锁脸派生、道具关键件上限
  *  - drama-skills editing-guide / stage-contract / voice-direction：
  *    字幕安全区（竖屏底边 24% / 横屏 9%）、单行字数、VO 闭口、
@@ -66,7 +66,7 @@ export const DETAIL_CATEGORY_LABELS = Object.freeze({
   identity_age_qc: '年龄同脸QC',
 });
 
-// 景别档位：数值越大越近。跨段衔接三选一要求景别差 >= 2 档（Toonflow）。
+// 景别档位：数值越大越近。跨段衔接三选一要求景别差 >= 2 档（blocking geometry）。
 export const SHOT_SCALE_RANKS = Object.freeze({
   'extreme-wide': 0, '大远景': 0,
   wide: 1, '远景': 1, '全景': 1,

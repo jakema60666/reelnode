@@ -31,17 +31,17 @@ import {
   ANTI_SPLIT_NEGATIVE_PROMPT,
   buildImagePromptWithLocks,
   buildVideoPrompt,
-  generateHuobaoDualPrompts,
+  generateLongDualPrompts,
   inferPhotographyParams,
-} from '../src/core/huobaoPrompt.js';
+} from '../src/core/segmentPrompt.js';
 import { inferPhotographyParams as LP_INFER_PHOTO } from '../src/core/lightingPresets.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-function loadBrowserHuobaoRuntime() {
-  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+function loadBrowserLongRuntime() {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
   const doc = {
     readyState: 'loading',
     addEventListener: () => {},
@@ -63,12 +63,12 @@ function loadBrowserHuobaoRuntime() {
     JSON,
     RegExp,
   });
-  vm.runInContext(code, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
-  return win.ReelNodeHuobaoPrompt;
+  vm.runInContext(code, ctx, { filename: 'canvas/mvp-segment-prompt.js' });
+  return win.ReelNodeSegmentPrompt;
 }
 
 test('r92-01 SSOT sync: PROMPT_CONTRACTS, formatFirstToLastMotionRule, getPromptContractLines, ANTI_SPLIT_NEGATIVE_PROMPT, and PROP_LOCK stripping match browser runtime', () => {
-  const ui = loadBrowserHuobaoRuntime();
+  const ui = loadBrowserLongRuntime();
 
   // Exact SSOT identity on core re-exports
   assert.equal(PROMPT_CONTRACTS, LOCK_PROMPT_CONTRACTS);
@@ -286,7 +286,7 @@ test('r92-04 static camera exemption and buildLastFramePrompt movement × durati
   assert.doesNotMatch(staticVid, /首帧→尾帧运镜演化/);
 
   // Browser runtime also exempts static shot
-  const ui = loadBrowserHuobaoRuntime();
+  const ui = loadBrowserLongRuntime();
   const uiStatic = ui.generateDualPrompts({
     scene: '@走廊',
     characters: '@林默',
@@ -313,7 +313,7 @@ test('r92-04 static camera exemption and buildLastFramePrompt movement × durati
       assert.notEqual(shortRes.evolutionRule, longRes.evolutionRule);
     }
 
-    // Must NOT contain LMD contradictory 100%-identical-composition hard lock
+    // Must NOT contain style-pack contradictory 100%-identical-composition hard lock
     assert.doesNotMatch(longRes.prompt, /100%\s*(?:一致|相同)|严禁画面重新构图/);
   }
 
@@ -494,7 +494,7 @@ test('r92-07 validateImagePromptLocks splits locksOk / contractsOk / allOk seman
   assert.equal(composed.validation.ok, true);
 
   // Appearance words locked in image_prompt, NEVER injected into video_prompt body
-  const dual = generateHuobaoDualPrompts(
+  const dual = generateLongDualPrompts(
     {
       scene: '@天台走廊',
       characters: ['@林默'],

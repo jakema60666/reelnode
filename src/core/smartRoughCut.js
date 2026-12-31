@@ -24,7 +24,7 @@ import {
   CHINESE_CHARS_PER_SEC_NOMINAL,
   DIALOGUE_CUT_BUFFER_SEC,
   LATIN_WORD_TO_CJK_WEIGHT,
-} from './huobaoRules.js';
+} from './segmentRules.js';
 
 export const DEFAULT_ROUGH_CUT_PARAMS = Object.freeze({
   silenceThresholdDb: -32,
@@ -552,7 +552,7 @@ export function countDialogueUnits(text = '') {
   return {
     cjkChars: cjkMatches.length,
     latinWords: latinWords.length,
-    // Unified English/digit token weight from huobaoRules.js
+    // Unified English/digit token weight from segmentRules.js
     effectiveChars: round3(cjkMatches.length + latinWords.length * LATIN_WORD_TO_CJK_WEIGHT),
     cleanText: clean,
   };

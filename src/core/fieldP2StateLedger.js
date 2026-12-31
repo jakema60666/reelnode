@@ -1,12 +1,12 @@
 /**
- * ReelNode - src/core/laoliP2StateLedger.js
- * 漫剧老李 P2-A：六阶段状态机 + STALE 传播 / 长剧批次合同 + 跨批连续性账本。
+ * ReelNode - src/core/fieldP2StateLedger.js
+ * 字段分镜 P2-A：六阶段状态机 + STALE 传播 / 长剧批次合同 + 跨批连续性账本。
  * 纯函数、零依赖、确定性判定，不调用模型，不原地修改入参，
- * 不依赖 chapterPipelineFsm.js / laoliP1Roundtable.js。
+ * 不依赖 chapterPipelineFsm.js / fieldP1Roundtable.js。
  *
  * 边界声明：本模块管「项目级六阶轻量锁定链」
  *   SOURCE → IP → BIBLE → EPISODE_PLAN → SCRIPT → STORYBOARD。
- * 老李原文第六阶是五席圆桌审核（已独立落于 laoliP1Roundtable.js），
+ * 规范原文第六阶是五席圆桌审核（已独立落于 fieldP1Roundtable.js），
  * 且编剧链内禁止产出分镜；ReelNode 把第六阶换成下游 STORYBOARD，
  * 只做只读继承上游锁定版本的交接锁，不替代圆桌决策门，
  * 也不与单集 chapterPipelineFsm 共用同一份状态对象
@@ -18,7 +18,7 @@
  *    校验清单全 PASS 且 failure_flags 为空才能锁定、失败标记不得手工
  *    清空、批次入口/变化/出口/钩子债务/下批第一动作、连续性账本维度、
  *    上批出口 = 本批入口、改主事件/主钩子/兑现集须退回上游重锁。
- *  - sd-script-engine/SKILL.md：阶段状态集合（老李 7 态收敛为本模块
+ *  - sd-script-engine/SKILL.md：阶段状态集合（字段分镜 7 态收敛为本模块
  *    轻量 4 态 DRAFT/LOCKED/STALE/ARCHIVED）、锁定输入变更向下传播
  *    STALE、长剧批次合同必填项、每批 3–8 集推荐。
  *  - sd-script-engine/references/episode-planning.md：钩子兑现账本
@@ -29,7 +29,7 @@
  *    聊天记忆记 BATCH_CONTEXT_GAP、钩子账本跨批唯一禁重新编号。
  *  - sd-qc-engine/references/continuity-ledger.md：入口状态 → 变化清单
  *    → 出口状态台账形态。
- *  - ~/workspace/reelnode-jubao-ep001/漫剧老李深度差距.md 第 13/15 项。
+ *  - ~/workspace/reelnode-jubao-ep001/字段分镜深度差距.md 第 13/15 项。
  *
  * 设计审查采纳点（agy 设计审查 + 本地 grep 原文复核）：
  *  - contentHash 相同视为无实质变更，不传播 STALE（防排版/备注误报）；
@@ -51,7 +51,7 @@
  * 会把整条链锁死）；废弃草稿不走归档。
  */
 
-export const LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION = '1.0.0';
+export const FIELD_P2_STATE_LEDGER_SCHEMA_VERSION = '1.0.0';
 
 export const STAGE_IDS = Object.freeze([
   'SOURCE', 'IP', 'BIBLE', 'EPISODE_PLAN', 'SCRIPT', 'STORYBOARD',
@@ -121,7 +121,7 @@ export const STAGE_TRANSITIONS = Object.freeze({
   ARCHIVED: Object.freeze([]),
 });
 
-export const LAOLI_P2_ERROR_CODES = Object.freeze({
+export const FIELD_P2_ERROR_CODES = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT',
   UNKNOWN_STAGE: 'UNKNOWN_STAGE',
   MISSING_STAGE: 'MISSING_STAGE',
@@ -335,7 +335,7 @@ export function createPipelineState(projectId = '', opts = {}) {
   const stages = {};
   for (const id of STAGE_IDS) stages[id] = emptyStageRecord(id);
   return deepFreeze({
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     projectId: cleanStr(projectId) || cleanStr(opts.projectId),
     stages,
     history: [],
@@ -351,7 +351,7 @@ function normalizePipelineState(input, errors, warnings) {
   for (const id of STAGE_IDS) stages[id] = emptyStageRecord(id);
   if (!isPlainObject(input)) {
     errors.push(makeIssue('INVALID_INPUT', 'pipelineState', 'pipelineState 必须是对象'));
-    return { schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION, projectId: '', stages, history: [] };
+    return { schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION, projectId: '', stages, history: [] };
   }
   const rawStages = input.stages;
   const entries = [];
@@ -411,7 +411,7 @@ function normalizePipelineState(input, errors, warnings) {
     }
   }
   return {
-    schemaVersion: cleanStr(input.schemaVersion) || LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: cleanStr(input.schemaVersion) || FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     projectId: cleanStr(input.projectId),
     stages,
     history: Array.isArray(input.history) ? clone(input.history) : [],
@@ -495,7 +495,7 @@ function pipelineResult(state, errors, warnings, extra = {}) {
   const counts = { DRAFT: 0, LOCKED: 0, STALE: 0, ARCHIVED: 0 };
   for (const id of STAGE_IDS) counts[state.stages[id].status] += 1;
   const result = {
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -1164,7 +1164,7 @@ function normalizeBatch(raw, errors, warnings) {
 
 function batchResult(batch, errors, warnings, extra = {}) {
   const result = {
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -1243,7 +1243,7 @@ export function validateBatchContract(rawBatch, opts = {}) {
 /** 新建空连续性账本。 */
 export function createContinuityLedger(projectId = '') {
   return deepFreeze({
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     projectId: cleanStr(projectId),
     lastBatchId: null,
     lastEpisodeEnd: null,
@@ -1282,7 +1282,7 @@ function normalizeLedger(raw, errors) {
   const seenHookIds = Array.isArray(raw.seenHookIds)
     ? raw.seenHookIds.map(cleanStr).filter(Boolean) : [];
   return {
-    schemaVersion: cleanStr(raw.schemaVersion) || LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: cleanStr(raw.schemaVersion) || FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     projectId: cleanStr(raw.projectId),
     lastBatchId: cleanStr(raw.lastBatchId) || null,
     lastEpisodeEnd: parseEpisodeNumber(raw.lastEpisodeEnd),
@@ -1474,7 +1474,7 @@ export function carryOverLedger(rawLedger, rawBatch, opts = {}) {
   const batch = normalizeBatch(rawBatch, batchErrors, batchWarnings);
   if (!batch || (errors.length > 0 && opts.force !== true)) {
     const result = {
-      schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+      schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
       ok: false,
       errors,
       warnings,
@@ -1524,7 +1524,7 @@ export function carryOverLedger(rawLedger, rawBatch, opts = {}) {
     }
   }
   const nextLedger = {
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     projectId: ledger.projectId || cleanStr(opts.projectId),
     lastBatchId: batch.batchId,
     lastEpisodeEnd: batch.episodeEnd,
@@ -1544,7 +1544,7 @@ export function carryOverLedger(rawLedger, rawBatch, opts = {}) {
     }],
   };
   const result = {
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -1572,7 +1572,7 @@ export function validateBatchChain(rawBatches, opts = {}) {
   if (!Array.isArray(rawBatches)) {
     errors.push(makeIssue('INVALID_INPUT', 'batches', 'batches 必须是批次合同数组'));
     const result = {
-      schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION, ok: false, errors, warnings,
+      schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION, ok: false, errors, warnings,
       ledger: createContinuityLedger(opts.projectId || ''),
       summary: { errorCount: 1, warningCount: 0, batchCount: 0 },
     };
@@ -1591,7 +1591,7 @@ export function validateBatchChain(rawBatches, opts = {}) {
     }
   });
   const result = {
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -1634,12 +1634,12 @@ export function formatBatchReport(result) {
  * batches 走整链结转审计；batch 单批对照 ledger 校验。
  * 返回 { ok, errors, warnings, summary, report（中文）, pipeline?, chain?, batchResult? }。
  */
-export function validateLaoliP2(input = {}, opts = {}) {
+export function validateFieldP2(input = {}, opts = {}) {
   const errors = [];
   const warnings = [];
   const src = isPlainObject(input) ? input : {};
   if (!isPlainObject(input)) {
-    errors.push(makeIssue('INVALID_INPUT', 'input', 'validateLaoliP2 入参必须是对象'));
+    errors.push(makeIssue('INVALID_INPUT', 'input', 'validateFieldP2 入参必须是对象'));
   }
   let pipeline = null;
   let chain = null;
@@ -1665,7 +1665,7 @@ export function validateLaoliP2(input = {}, opts = {}) {
       '未提供 pipelineState / batches / batch 任何一项，无可校验内容'));
   }
   const result = {
-    schemaVersion: LAOLI_P2_STATE_LEDGER_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_STATE_LEDGER_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -1680,13 +1680,13 @@ export function validateLaoliP2(input = {}, opts = {}) {
       batchCount: chain ? chain.summary.batchCount : (single ? 1 : 0),
     },
   };
-  result.report = formatLaoliP2Report(result);
+  result.report = formatFieldP2Report(result);
   return deepFreeze(result);
 }
 
-export function formatLaoliP2Report(result) {
+export function formatFieldP2Report(result) {
   if (!isPlainObject(result)) return '无 P2 状态机/账本校验结果';
-  const lines = ['漫剧老李 P2-A 状态机与连续性账本聚合报告'];
+  const lines = ['字段分镜 P2-A 状态机与连续性账本聚合报告'];
   if (result.pipeline) lines.push(result.pipeline.report);
   if (result.chain) lines.push(result.chain.report);
   if (result.batchResult) lines.push(result.batchResult.report);

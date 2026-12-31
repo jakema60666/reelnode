@@ -1,6 +1,6 @@
 /**
- * ReelNode - src/core/huobaoPrompt.js
- * Zero-dependency pure ESM core module implementing 6 huobao-drama (chatfire-AI)
+ * ReelNode - src/core/segmentPrompt.js
+ * Zero-dependency pure ESM core module implementing 6 长集分镜 ()
  * prompt-engineering & validation rules:
  *  1. Timed 3-second segment video prompt format (header + continuous 0-3s, 3-6s... timeline)
  *  2. Storyboard block (8-15s) same-scene constraint & 【镜头N】 -> 1-2 x 3s segment mapping
@@ -88,8 +88,8 @@ import {
   PSYCHOLOGY_TERMS,
   METAPHOR_PATTERNS,
   STATIC_IMAGE_MOTION_TERMS,
-  HUOBAO_RULES,
-  HUOBAO_RULES_SUMMARY,
+  LONG_RULES,
+  LONG_RULES_SUMMARY,
   stripNonComplianceMetadata,
   getSegmentCapSec,
   getSegmentCharCaps,
@@ -99,7 +99,7 @@ import {
   getSegmentCountForShot,
   countDialogueUnits,
   estimateDialogueDuration,
-} from './huobaoRules.js';
+} from './segmentRules.js';
 
 export {
   SEGMENT_SEC,
@@ -123,8 +123,8 @@ export {
   PSYCHOLOGY_TERMS,
   METAPHOR_PATTERNS,
   STATIC_IMAGE_MOTION_TERMS,
-  HUOBAO_RULES,
-  HUOBAO_RULES_SUMMARY,
+  LONG_RULES,
+  LONG_RULES_SUMMARY,
   stripNonComplianceMetadata,
   getSegmentCapSec,
   getSegmentCharCaps,
@@ -203,7 +203,7 @@ export function formatEmotionBeat(raw) {
 }
 
 /**
- * Normalizes a shot object with huobao-drama required metadata fields.
+ * Normalizes a shot object with 长集分镜 required metadata fields.
  */
 export function normalizeShotFields(shot = {}, index = 0) {
   const characters = uniqueStrings(
@@ -1023,7 +1023,7 @@ export function buildVideoPrompt(block = {}, built = null, opts = {}) {
 /**
  * End-to-end generator producing dual prompts + full structured validation summary.
  */
-export function generateHuobaoDualPrompts(block = {}, opts = {}) {
+export function generateLongDualPrompts(block = {}, opts = {}) {
   const built = buildTimedSegments(block, opts);
   const blockValidation = validateStoryboardBlock(block, built, opts);
 
@@ -1292,7 +1292,7 @@ export function buildShotPromptsFromManifest(manifest = {}, opts = {}) {
       return [...norm.props, ...(autoExtract ? extractPropsFromText(norm.action) : [])];
     })).map((pr) => propByName.get(pr.name) || pr);
     const first = normalizeShotFields(seg.shots[0], 0);
-    const dual = generateHuobaoDualPrompts({
+    const dual = generateLongDualPrompts({
       scene: first.scene,
       characters: [...new Set(seg.shots.flatMap((sh) => normalizeShotFields(sh, 0).characters))],
       shots: seg.shots,

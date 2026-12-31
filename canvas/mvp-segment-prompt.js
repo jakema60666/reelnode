@@ -1,5 +1,5 @@
-/* ReelNode MVP - mvp-huobao-prompt.js
- * Browser runtime & UI panel for huobao-drama (chatfire-AI) prompt rules:
+/* ReelNode MVP - mvp-segment-prompt.js
+ * Browser runtime & UI panel for 长集分镜 () prompt rules:
  *  1. Timed 3-second segment video_prompt format
  *  2. 8-15s storyboard block (same-scene constraint) & 【镜头N】 -> 1-2 x 3s segment mapping
  *  3. bgmPrompt / sfx / emotionBeat metadata completion
@@ -10,8 +10,8 @@
 'use strict';
 
 (function () {
-  // Mirrors src/core/huobaoRules.js (Single Source of Truth); strictly verified by tests/r56-huobao-rule-consistency.test.mjs
-  const _SHARED = (typeof window !== 'undefined' && window.ReelNodeHuobaoRules) || null;
+  // Mirrors src/core/segmentRules.js (Single Source of Truth); strictly verified by tests/r56-long-rule-consistency.test.mjs
+  const _SHARED = (typeof window !== 'undefined' && window.ReelNodeLongRules) || null;
   const SEGMENT_SEC = _SHARED ? _SHARED.SEGMENT_SEC : 3;
   const FLOW_CLIP_SEC = _SHARED ? _SHARED.FLOW_CLIP_SEC : 8;
   const FLOW_CLIP_MIN_MERGE_SEC = _SHARED ? _SHARED.FLOW_CLIP_MIN_MERGE_SEC : 3;
@@ -2603,7 +2603,7 @@
   }
 
   function renderModal() {
-    const body = document.getElementById('huobaoPromptBody');
+    const body = document.getElementById('segmentPromptBody');
     if (!body) return;
     const res = generateDualPrompts(currentBlock);
 
@@ -2907,7 +2907,7 @@
   }
 
   function openModal(nodeOrId) {
-    const modal = document.getElementById('huobaoPromptModal');
+    const modal = document.getElementById('segmentPromptModal');
     if (nodeOrId !== undefined && nodeOrId !== null) {
       loadBlockFromNode(nodeOrId);
     } else {
@@ -2920,11 +2920,11 @@
   }
 
   function closeModal() {
-    const modal = document.getElementById('huobaoPromptModal');
+    const modal = document.getElementById('segmentPromptModal');
     if (modal) modal.classList.remove('open');
   }
 
-  function renderHuobaoInspectorSection(body, sel) {
+  function renderLongInspectorSection(body, sel) {
     if (!body || !sel || sel.type !== 'video') return;
     const data = sel.data || (sel.data = {});
     const box = document.createElement('div');
@@ -2932,7 +2932,7 @@
     box.innerHTML = `
       <div class="hb-insp-title">
         <span>分镜增强字段 & 双提示词</span>
-        <button class="btn" type="button" id="btnInspOpenHuobao" style="padding:2px 6px;font-size:10.5px;">分段生成</button>
+        <button class="btn" type="button" id="btnInspOpenLong" style="padding:2px 6px;font-size:10.5px;">分段生成</button>
       </div>
       <div class="hb-field"><label>BGM 提示 (bgmPrompt)</label><input class="hb-input" id="inspHbBgm" value="${safeAttr(data.bgmPrompt || '')}" placeholder="例：低频悬疑弦乐，渐强后留白"></div>
       <div class="hb-field"><label>音效 (sfx)</label><input class="hb-input" id="inspHbSfx" value="${safeAttr(data.sfx || '')}" placeholder="例：脚步声、雨滴声"></div>
@@ -2975,20 +2975,20 @@
     bindInspField('#inspHbEra', 'era');
     bindInspField('#inspHbProps', 'props');
     bindInspField('#inspHbMovement', 'movement');
-    box.querySelector('#btnInspOpenHuobao')?.addEventListener('click', () => {
+    box.querySelector('#btnInspOpenLong')?.addEventListener('click', () => {
       openModal(sel.id);
     });
   }
 
   function init() {
-    document.getElementById('btnHuobaoPrompt')?.addEventListener('click', openModal);
-    document.getElementById('btnCloseHuobaoPrompt')?.addEventListener('click', closeModal);
-    document.getElementById('huobaoPromptModal')?.addEventListener('click', (e) => {
-      if (e.target.id === 'huobaoPromptModal') closeModal();
+    document.getElementById('btnSegmentPrompt')?.addEventListener('click', openModal);
+    document.getElementById('btnCloseSegmentPrompt')?.addEventListener('click', closeModal);
+    document.getElementById('segmentPromptModal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'segmentPromptModal') closeModal();
     });
   }
 
-  window.ReelNodeHuobaoPrompt = {
+  window.ReelNodeSegmentPrompt = {
     generateDualPrompts,
     composeImagePromptLocks,
     composeLockedImagePrompt,
@@ -3081,7 +3081,7 @@
       STATIC_MOTION_TERMS,
     },
   };
-  window.renderHuobaoInspectorSection = renderHuobaoInspectorSection;
+  window.renderLongInspectorSection = renderLongInspectorSection;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

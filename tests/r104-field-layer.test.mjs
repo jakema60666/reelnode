@@ -1,5 +1,5 @@
 /**
- * ReelNode R104 — laoli field-layer P0: production shots must carry
+ * ReelNode R104 — field field-layer P0: production shots must carry
  * stateIn/stateOut/gaze/lighting(segment-inheritable)/sound{sfx,voice}/
  * dialogueStress, action granularity, >6s action phases, segment exit
  * frame six items with entry auto-inherit. Prompt compile carries fields.
@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { validateScriptToStoryboard, planSegments } from '../src/core/scriptToStoryboardGate.js';
-import { buildTimedSegments, buildImagePrompt } from '../src/core/huobaoPrompt.js';
+import { buildTimedSegments, buildImagePrompt } from '../src/core/segmentPrompt.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOOPBACK = ['127', '0', '0', '1'].join('.');

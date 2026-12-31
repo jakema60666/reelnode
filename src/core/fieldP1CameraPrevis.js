@@ -1,6 +1,6 @@
 /**
- * ReelNode - src/core/laoliP1CameraPrevis.js
- * 漫剧老李 P1-B：机位物理 / P4.5 预演故事板 / 空间色彩与场景路由。
+ * ReelNode - src/core/fieldP1CameraPrevis.js
+ * 字段分镜 P1-B：机位物理 / P4.5 预演故事板 / 空间色彩与场景路由。
  * 纯函数、零依赖、确定性判定，不调用模型；报告为中文。
  *
  * 规则提炼来源（只读文本提炼规则，零抄码，2026-12-27）：
@@ -39,9 +39,9 @@
  *    tags|route|sceneType, description|note }
  */
 
-export const LAOLI_P1_SCHEMA_VERSION = '1.0.0';
+export const FIELD_P1_SCHEMA_VERSION = '1.0.0';
 
-export const LAOLI_P1_CATEGORIES = Object.freeze([
+export const FIELD_P1_CATEGORIES = Object.freeze([
   'physics_axiom',
   'camera_budget',
   'style_taboo',
@@ -52,7 +52,7 @@ export const LAOLI_P1_CATEGORIES = Object.freeze([
   'crowd_behavior',
 ]);
 
-export const LAOLI_P1_CATEGORY_LABELS = Object.freeze({
+export const FIELD_P1_CATEGORY_LABELS = Object.freeze({
   physics_axiom: '物理公理',
   camera_budget: '机位预算',
   style_taboo: '画风基底禁忌',
@@ -88,7 +88,7 @@ function sceneKey(seg) {
 function issue(list, category, severity, segmentId, message, suggestion) {
   list.push(Object.freeze({
     category,
-    categoryLabel: LAOLI_P1_CATEGORY_LABELS[category],
+    categoryLabel: FIELD_P1_CATEGORY_LABELS[category],
     severity,
     segmentId: segmentId || '',
     message,
@@ -97,14 +97,14 @@ function issue(list, category, severity, segmentId, message, suggestion) {
 }
 function summarize(issues, extra = {}) {
   const byCategory = {};
-  for (const cat of LAOLI_P1_CATEGORIES) byCategory[cat] = { error: 0, warning: 0 };
+  for (const cat of FIELD_P1_CATEGORIES) byCategory[cat] = { error: 0, warning: 0 };
   let errorCount = 0; let warningCount = 0;
   for (const it of issues) {
     if (byCategory[it.category]) byCategory[it.category][it.severity] += 1;
     if (it.severity === 'error') errorCount += 1; else warningCount += 1;
   }
   return Object.freeze({
-    schemaVersion: LAOLI_P1_SCHEMA_VERSION,
+    schemaVersion: FIELD_P1_SCHEMA_VERSION,
     ok: errorCount === 0,
     errorCount,
     warningCount,
@@ -568,7 +568,7 @@ export function buildPrevisualBoard(segments = [], opts = {}) {
     prevExit = exitFrame;
   });
   return Object.freeze({
-    schemaVersion: LAOLI_P1_SCHEMA_VERSION,
+    schemaVersion: FIELD_P1_SCHEMA_VERSION,
     kind: 'P45_PREVIS',
     boardCount: boards.length,
     boards: Object.freeze(boards),
@@ -959,7 +959,7 @@ export function validateCrowdBehavior(segments = []) {
  * opts: { styleBase, genre, colorBucket, board（已有预演板，缺省自动生成后校验
  *         结构；传 board:null 且 requireBoard 时报缺板）, requireBoard }
  */
-export function validateLaoliP1(segments = [], opts = {}) {
+export function validateFieldP1(segments = [], opts = {}) {
   const segs = asArray(segments);
   const camera = validateCameraPhysics(segs, opts);
   const board = opts.board !== undefined ? opts.board : buildPrevisualBoard(segs, opts);
@@ -986,15 +986,15 @@ export function validateLaoliP1(segments = [], opts = {}) {
   });
 }
 
-export function formatLaoliP1Report(result) {
+export function formatFieldP1Report(result) {
   if (!result || typeof result !== 'object') return '无校验结果';
   const lines = [
-    `漫剧老李P1-B校验：${result.checkedSegments ?? 0} 段 / ${result.checkedShots ?? 0} 镜，error ${result.errorCount}，warning ${result.warningCount}`,
+    `字段分镜P1-B校验：${result.checkedSegments ?? 0} 段 / ${result.checkedShots ?? 0} 镜，error ${result.errorCount}，warning ${result.warningCount}`,
   ];
-  for (const cat of LAOLI_P1_CATEGORIES) {
+  for (const cat of FIELD_P1_CATEGORIES) {
     const c = result.byCategory?.[cat];
     if (c && (c.error || c.warning)) {
-      lines.push(`- ${LAOLI_P1_CATEGORY_LABELS[cat]}：error ${c.error} / warning ${c.warning}`);
+      lines.push(`- ${FIELD_P1_CATEGORY_LABELS[cat]}：error ${c.error} / warning ${c.warning}`);
     }
   }
   if (result.routes?.length) {

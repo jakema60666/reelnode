@@ -1,18 +1,18 @@
 /**
- * ReelNode - src/core/huobaoRules.js
- * Single Source of Truth (SSOT) for all huobao-drama prompt engineering,
+ * ReelNode - src/core/segmentRules.js
+ * Single Source of Truth (SSOT) for all 长集分镜 prompt engineering,
  * duration bounds, 3-second segment mapping, Chinese dialogue pacing,
  * and static/dynamic compliance rules.
  *
  * Shared by:
- *  - src/core/huobaoPrompt.js
+ *  - src/core/segmentPrompt.js
  *  - src/core/smartRoughCut.js
  *  - server/episodeSpec.mjs
  *  - server/minimaxH3Adapter.mjs
- *  - mvp-huobao-prompt.js (synced browser constants verified by tests/r56)
+ *  - mvp-segment-prompt.js (synced browser constants verified by tests/r56)
  *
  * NOTE: Deliberately preserves current 3s segment / 4-12s shot / 8-15s block
- *       huobao contract (does NOT implement #6 Flow 8s chunking/merging).
+ *       long contract (does NOT implement #6 Flow 8s chunking/merging).
  */
 
 export const SEGMENT_SEC = 3;
@@ -20,13 +20,13 @@ export const SEGMENT_SEC = 3;
 // Flow video execution unit bounds (#6: single source of truth across planner, executor, export, and UI):
 export const FLOW_CLIP_SEC = 8;
 export const FLOW_CLIP_MIN_MERGE_SEC = 3;
-// Deep-reference three-layer duration contract (shuohao segment/cut + huobao block):
+// Deep-reference three-layer duration contract (segment/cut + long block):
 // cut = in-segment edit point, segment = one generation task, block = storyboard paragraph.
 export const CUT_DURATION_MIN_SEC = 2;
 export const CUT_DURATION_MAX_SEC = 5;
 export const CUT_DURATION_HARD_MIN_SEC = 1.5;
 export const CUT_DURATION_HARD_MAX_SEC = 6;
-export const SEGMENT_CAPS_SEC = Object.freeze({ flow: FLOW_CLIP_SEC, h3: 15, minimax_h3: 15, seedance: 15, huobao: 15 });
+export const SEGMENT_CAPS_SEC = Object.freeze({ flow: FLOW_CLIP_SEC, h3: 15, minimax_h3: 15, seedance: 15, long: 15 });
 export function getSegmentCapSec(engine = 'flow') {
   const key = String(engine || 'flow').trim().toLowerCase().replace(/[\s-]/g, '_');
   return SEGMENT_CAPS_SEC[key] ?? FLOW_CLIP_SEC;
@@ -53,7 +53,7 @@ export function classifyDurationLayer(durationSec, engine = 'flow') {
 
 export const BLOCK_DURATION_MIN_SEC = 8;
 export const BLOCK_DURATION_MAX_SEC = 15;
-// Episode planning (laoli): single episode 60-180s, default 90s. A segment
+// Episode planning (field): single episode 60-180s, default 90s. A segment
 // (block) plans 8-15s holding 2-4 sub-shots; the Flow 8s cap is only a
 // dispatch constraint, never the planning value.
 export const EPISODE_MIN_SEC = 60;
@@ -64,30 +64,34 @@ export const SEGMENT_PLAN_MAX_SEC = BLOCK_DURATION_MAX_SEC;
 export const SEGMENT_SUBSHOT_MIN = 2;
 export const SEGMENT_SUBSHOT_MAX = 4;
 
-// Dual script modes: laoli (default, 60-180s/default 90s episode) vs
-// huobao (optional, one chapter = one long episode 300-390s).
-// huobao口径 (huobao-drama storyboard-breaker SKILL): target =
+// Dual script modes: field (default, 60-180s/default 90s episode) vs
+// long (optional, one chapter = one long episode 300-390s).
+// 长集口径 (长集分镜 storyboard-breaker SKILL): target =
 // script chars / 500 chars-per-minute, segments ~= target / 12s ±20%,
 // segment 8-15s holding 2-4 sub-shots of 2-6s each.
-export const SCRIPT_MODES = Object.freeze(['laoli', 'huobao']);
-export const SCRIPT_MODE_DEFAULT = 'laoli';
-export const HUOBAO_EPISODE_MIN_SEC = 300;
-export const HUOBAO_EPISODE_MAX_SEC = 390;
-export const HUOBAO_SCRIPT_CHARS_PER_MINUTE = 500;
-export const HUOBAO_SEGMENT_AVG_SEC = 12;
-export const HUOBAO_SEGMENT_COUNT_TOLERANCE = 0.20;
-export const HUOBAO_SUBSHOT_MIN_SEC = 2;
-export const HUOBAO_SUBSHOT_MAX_SEC = 6;
+export const SCRIPT_MODES = Object.freeze(['field', 'long']);
+export const SCRIPT_MODE_DEFAULT = 'field';
+export const LONG_EPISODE_MIN_SEC = 300;
+export const LONG_EPISODE_MAX_SEC = 390;
+export const LONG_SCRIPT_CHARS_PER_MINUTE = 500;
+export const LONG_SEGMENT_AVG_SEC = 12;
+export const LONG_SEGMENT_COUNT_TOLERANCE = 0.20;
+export const LONG_SUBSHOT_MIN_SEC = 2;
+export const LONG_SUBSHOT_MAX_SEC = 6;
 
+// Legacy persisted values from before the functional rename; read-only
+// migration, new writes always use 'field' / 'long'.
+const LEGACY_SCRIPT_MODES = Object.freeze({ laoli: 'field', huobao: 'long' });
 export function normalizeScriptMode(value) {
   const mode = String(value ?? '').trim().toLowerCase();
-  return SCRIPT_MODES.includes(mode) ? mode : SCRIPT_MODE_DEFAULT;
+  if (SCRIPT_MODES.includes(mode)) return mode;
+  return LEGACY_SCRIPT_MODES[mode] || SCRIPT_MODE_DEFAULT;
 }
 
-/** Segment-level scriptMode wins over project-level; unknown -> laoli. */
+/** Segment-level scriptMode wins over project-level; unknown -> field. */
 export function resolveScriptMode(projectMode, segmentMode) {
   const segment = String(segmentMode ?? '').trim().toLowerCase();
-  if (SCRIPT_MODES.includes(segment)) return segment;
+  if (SCRIPT_MODES.includes(segment) || LEGACY_SCRIPT_MODES[segment]) return normalizeScriptMode(segment);
   return normalizeScriptMode(projectMode);
 }
 
@@ -100,15 +104,15 @@ export function resolveScriptMode(projectMode, segmentMode) {
 export function deriveTargetSeconds({ dialogueChars = 0, shotCount = 0, explicit = null, scriptMode = null, scriptChars = 0 } = {}) {
   const exp = Number(explicit);
   if (Number.isFinite(exp) && exp > 0) return { targetSeconds: exp, targetSource: 'explicit' };
-  if (normalizeScriptMode(scriptMode) === 'huobao') {
-    // huobao: 目标总时长 = 剧本字数 ÷ 500字/分钟, clamped to the
+  if (normalizeScriptMode(scriptMode) === 'long') {
+    // long: 目标总时长 = 剧本字数 ÷ 500字/分钟, clamped to the
     // 300-390s long-episode band. No script chars -> band floor.
     const chars = Math.max(0, Number(scriptChars) || 0);
-    if (chars <= 0) return { targetSeconds: HUOBAO_EPISODE_MIN_SEC, targetSource: 'huobao-default' };
-    const derived = Math.round((chars / HUOBAO_SCRIPT_CHARS_PER_MINUTE) * 60);
+    if (chars <= 0) return { targetSeconds: LONG_EPISODE_MIN_SEC, targetSource: 'long-default' };
+    const derived = Math.round((chars / LONG_SCRIPT_CHARS_PER_MINUTE) * 60);
     return {
-      targetSeconds: Math.min(HUOBAO_EPISODE_MAX_SEC, Math.max(HUOBAO_EPISODE_MIN_SEC, derived)),
-      targetSource: 'huobao-derived',
+      targetSeconds: Math.min(LONG_EPISODE_MAX_SEC, Math.max(LONG_EPISODE_MIN_SEC, derived)),
+      targetSource: 'long-derived',
     };
   }
   const chars = Math.max(0, Number(dialogueChars) || 0);
@@ -282,7 +286,7 @@ export function estimateDialogueDuration(dialogue = '', opts = {}) {
   };
 }
 
-export const HUOBAO_RULES = Object.freeze({
+export const LONG_RULES = Object.freeze({
   SEGMENT_SEC,
   FLOW_CLIP_SEC,
   FLOW_CLIP_MIN_MERGE_SEC, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC,
@@ -309,7 +313,7 @@ export const HUOBAO_RULES = Object.freeze({
   STATIC_IMAGE_MOTION_TERMS,
 });
 
-export const HUOBAO_RULES_SUMMARY = Object.freeze({
+export const LONG_RULES_SUMMARY = Object.freeze({
   blockRangeLabel: `${BLOCK_DURATION_MIN_SEC}-${BLOCK_DURATION_MAX_SEC}s`,
   shotRangeLabel: `${SHOT_DURATION_MIN_SEC}-${SHOT_DURATION_MAX_SEC}s`,
   segmentMappingLabel: `推荐 ${SHOT_SEGMENT_RECOMMENDED_MIN}-${SHOT_SEGMENT_RECOMMENDED_MAX}×${SEGMENT_SEC}s 段（≤${SHOT_SEGMENT_RECOMMENDED_MAX * SEGMENT_SEC}s），长镜上限 ${SHOT_SEGMENT_HARD_MAX} 段（${SHOT_DURATION_MAX_SEC}s）`,

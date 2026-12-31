@@ -4,7 +4,7 @@ import {
   generateScriptFromNovel,
   generateStoryboardFromScript,
   validateRhythmClock,
-} from '../src/core/laoliP0Pipeline.js';
+} from '../src/core/fieldP0Pipeline.js';
 
 const CAST = [
   { name: '贺平生', age: 14, lock: '十四岁少年，身形瘦弱，粗布灰色杂役短打', voice: '少年音', wardrobe: ['粗布灰色杂役短打'] },

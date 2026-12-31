@@ -9,7 +9,7 @@ import {
   SHOT_DURATION_DEFAULT_SEC,
   SHOT_DURATION_MAX_SEC,
   countDialogueUnits,
-} from '../src/core/huobaoRules.js';
+} from '../src/core/segmentRules.js';
 import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
 import { resolveScriptMode } from '../src/core/scriptMode.js';
 import { validateVoiceIdentity } from '../src/core/voicePipeline.js';
@@ -805,7 +805,7 @@ export function validateEpisodeSpec(spec, opts = {}) {
     }
     if (sh.shotSize !== undefined || sh.size !== undefined) outShot.shotSize = cleanStr(sh.shotSize ?? sh.size);
     if (sh.action !== undefined) outShot.action = cleanStr(sh.action);
-    // Field-layer P0 (laoli): preserve state/gaze/lighting/sound/stress/phases
+    // Field-layer P0 (field): preserve state/gaze/lighting/sound/stress/phases
     for (const f of ['stateIn', 'stateOut', 'gaze', 'lighting', 'dialogueStress', 'axis', 'unfinishedAction']) {
       if (sh[f] !== undefined) outShot[f] = cleanStr(sh[f]);
     }
@@ -815,7 +815,7 @@ export function validateEpisodeSpec(spec, opts = {}) {
     // Dual script modes: ID bindings + per-segment/shot mode override.
     if (Array.isArray(sh.characterIds)) outShot.characterIds = normalizeStringArray(sh.characterIds);
     if (Array.isArray(sh.propIds)) outShot.propIds = normalizeStringArray(sh.propIds);
-    if (sh.scriptMode !== undefined) outShot.scriptMode = resolveScriptMode('laoli', sh.scriptMode);
+    if (sh.scriptMode !== undefined) outShot.scriptMode = resolveScriptMode('field', sh.scriptMode);
     if (sh.speaker !== undefined) outShot.speaker = cleanStr(sh.speaker);
     return outShot;
   }).filter(Boolean);
@@ -906,9 +906,9 @@ export function validateEpisodeSpec(spec, opts = {}) {
       scenes: normalizedScenes,
       voiceMap,
       shots: finalShots,
-      // Project-level scriptMode (laoli default / huobao optional);
+      // Project-level scriptMode (field default / long optional);
       // segment scriptMode inside segments[] overrides it. Unknown
-      // values normalize to laoli, never an error.
+      // values normalize to field, never an error.
       scriptMode: resolveScriptMode(spec.projectScriptMode, spec.scriptMode),
       ...(spec.projectScriptMode !== undefined ? { projectScriptMode: resolveScriptMode(spec.projectScriptMode, null) } : {}),
       ...(Number(spec.scriptChars) > 0 ? { scriptChars: Number(spec.scriptChars) } : {}),
@@ -1477,7 +1477,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
   const storyboardShaped = spec0.shots.length > 0 && (
     spec0.entryKind === 'storyboard'
     || spec0.targetSeconds > 0
-    || spec0.scriptMode === 'huobao'
+    || spec0.scriptMode === 'long'
     || Array.isArray(spec0.segments)
     || spec0.shots.some((s) => s.shotSize || s.action)
   );
@@ -1531,7 +1531,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
         storyboardGate,
       };
     }
-    // Voice identity gate (laoli strip): production specs must carry the
+    // Voice identity gate (field strip): production specs must carry the
     // sheet bottom strip fields per character; missing strip blocks the write.
     // Reference audio / TTS ID double-missing stays a warning (not blocking).
     const voiceErrors = [];

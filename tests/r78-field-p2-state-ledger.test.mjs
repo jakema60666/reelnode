@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   HOOK_DEBT_STATUSES,
-  LAOLI_P2_ERROR_CODES,
+  FIELD_P2_ERROR_CODES,
   STAGE_CONTRACTS,
   STAGE_IDS,
   STAGE_STATUSES,
@@ -26,9 +26,9 @@ import {
   validateBatchAgainstLedger,
   validateBatchChain,
   validateBatchContract,
-  validateLaoliP2,
+  validateFieldP2,
   validatePipelineState,
-} from '../src/core/laoliP2StateLedger.js';
+} from '../src/core/fieldP2StateLedger.js';
 
 const codes = (r) => r.errors.map((e) => e.code);
 const warnCodes = (r) => r.warnings.map((w) => w.code);
@@ -106,7 +106,7 @@ test('六阶段顺序/四态/合同 requires 为全部上游，跃迁表封死 A
     assert.ok(STAGE_CONTRACTS[id].lockGate.length > 0);
   }
   assert.deepEqual([...STAGE_TRANSITIONS.ARCHIVED], []);
-  assert.equal(LAOLI_P2_ERROR_CODES.CROSS_BATCH_STATE_DRIFT, 'CROSS_BATCH_STATE_DRIFT');
+  assert.equal(FIELD_P2_ERROR_CODES.CROSS_BATCH_STATE_DRIFT, 'CROSS_BATCH_STATE_DRIFT');
 });
 
 test('进入条件：SOURCE 可进，IP 在 SOURCE 未锁时被阻断并列 blockers', () => {
@@ -536,19 +536,19 @@ test('批次链整链校验：两批通过得终账本，漂移批被收集定�
 });
 
 // ---------------------------------------------------------- 聚合
-test('聚合 validateLaoliP2：状态机+批次链一并校验，中文报告与 summary 对齐', () => {
-  const r = validateLaoliP2({ pipelineState: lockAll(), batches: [batch1(), batch2()] });
+test('聚合 validateFieldP2：状态机+批次链一并校验，中文报告与 summary 对齐', () => {
+  const r = validateFieldP2({ pipelineState: lockAll(), batches: [batch1(), batch2()] });
   assert.equal(r.ok, true, r.report);
   assert.equal(r.summary.errorCount, 0);
   assert.equal(r.summary.batchCount, 2);
   assert.deepEqual(r.summary.staleStages, []);
   assert.match(r.report, /聚合结论：通过/);
-  const single = validateLaoliP2({ batch: batch1() });
+  const single = validateFieldP2({ batch: batch1() });
   assert.equal(single.ok, true, single.report);
-  const empty = validateLaoliP2({});
+  const empty = validateFieldP2({});
   assert.equal(empty.ok, true);
   assert.equal(empty.warnings.length, 1);
-  const stale = validateLaoliP2({
+  const stale = validateFieldP2({
     pipelineState: updateStageContent(lockAll(), 'IP', { contentHash: 'hash-IP-v2' }).state,
   });
   assert.ok(stale.summary.staleStages.includes('SCRIPT'));

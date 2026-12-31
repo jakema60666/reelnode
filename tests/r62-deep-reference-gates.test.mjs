@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSegmentCapSec, classifyDurationLayer } from '../src/core/huobaoRules.js';
+import { getSegmentCapSec, classifyDurationLayer } from '../src/core/segmentRules.js';
 import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
 import { validateNovelToScript } from '../src/core/novelToScriptGate.js';
 import { evaluateDialogueVerbatim, evaluateDialogueDensity } from '../src/core/dialogueDensity.js';

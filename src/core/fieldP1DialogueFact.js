@@ -1,12 +1,12 @@
 /**
- * ReelNode - src/core/laoliP1DialogueFact.js
- * 漫剧老李 P1-A：台词拟人化（C28a-c / ADDRESS_LEDGER 称呼账本）、
+ * ReelNode - src/core/fieldP1DialogueFact.js
+ * 字段分镜 P1-A：台词拟人化（C28a-c / ADDRESS_LEDGER 称呼账本）、
  * 事实权威链（五分类 / 未登记关键设定 / 删减审计 / 全篇角色证据扫描）、
  * 第 1 集首 10 秒（爆点 / 处境 / 行动问题 / WHY_NOW + 先局部兑现再钩）。
  *
  * 纯函数、零依赖、确定性：只做校验与中文报告，不改写台词、不臆造缺失字段。
  * 输入字段宽容可选：缺字段按「未提供」处理并在报告中如实分级，不猜测补全。
- * 规则提炼自老李参考资料的文本规则（零抄码）：称呼四要素与台账、书面→口语
+ * 规则提炼自字段分镜规范的文本规则（零抄码）：称呼四要素与台账、书面→口语
  * 分题材、撒碎屑四法、同口吻识别、事实五分类、删减审计、首 10 秒四要素。
  */
 
@@ -77,13 +77,13 @@ const INTERRUPT_RE = /(——|—{1,2}|…{1,2}|\.{3,}|被打断|话未说完|�
 /** 重复碎屑（撒碎屑之三）：叠字口吃式重复，如「不不」「我我」「等等」。 */
 const REPEAT_RE = /([一-鿿])\1(?=[，。！？、…—\s]|$)|([一-鿿]{2})[，、…—]\2/;
 
-export const LAOLI_P1_DIALOGUE_FACT_EXPORTS = Object.freeze([
+export const FIELD_P1_DIALOGUE_FACT_EXPORTS = Object.freeze([
   'validateDialogueNaturalization',
   'validateAddressLedger',
   'validateFactChain',
   'validateOpeningHook',
-  'validateLaoliP1DialogueFact',
-  'formatLaoliP1DialogueFactReport',
+  'validateFieldP1DialogueFact',
+  'formatFieldP1DialogueFactReport',
   'FACT_CLASSIFICATIONS',
   'KEY_SETTING_KINDS',
 ]);
@@ -757,7 +757,7 @@ function isResult(v) {
  * 聚合校验：input = { dialogues/lines, genre, addressLedger, addressUsages,
  * factChain（或 claims/additions/deletions/sourceCharacters…）, opening/episode }。
  */
-export function validateLaoliP1DialogueFact(input = {}) {
+export function validateFieldP1DialogueFact(input = {}) {
   // 聚合时称呼账本单独成节，避免与 dialogue 内合并结果重复计数。
   const { addressLedger: _al, ledger: _l, ...dialogueInput } = input || {};
   const dialogue = validateDialogueNaturalization(dialogueInput);
@@ -790,13 +790,13 @@ function sectionLines(title, result) {
 }
 
 /**
- * 中文报告。入参可以是 validateLaoliP1DialogueFact 的聚合结果，
+ * 中文报告。入参可以是 validateFieldP1DialogueFact 的聚合结果，
  * 也可以是原始输入（内部自动跑四项校验）。
  */
-export function formatLaoliP1DialogueFactReport(input = {}) {
+export function formatFieldP1DialogueFactReport(input = {}) {
   const agg = isResult(input?.dialogue) && isResult(input?.factChain)
     ? input
-    : validateLaoliP1DialogueFact(input);
+    : validateFieldP1DialogueFact(input);
   const totalErrors = agg.dialogue.summary.errorCount + agg.address.summary.errorCount
     + agg.factChain.summary.errorCount + agg.opening.summary.errorCount;
   const totalWarnings = agg.dialogue.summary.warningCount + agg.address.summary.warningCount
@@ -804,10 +804,10 @@ export function formatLaoliP1DialogueFactReport(input = {}) {
   const verdict = totalErrors ? '不通过（有 error 阻断）' : totalWarnings ? '有条件通过（有 warning 待改）' : '通过';
 
   return [
-    '# 漫剧老李 P1-A 台词拟人化与事实权威链报告',
+    '# 字段分镜 P1-A 台词拟人化与事实权威链报告',
     '',
     `总判定：${verdict}；error ${totalErrors} 项，warning ${totalWarnings} 项。`,
-    `导出：${LAOLI_P1_DIALOGUE_FACT_EXPORTS.join('、')}。`,
+    `导出：${FIELD_P1_DIALOGUE_FACT_EXPORTS.join('、')}。`,
     '',
     ...sectionLines('台词拟人化 C28a-c（书面→口语/同口吻/撒碎屑）', agg.dialogue),
     '',

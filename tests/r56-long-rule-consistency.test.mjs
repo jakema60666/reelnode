@@ -5,8 +5,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
-import * as rules from '../src/core/huobaoRules.js';
-import * as huobao from '../src/core/huobaoPrompt.js';
+import * as rules from '../src/core/segmentRules.js';
+import * as long from '../src/core/segmentPrompt.js';
 import { DEFAULT_ROUGH_CUT_PARAMS, countDialogueUnits as roughCountUnits } from '../src/core/smartRoughCut.js';
 import { validateEpisodeSpec } from '../server/episodeSpec.mjs';
 import { compileH3JobSpec } from '../server/minimaxH3Adapter.mjs';
@@ -15,8 +15,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-function loadBrowserHuobaoRuntime() {
-  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+function loadBrowserLongRuntime() {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
   const doc = {
     readyState: 'loading',
     addEventListener: () => {},
@@ -38,30 +38,30 @@ function loadBrowserHuobaoRuntime() {
     JSON,
     RegExp,
   });
-  vm.runInContext(code, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
-  return win.ReelNodeHuobaoPrompt;
+  vm.runInContext(code, ctx, { filename: 'canvas/mvp-segment-prompt.js' });
+  return win.ReelNodeSegmentPrompt;
 }
 
-test('1. Single Source of Truth constants are shared across huobaoRules, huobaoPrompt, smartRoughCut, and UI', () => {
-  // huobaoPrompt re-exports exact values from huobaoRules
-  assert.equal(huobao.SEGMENT_SEC, rules.SEGMENT_SEC);
-  assert.equal(huobao.BLOCK_DURATION_MIN_SEC, rules.BLOCK_DURATION_MIN_SEC);
-  assert.equal(huobao.BLOCK_DURATION_MAX_SEC, rules.BLOCK_DURATION_MAX_SEC);
-  assert.equal(huobao.SHOT_DURATION_MIN_SEC, rules.SHOT_DURATION_MIN_SEC);
-  assert.equal(huobao.SHOT_DURATION_MAX_SEC, rules.SHOT_DURATION_MAX_SEC);
-  assert.equal(huobao.SHOT_DURATION_DEFAULT_SEC, rules.SHOT_DURATION_DEFAULT_SEC);
-  assert.equal(huobao.SHOT_SEGMENT_RECOMMENDED_MIN, rules.SHOT_SEGMENT_RECOMMENDED_MIN);
-  assert.equal(huobao.SHOT_SEGMENT_RECOMMENDED_MAX, rules.SHOT_SEGMENT_RECOMMENDED_MAX);
-  assert.equal(huobao.SHOT_SEGMENT_HARD_MAX, rules.SHOT_SEGMENT_HARD_MAX);
-  assert.equal(huobao.CHINESE_CHARS_PER_SEC_MIN, rules.CHINESE_CHARS_PER_SEC_MIN);
-  assert.equal(huobao.CHINESE_CHARS_PER_SEC_MAX, rules.CHINESE_CHARS_PER_SEC_MAX);
-  assert.equal(huobao.CHINESE_CHARS_PER_SEC_NOMINAL, rules.CHINESE_CHARS_PER_SEC_NOMINAL);
-  assert.equal(huobao.DEFAULT_ACTION_BUFFER_SEC, rules.DEFAULT_ACTION_BUFFER_SEC);
-  assert.equal(huobao.DIALOGUE_CUT_BUFFER_SEC, rules.DIALOGUE_CUT_BUFFER_SEC);
-  assert.equal(huobao.LATIN_WORD_TO_CJK_WEIGHT, rules.LATIN_WORD_TO_CJK_WEIGHT);
-  assert.equal(huobao.PSYCHOLOGY_TERMS, rules.PSYCHOLOGY_TERMS);
-  assert.equal(huobao.METAPHOR_PATTERNS, rules.METAPHOR_PATTERNS);
-  assert.equal(huobao.STATIC_IMAGE_MOTION_TERMS, rules.STATIC_IMAGE_MOTION_TERMS);
+test('1. Single Source of Truth constants are shared across segmentRules, segmentPrompt, smartRoughCut, and UI', () => {
+  // segmentPrompt re-exports exact values from segmentRules
+  assert.equal(long.SEGMENT_SEC, rules.SEGMENT_SEC);
+  assert.equal(long.BLOCK_DURATION_MIN_SEC, rules.BLOCK_DURATION_MIN_SEC);
+  assert.equal(long.BLOCK_DURATION_MAX_SEC, rules.BLOCK_DURATION_MAX_SEC);
+  assert.equal(long.SHOT_DURATION_MIN_SEC, rules.SHOT_DURATION_MIN_SEC);
+  assert.equal(long.SHOT_DURATION_MAX_SEC, rules.SHOT_DURATION_MAX_SEC);
+  assert.equal(long.SHOT_DURATION_DEFAULT_SEC, rules.SHOT_DURATION_DEFAULT_SEC);
+  assert.equal(long.SHOT_SEGMENT_RECOMMENDED_MIN, rules.SHOT_SEGMENT_RECOMMENDED_MIN);
+  assert.equal(long.SHOT_SEGMENT_RECOMMENDED_MAX, rules.SHOT_SEGMENT_RECOMMENDED_MAX);
+  assert.equal(long.SHOT_SEGMENT_HARD_MAX, rules.SHOT_SEGMENT_HARD_MAX);
+  assert.equal(long.CHINESE_CHARS_PER_SEC_MIN, rules.CHINESE_CHARS_PER_SEC_MIN);
+  assert.equal(long.CHINESE_CHARS_PER_SEC_MAX, rules.CHINESE_CHARS_PER_SEC_MAX);
+  assert.equal(long.CHINESE_CHARS_PER_SEC_NOMINAL, rules.CHINESE_CHARS_PER_SEC_NOMINAL);
+  assert.equal(long.DEFAULT_ACTION_BUFFER_SEC, rules.DEFAULT_ACTION_BUFFER_SEC);
+  assert.equal(long.DIALOGUE_CUT_BUFFER_SEC, rules.DIALOGUE_CUT_BUFFER_SEC);
+  assert.equal(long.LATIN_WORD_TO_CJK_WEIGHT, rules.LATIN_WORD_TO_CJK_WEIGHT);
+  assert.equal(long.PSYCHOLOGY_TERMS, rules.PSYCHOLOGY_TERMS);
+  assert.equal(long.METAPHOR_PATTERNS, rules.METAPHOR_PATTERNS);
+  assert.equal(long.STATIC_IMAGE_MOTION_TERMS, rules.STATIC_IMAGE_MOTION_TERMS);
 
   // smartRoughCut shares nominal speech rate, rough-cut buffer, and latin token weight
   assert.equal(DEFAULT_ROUGH_CUT_PARAMS.charsPerSec, rules.CHINESE_CHARS_PER_SEC_NOMINAL);
@@ -72,7 +72,7 @@ test('1. Single Source of Truth constants are shared across huobaoRules, huobaoP
   );
 
   // Browser runtime constants match SSOT exactly (including previously missing PSYCHOLOGY_TERMS)
-  const ui = loadBrowserHuobaoRuntime();
+  const ui = loadBrowserLongRuntime();
   assert.equal(ui.RULES.SEGMENT_SEC, rules.SEGMENT_SEC);
   assert.equal(ui.RULES.BLOCK_MIN_SEC, rules.BLOCK_DURATION_MIN_SEC);
   assert.equal(ui.RULES.BLOCK_MAX_SEC, rules.BLOCK_DURATION_MAX_SEC);
@@ -103,12 +103,12 @@ test('2. Segment mapping math reconciles 4-12s shot duration with 3s segments (r
   assert.equal(rules.getSegmentCountForShot(12), 4);
 
   // 12s single shot is valid in validateShotDuration, maps to 4 segments (within hard max)
-  const longShot = huobao.validateShotDuration(12, '我们必须在天亮之前把所有证据送到安全地点。');
+  const longShot = long.validateShotDuration(12, '我们必须在天亮之前把所有证据送到安全地点。');
   assert.equal(longShot.ok, true);
   assert.equal(rules.getSegmentCountForShot(12), rules.SHOT_SEGMENT_HARD_MAX);
 
   // 9s shot in a storyboard block emits advisory SHOT_SEGMENT_MAPPING_INVALID noting hard max 4
-  const blockRes = huobao.validateStoryboardBlock({
+  const blockRes = long.validateStoryboardBlock({
     shots: [
       { scene: '@天台走廊', camera: '中景', action: '停步', durationSec: 9 },
       { scene: '@天台走廊', camera: '特写', action: '抬眼', durationSec: 4 },
@@ -123,14 +123,14 @@ test('2. Segment mapping math reconciles 4-12s shot duration with 3s segments (r
 });
 
 test('3. Default PRESET_CLEAN passes both core and browser validators with zero errors and zero warnings', () => {
-  const ui = loadBrowserHuobaoRuntime();
+  const ui = loadBrowserLongRuntime();
   const uiRes = ui.generateDualPrompts(ui.PRESET_CLEAN);
   assert.equal(uiRes.ok, true, `UI errors: ${JSON.stringify(uiRes.errors)}`);
   assert.equal(uiRes.errors.length, 0);
   assert.equal(uiRes.warnings.length, 0, `UI warnings: ${JSON.stringify(uiRes.warnings)}`);
   assert.equal(uiRes.imagePromptLocks.crossConsistent, true);
 
-  const coreRes = huobao.generateHuobaoDualPrompts(
+  const coreRes = long.generateLongDualPrompts(
     {
       ...ui.PRESET_CLEAN,
       characters: ['@林默', '@顾沉'],
@@ -160,19 +160,19 @@ test('4. Compliance scanner exempts immutable lock blocks & negative constraint 
     '构图景别：中景固定，人物站立在栏杆旁',
   ].join('\n');
 
-  const compClean = huobao.validatePromptCompliance(lockWithMetaphor);
+  const compClean = long.validatePromptCompliance(lockWithMetaphor);
   assert.equal(compClean.ok, true);
   assert.equal(compClean.warnings.length, 0);
-  assert.deepEqual(huobao.detectStaticImageMotionTerms(lockWithMetaphor), []);
+  assert.deepEqual(long.detectStaticImageMotionTerms(lockWithMetaphor), []);
 
   // Same browser helper produces identical result
-  const ui = loadBrowserHuobaoRuntime();
+  const ui = loadBrowserLongRuntime();
   assert.equal(ui.stripNonComplianceMetadata(lockWithMetaphor).includes('CHAR_LOCK'), false);
   assert.equal(ui.stripNonComplianceMetadata(lockWithMetaphor).includes('画面约束'), false);
 
   // Real violation in prompt body is still caught (including newly synced psychology terms)
   const badBody = '林默恍然大悟，犹豫不决地想退后一步，眼神仿佛刀锋。';
-  const compBad = huobao.validatePromptCompliance(badBody);
+  const compBad = long.validatePromptCompliance(badBody);
   assert.equal(compBad.ok, false);
   assert.ok(compBad.hits.psychology.includes('恍然大悟'));
   assert.ok(compBad.hits.psychology.includes('犹豫不决地想'));
@@ -211,7 +211,7 @@ test('5. Server episodeSpec and minimaxH3Adapter share nominal speech rate and d
 });
 
 test('6. UI HTML template derives duration input min/max and rule badges from constants', () => {
-  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
   assert.match(js, /min="\$\{SHOT_MIN_SEC\}" max="\$\{SHOT_MAX_SEC\}"/);
   assert.doesNotMatch(js, /min="1" max="20"/);
   assert.match(js, /\$\{BLOCK_MIN_SEC\}-\$\{BLOCK_MAX_SEC\}s/);

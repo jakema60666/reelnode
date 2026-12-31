@@ -1,25 +1,25 @@
 /**
- * ReelNode - src/core/laoliP2CheckMatrix.js
- * 漫剧老李 P2-C：C1-C41 机检矩阵长尾 + 每镜八重筛选。
+ * ReelNode - src/core/fieldP2CheckMatrix.js
+ * 字段分镜 P2-C：C1-C41 机检矩阵长尾 + 每镜八重筛选。
  * 纯函数、零依赖、确定性判定，不调用模型；报告为中文。
  *
  * 规则来源（只读文本提炼规则，零抄码，2026-12-27）：
  *  - 差距清单第 17 项：缺 C1-C41 细粒度机检矩阵与每镜八重筛选，
  *    高频致命条（C17b/C27/C28a-c/C29/C32）已在 P0/P1 优先编译，
  *    本模块补其余长尾，并把 41 条全量登记成注册表防静默漏检。
- *  - 老李机检手册（sd-qc-engine/references/machine-check-manual.md）：
+ *  - 机检手册（sd-qc-engine/references/machine-check-manual.md）：
  *    C1-C41 每条语义、FAIL/WARN 级别与子码（C17b/C27a-d/C28a-c/C29/
  *    C32 画面段三要素/C33 焦段/C34 资产段/C35 多人物层次/C36 长镜
  *    连续动作/C37 群体同动/C38 段间桥接/C39 竖屏空镜/C40 群像行为/
  *    C41 旧口径残留等）。只提炼判据语义，未复制 validate_prompt.py 实现。
- *  - 老李分镜引擎（sd-storyboard-engine/SKILL.md）：每镜八重筛选八维度
+ *  - 分镜引擎（sd-storyboard-engine/SKILL.md）：每镜八重筛选八维度
  *    （场景适配/情绪匹配/视感配比/人物出现策略/人物表演/镜头经济性/
  *    衔接/画面质感）+ 表演三要素（叙事/动作/表情，缺一即废镜；
  *    纯空镜须声明叙事功能）。
  *  - agy 设计审查（gemini-helium-high，2026-12-27）采纳要点：
  *    ① 输入是结构化 shots/segments 而非七段式投喂稿文本，强绑定
  *    Seedance 版本语法/七段式栏位/画风锁段的条目标 notApplicable 并说明；
- *    ② C18j 固定镜占比照搬老李 ≤10% 会误伤自家情绪锚点的静态推荐，
+ *    ② C18j 固定镜占比照搬字段分镜 ≤10% 会误伤自家情绪锚点的静态推荐，
  *    放宽为文戏 >45% 或连排 ≥3 才告警（我方量化）；
  *    ③ C18m 段缝景别落差与 12 项细节的景别差方向相反，只在尾帧接力
  *    （relayDecision='relay'）时判落差 ≤1 档，硬切不判；
@@ -29,7 +29,7 @@
  *    ⑥ 词表类质量检查只扫 expression/visual/action/tone，永不扫台词原文，
  *    永不升级 error。
  *
- * 我方量化（老李语义查不到或需适配结构化输入处，逐处标注）：
+ * 我方量化（规范语义查不到或需适配结构化输入处，逐处标注）：
  *  - 编号连续性（归 C3）：镜号重复/跳号 error；时间轴断档/重叠 >0.05s error。
  *  - 时长总和偏差（归 C1 补充）：与 targetDurationSec 偏差 >10% warning、
  *    >25% error。
@@ -40,7 +40,7 @@
  *  - 禁用词（归 C12 补充）：options.forbiddenWords 命中 error
  *    （默认不扫台词，includeDialogueInForbidden 时才扫）。
  *  - 画面描述空洞（归 C32）：visual ≤6 字，或 <20 字且无具体名词 → warning。
- *  - C18p 景别占比简化为任一景别组 >60% warning（老李六组预算表
+ *  - C18p 景别占比简化为任一景别组 >60% warning（六组预算表
  *    区间未逐档搬运，避免小样本噪声；镜数 <10 不判）。
  *
  * 输入（全部可选，宽容别名，缺字段不臆造）：
@@ -70,58 +70,58 @@
  * eightGate, registrySummary, skippedRules[] }。
  */
 
-export const LAOLI_P2_CHECK_MATRIX_SCHEMA_VERSION = '1.0.0';
-export const CHECK_MATRIX_MODULE = 'laoliP2CheckMatrix';
+export const FIELD_P2_CHECK_MATRIX_SCHEMA_VERSION = '1.0.0';
+export const CHECK_MATRIX_MODULE = 'fieldP2CheckMatrix';
 
 /**
  * C1-C41 注册表：41 条齐全不缺号。
  * coveredBy = 已有模块名（该条主判据已在该模块，本模块至多补子项，
- * 见 note）/ 'laoliP2CheckMatrix'（长尾在本模块编译）/
+ * 见 note）/ 'fieldP2CheckMatrix'（长尾在本模块编译）/
  * 'notApplicable'（强绑定投喂稿文本或 Seedance 版本语法，结构化输入
- * 不适用，note 说明）。severity 为老李原级别 FAIL/WARN。
+ * 不适用，note 说明）。severity 为规范原级别 FAIL/WARN。
  */
 export const CHECK_MATRIX_REGISTRY = Object.freeze([
-  { id: 'C1', name: '时长预算', severity: 'FAIL', coveredBy: 'huobaoRules', note: '段时长上限已按引擎分层（Flow 8s/H3·Seedance 15s）；本模块补总时长与目标偏差；C1b 整5秒分段粒度为 Seedance 2.5 语法，不适用' },
-  { id: 'C2', name: '切镜上限', severity: 'FAIL/WARN', coveredBy: 'laoliP0Pipeline', note: '节奏时钟管镜数区间、语速反推管单镜承载；老李单镜<3s告警与自家快节奏时钟冲突，不搬；C2d 短镜全身位移过载本模块补 warning' },
-  { id: 'C3', name: '时间轴连续性', severity: 'FAIL', coveredBy: 'laoliP2CheckMatrix', note: '相邻镜断档/重叠/倒挂；我方量化补镜号重复/跳号' },
+  { id: 'C1', name: '时长预算', severity: 'FAIL', coveredBy: 'segmentRules', note: '段时长上限已按引擎分层（Flow 8s/H3·Seedance 15s）；本模块补总时长与目标偏差；C1b 整5秒分段粒度为 Seedance 2.5 语法，不适用' },
+  { id: 'C2', name: '切镜上限', severity: 'FAIL/WARN', coveredBy: 'fieldP0Pipeline', note: '节奏时钟管镜数区间、语速反推管单镜承载；规范单镜<3s告警与自家快节奏时钟冲突，不搬；C2d 短镜全身位移过载本模块补 warning' },
+  { id: 'C3', name: '时间轴连续性', severity: 'FAIL', coveredBy: 'fieldP2CheckMatrix', note: '相邻镜断档/重叠/倒挂；我方量化补镜号重复/跳号' },
   { id: 'C4', name: '字符预算', severity: 'FAIL', coveredBy: 'notApplicable', note: '投喂稿单文件/段级字符上限，结构化 shots 无单一投喂稿拼装长度' },
   { id: 'C5', name: '版本语法', severity: 'FAIL/WARN', coveredBy: 'notApplicable', note: 'Seedance 2.0/2.5 专属提示词语法（[SFX:] 等），ReelNode 主链路非该版本' },
-  { id: 'C6', name: '画幅回填与一致性', severity: 'FAIL/WARN', coveredBy: 'laoliP2CheckMatrix', note: '结构化 aspectRatio 多处互校 + 横竖构图词越界；文本栏位三处互校不适用' },
-  { id: 'C7', name: '七段式栏位齐备', severity: 'FAIL', coveredBy: 'laoliP0Pipeline', note: '结构化 9 字段校验替代七段式；C7b/C7c 正则解析元检查不适用；本模块补提示词段数格式' },
+  { id: 'C6', name: '画幅回填与一致性', severity: 'FAIL/WARN', coveredBy: 'fieldP2CheckMatrix', note: '结构化 aspectRatio 多处互校 + 横竖构图词越界；文本栏位三处互校不适用' },
+  { id: 'C7', name: '七段式栏位齐备', severity: 'FAIL', coveredBy: 'fieldP0Pipeline', note: '结构化 9 字段校验替代七段式；C7b/C7c 正则解析元检查不适用；本模块补提示词段数格式' },
   { id: 'C8', name: '首尾帧禁用', severity: 'FAIL', coveredBy: 'notApplicable', note: 'Seedance 2.0 版本限制；ReelNode 反而依赖尾帧接力' },
   { id: 'C9', name: '平台高危词', severity: 'FAIL', coveredBy: 'sensitiveRewrite', note: '敏感词分类检测与改写建议已覆盖，不另维护第二套词表' },
-  { id: 'C10', name: '单镜过长', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '单镜 >6s talking head 风险；声明长镜意图豁免' },
-  { id: 'C11', name: '接续状态残留与末镜定格', severity: 'FAIL/WARN', coveredBy: 'laoliP2CheckMatrix', note: '废止栏位残留 error；C11b 末镜稳停定格/尾帧余量 warning，硬切豁免' },
-  { id: 'C12', name: '否定式/规则词/占位污染', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C12b 占位符 error；工作流规则词/裸转场术语 warning；我方量化补禁用词表' },
-  { id: 'C13', name: '镜长雷同', severity: 'WARN', coveredBy: 'laoliP0Pipeline', note: '节奏时钟已判同长占比与方差，阈值更严，不重复判' },
-  { id: 'C14', name: '画外声配额与声画分离', severity: 'FAIL/WARN', coveredBy: 'laoliP2CheckMatrix', note: 'OS 开口 error；OS/VO 镜数与字数配额 warning（VO 闭口细节项已覆盖）' },
-  { id: 'C15', name: '拉伸凑时', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '无台词单镜 >5s / 全段无台词 >10s；打戏段豁免' },
-  { id: 'C16', name: '对白语气', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C16b 语气缺失占比 / C16c 空泛结果词 / C16d 强情绪配闲适动作；C16a 声音词错位误报高不判' },
-  { id: 'C17', name: '摆位必入画与站位连续', severity: 'WARN', coveredBy: 'laoliP1CameraPrevis', note: 'C17b 长对白关系镜已判 error 不重复报；本模块补 C17 摆位未入画/C17c 背景锚点/C17d 跨段漂移/C17e 新面孔未交代/C17f 单一方位权威' },
-  { id: 'C18', name: '首镜锚定·景别·运镜门', severity: 'FAIL/WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C18a/f/g/h/i/j/k/l/m/n/o/p 长尾编译；姿态回退 C18b 归 P0 状态账、荷兰角/大仰俯名额归 P1 机位预算，不重复判；C18c/e 误报高不判' },
-  { id: 'C19', name: '禁令失效与首镜主体优先', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C19a 裸禁令词 / C19c 首镜环境先于人物；C19e 禁止项栏目纪律为七段式栏位不适用，C19b/d 渲染避坑词法不判' },
-  { id: 'C20', name: '首镜单主体·防克隆·物理因果', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C20b 悬空代词 / C20e 过肩前景左右 / C20f 单人镜点名画外他角 / C20k 手部局部镜带台词；其余子项语义句式误报双高，留语义审片' },
-  { id: 'C21', name: '打戏激烈度硬护栏', severity: 'WARN', coveredBy: 'laoliP1CameraPrevis', note: '打戏路由与七态相位已覆盖接触/顶点理念；本模块补 C21d 连3镜机位签名相同；位移/接触语义无结构化标记不硬判' },
-  { id: 'C22', name: '打戏节奏与渲染负载', severity: 'WARN', coveredBy: 'laoliP1CameraPrevis', note: '七态相位近似速度四拍；本模块补 C22d 全身景别占比/贴脸连排；IAU 动作单元无数据结构不判' },
+  { id: 'C10', name: '单镜过长', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '单镜 >6s talking head 风险；声明长镜意图豁免' },
+  { id: 'C11', name: '接续状态残留与末镜定格', severity: 'FAIL/WARN', coveredBy: 'fieldP2CheckMatrix', note: '废止栏位残留 error；C11b 末镜稳停定格/尾帧余量 warning，硬切豁免' },
+  { id: 'C12', name: '否定式/规则词/占位污染', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C12b 占位符 error；工作流规则词/裸转场术语 warning；我方量化补禁用词表' },
+  { id: 'C13', name: '镜长雷同', severity: 'WARN', coveredBy: 'fieldP0Pipeline', note: '节奏时钟已判同长占比与方差，阈值更严，不重复判' },
+  { id: 'C14', name: '画外声配额与声画分离', severity: 'FAIL/WARN', coveredBy: 'fieldP2CheckMatrix', note: 'OS 开口 error；OS/VO 镜数与字数配额 warning（VO 闭口细节项已覆盖）' },
+  { id: 'C15', name: '拉伸凑时', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '无台词单镜 >5s / 全段无台词 >10s；打戏段豁免' },
+  { id: 'C16', name: '对白语气', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C16b 语气缺失占比 / C16c 空泛结果词 / C16d 强情绪配闲适动作；C16a 声音词错位误报高不判' },
+  { id: 'C17', name: '摆位必入画与站位连续', severity: 'WARN', coveredBy: 'fieldP1CameraPrevis', note: 'C17b 长对白关系镜已判 error 不重复报；本模块补 C17 摆位未入画/C17c 背景锚点/C17d 跨段漂移/C17e 新面孔未交代/C17f 单一方位权威' },
+  { id: 'C18', name: '首镜锚定·景别·运镜门', severity: 'FAIL/WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C18a/f/g/h/i/j/k/l/m/n/o/p 长尾编译；姿态回退 C18b 归 P0 状态账、荷兰角/大仰俯名额归 P1 机位预算，不重复判；C18c/e 误报高不判' },
+  { id: 'C19', name: '禁令失效与首镜主体优先', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C19a 裸禁令词 / C19c 首镜环境先于人物；C19e 禁止项栏目纪律为七段式栏位不适用，C19b/d 渲染避坑词法不判' },
+  { id: 'C20', name: '首镜单主体·防克隆·物理因果', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C20b 悬空代词 / C20e 过肩前景左右 / C20f 单人镜点名画外他角 / C20k 手部局部镜带台词；其余子项语义句式误报双高，留语义审片' },
+  { id: 'C21', name: '打戏激烈度硬护栏', severity: 'WARN', coveredBy: 'fieldP1CameraPrevis', note: '打戏路由与七态相位已覆盖接触/顶点理念；本模块补 C21d 连3镜机位签名相同；位移/接触语义无结构化标记不硬判' },
+  { id: 'C22', name: '打戏节奏与渲染负载', severity: 'WARN', coveredBy: 'fieldP1CameraPrevis', note: '七态相位近似速度四拍；本模块补 C22d 全身景别占比/贴脸连排；IAU 动作单元无数据结构不判' },
   { id: 'C23', name: '画风锁机检', severity: 'FAIL/WARN', coveredBy: 'notApplicable', note: '强绑定七段式 STYLE/PERFORMANCE 段与风格登记协议；画风基底禁忌已由 P1 style_taboo 承担' },
   { id: 'C24', name: '禁项单点纪律', severity: 'FAIL/WARN', coveredBy: 'notApplicable', note: '强绑定七段式强制禁止项栏位布局，结构化 shot 不存该文本块' },
-  { id: 'C25', name: '表演指导层', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C25a 抽象神态词 / C25b 群演同步词 / C25c 假表演词 / C25d 特写动作过载；C25e 过程链需时序解析不判' },
-  { id: 'C26', name: '锚点继承门', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C26a 世界锚 / C26b 年代物证冲突 / C26d 人物外观缺失；C26c 年龄锚归 P0 年龄锁；C26e-g 全能参考 @ 语法不适用' },
-  { id: 'C27', name: '对话戏节奏与台词密度下限', severity: 'WARN', coveredBy: 'laoliP0Pipeline', note: '密度下限与对话镜占比已覆盖不重报；本模块补 C27a 对话段门控下 2.0 字/秒严格档/C27c 开口次数/C27d 同人连占/C27x 全跳过元告警' },
-  { id: 'C28', name: '台词机械化探测', severity: 'WARN', coveredBy: 'laoliP1DialogueFact', note: 'C28a-c 与同口吻识别已完整覆盖，只报不改' },
-  { id: 'C29', name: '资产状态偏离探测', severity: 'WARN', coveredBy: 'laoliP0Pipeline', note: '动态状态账本已判年龄/持物/姿态/服装突变，只报不改' },
-  { id: 'C30', name: '外挂指纹与交接探针', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'C30c 声线锁交接 / C30l 特写≥3人；打戏外挂词法指纹与回执头不适用结构化输入' },
+  { id: 'C25', name: '表演指导层', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C25a 抽象神态词 / C25b 群演同步词 / C25c 假表演词 / C25d 特写动作过载；C25e 过程链需时序解析不判' },
+  { id: 'C26', name: '锚点继承门', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C26a 世界锚 / C26b 年代物证冲突 / C26d 人物外观缺失；C26c 年龄锚归 P0 年龄锁；C26e-g 全能参考 @ 语法不适用' },
+  { id: 'C27', name: '对话戏节奏与台词密度下限', severity: 'WARN', coveredBy: 'fieldP0Pipeline', note: '密度下限与对话镜占比已覆盖不重报；本模块补 C27a 对话段门控下 2.0 字/秒严格档/C27c 开口次数/C27d 同人连占/C27x 全跳过元告警' },
+  { id: 'C28', name: '台词机械化探测', severity: 'WARN', coveredBy: 'fieldP1DialogueFact', note: 'C28a-c 与同口吻识别已完整覆盖，只报不改' },
+  { id: 'C29', name: '资产状态偏离探测', severity: 'WARN', coveredBy: 'fieldP0Pipeline', note: '动态状态账本已判年龄/持物/姿态/服装突变，只报不改' },
+  { id: 'C30', name: '外挂指纹与交接探针', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'C30c 声线锁交接 / C30l 特写≥3人；打戏外挂词法指纹与回执头不适用结构化输入' },
   { id: 'C31', name: '全流程交付契约门', severity: 'FAIL', coveredBy: 'notApplicable', note: '包级/文件级交付契约审计，非单组 shots 纯函数职责；阶段门禁已在 P0/P1 各自承载' },
-  { id: 'C32', name: '画面段最低三要素', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '背景元素 + 光线方向（段级光影基准继承时镜行只判背景）；纯空镜/微距大特写豁免；我方量化补画面描述空洞' },
-  { id: 'C33', name: '镜行未标注焦段', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '每镜须标 mm 焦段，极低误报' },
-  { id: 'C34', name: '引用资产未附资产段', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '结构化变体：素材编号引用不存在 error；有引用无登记表/资产段声明 warning' },
-  { id: 'C35', name: '多人物镜未标层次', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '同镜 ≥2 人须标前景/后景/虚焦层次；全景建立镜豁免' },
-  { id: 'C36', name: '长镜连续动作一句带过', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '仅单镜 ≥6s 触发从A到B连续路径 warning' },
-  { id: 'C37', name: '背景多人同动未点名', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '群体动作须点到人头或声明其余静止' },
-  { id: 'C38', name: '段间缺桥接声明', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '相邻段间须有桥接手段或显式硬切声明；机检只拦没想过，不拦刻意' },
-  { id: 'C39', name: '竖屏空镜冗余', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: '仅 9:16 触发，16:9/21:9 永不触发；刻意空镜豁免' },
-  { id: 'C40', name: '群像行为缺失', severity: 'WARN', coveredBy: 'laoliP1CameraPrevis', note: '群像最小约束已覆盖；本模块补触发门（公共空间/摆位≥3/显式 crowd 才开，密闭双人关门）+ 事务缺失率/沉默校验' },
-  { id: 'C41', name: '已废除旧口径残留', severity: 'WARN', coveredBy: 'laoliP2CheckMatrix', note: 'V6.x 硬性节奏约束残留，带追述豁免' },
+  { id: 'C32', name: '画面段最低三要素', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '背景元素 + 光线方向（段级光影基准继承时镜行只判背景）；纯空镜/微距大特写豁免；我方量化补画面描述空洞' },
+  { id: 'C33', name: '镜行未标注焦段', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '每镜须标 mm 焦段，极低误报' },
+  { id: 'C34', name: '引用资产未附资产段', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '结构化变体：素材编号引用不存在 error；有引用无登记表/资产段声明 warning' },
+  { id: 'C35', name: '多人物镜未标层次', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '同镜 ≥2 人须标前景/后景/虚焦层次；全景建立镜豁免' },
+  { id: 'C36', name: '长镜连续动作一句带过', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '仅单镜 ≥6s 触发从A到B连续路径 warning' },
+  { id: 'C37', name: '背景多人同动未点名', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '群体动作须点到人头或声明其余静止' },
+  { id: 'C38', name: '段间缺桥接声明', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '相邻段间须有桥接手段或显式硬切声明；机检只拦没想过，不拦刻意' },
+  { id: 'C39', name: '竖屏空镜冗余', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: '仅 9:16 触发，16:9/21:9 永不触发；刻意空镜豁免' },
+  { id: 'C40', name: '群像行为缺失', severity: 'WARN', coveredBy: 'fieldP1CameraPrevis', note: '群像最小约束已覆盖；本模块补触发门（公共空间/摆位≥3/显式 crowd 才开，密闭双人关门）+ 事务缺失率/沉默校验' },
+  { id: 'C41', name: '已废除旧口径残留', severity: 'WARN', coveredBy: 'fieldP2CheckMatrix', note: 'V6.x 硬性节奏约束残留，带追述豁免' },
 ].map((r) => Object.freeze(r)));
 
 export const CHECK_MATRIX_REGISTRY_BY_ID = Object.freeze(
@@ -151,7 +151,7 @@ export const CHECK_MATRIX_LIMITS = Object.freeze({
   voMaxPerSegment: 1,
   voiceOverCharsPer15s: 20,
   toneMissingWarnRatio: 0.5,
-  fixedRatioWarn: 0.45, // 我方放宽（老李 ≤10% 与情绪锚点静态推荐冲突）
+  fixedRatioWarn: 0.45, // 我方放宽（字段分镜 ≤10% 与情绪锚点静态推荐冲突）
   fixedConsecutiveWarn: 3,
   movementFamilyConsecutiveWarn: 3,
   movementCoverageMin: 4,
@@ -159,7 +159,7 @@ export const CHECK_MATRIX_LIMITS = Object.freeze({
   closeUpRatioMin: 0.25,
   closeUpRatioMax: 0.40,
   closeUpRatioMinShots: 6,
-  scaleGroupMaxRatio: 0.60, // 我方简化（老李六组预算表）
+  scaleGroupMaxRatio: 0.60, // 我方简化（六组预算表）
   scaleGroupMinShots: 10,
   dialogueDensityStrictCharsPerSec: 2.0,
   dialogueOpeningsPer15s: 3,
@@ -1488,7 +1488,7 @@ export function registrySummary() {
  * 返回 { ok, errors, warnings, issues, summary, report, eightGate,
  *   registrySummary, skippedRules }，对齐 P1 聚合形状。
  */
-export function validateLaoliP2CheckMatrix(input = {}, options = {}) {
+export function validateFieldP2CheckMatrix(input = {}, options = {}) {
   const opts = isPlainObject(options) ? options : {};
   const ctx = normalizeInput(input);
   const c = makeCollector();
@@ -1525,7 +1525,7 @@ export function validateLaoliP2CheckMatrix(input = {}, options = {}) {
     byRule[i.ruleId][i.severity] += 1;
   }
   const summary = Object.freeze({
-    schemaVersion: LAOLI_P2_CHECK_MATRIX_SCHEMA_VERSION,
+    schemaVersion: FIELD_P2_CHECK_MATRIX_SCHEMA_VERSION,
     shotCount: ctx.shots.length,
     segmentCount: ctx.segments.length,
     totalDurationSec: round2(totalSec),
@@ -1546,20 +1546,20 @@ export function validateLaoliP2CheckMatrix(input = {}, options = {}) {
     skippedRules: Object.freeze(c.skipped),
     report: '',
   };
-  result.report = formatLaoliP2CheckMatrixReport(result);
+  result.report = formatFieldP2CheckMatrixReport(result);
   return Object.freeze(result);
 }
 
-/** 中文报告：入参为 validateLaoliP2CheckMatrix 结果（或原始输入自动校验）。 */
-export function formatLaoliP2CheckMatrixReport(input = {}) {
+/** 中文报告：入参为 validateFieldP2CheckMatrix 结果（或原始输入自动校验）。 */
+export function formatFieldP2CheckMatrixReport(input = {}) {
   const result = isPlainObject(input) && Array.isArray(input.issues) && input.summary
     ? input
-    : validateLaoliP2CheckMatrix(input);
+    : validateFieldP2CheckMatrix(input);
   const { summary } = result;
   const verdict = summary.errorCount ? '不通过（有 error 阻断废镜进生成）'
     : summary.warningCount ? '有条件通过（warning 逐条处理或书面说明）' : '通过';
   const lines = [
-    '# 漫剧老李 P2-C 机检矩阵（C1-C41 长尾 + 每镜八重筛选）报告',
+    '# 字段分镜 P2-C 机检矩阵（C1-C41 长尾 + 每镜八重筛选）报告',
     '',
     `总判定：${verdict}；${summary.shotCount} 镜 / ${summary.segmentCount} 段 / ${summary.totalDurationSec}s，error ${summary.errorCount} 项，warning ${summary.warningCount} 项。`,
     `注册表：C1-C41 共 ${summary.registry.total} 条，长尾本模块 ${summary.registry.longTail} 条、已有模块覆盖 ${summary.registry.coveredElsewhere} 条、notApplicable ${summary.registry.notApplicable} 条。`,
@@ -1587,11 +1587,11 @@ export function formatLaoliP2CheckMatrixReport(input = {}) {
   return lines.join('\n');
 }
 
-export const LAOLI_P2_CHECK_MATRIX_EXPORTS = Object.freeze([
+export const FIELD_P2_CHECK_MATRIX_EXPORTS = Object.freeze([
   'CHECK_MATRIX_REGISTRY',
   'EIGHT_GATE_DIMENSIONS',
   'evaluateEightGateScreening',
-  'validateLaoliP2CheckMatrix',
-  'formatLaoliP2CheckMatrixReport',
+  'validateFieldP2CheckMatrix',
+  'formatFieldP2CheckMatrixReport',
   'registrySummary',
 ]);

@@ -96,7 +96,7 @@ function makeMiniEl(id = '', tag = 'div') {
   };
 }
 
-function loadCanvasHuobaoApi() {
+function loadCanvasLongApi() {
   const win = { innerWidth: 1280, innerHeight: 800, addEventListener() {} };
   const sandbox = {
     window: win,
@@ -121,11 +121,11 @@ function loadCanvasHuobaoApi() {
   };
   win.document = sandbox.document;
   vm.runInContext(
-    fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf-8'),
+    fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf-8'),
     vm.createContext(sandbox),
-    { filename: 'canvas/mvp-huobao-prompt.js' },
+    { filename: 'canvas/mvp-segment-prompt.js' },
   );
-  return win.ReelNodeHuobaoPrompt;
+  return win.ReelNodeSegmentPrompt;
 }
 
 function loadCanvasReferenceApi(nodes = [], edges = []) {
@@ -201,7 +201,7 @@ async function startRealServer(tmpDir, token) {
 }
 
 test('P1-4: sanitizer boundary matching prevents false-positive stripping, keeps scene non-garment text, removes Chinese "the character", and exposes webBridge sanitizeReport', async () => {
-  const canvasApi = loadCanvasHuobaoApi();
+  const canvasApi = loadCanvasLongApi();
 
   // 1. Single-char names (明/小/风/月/林) MUST NOT delete clauses containing 明亮/小心/微风/月光/树林
   const sampleText = '画面：明亮的厅堂，小心推开木门，微风拂过窗棂，月光洒在树林边缘，@顾沉 站在阴影处。';

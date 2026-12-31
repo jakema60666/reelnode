@@ -1,27 +1,27 @@
 /**
-* ReelNode - src/core/laoliP2IpCompliance.js
-* 漫剧老李 P2-B：IP 12 门 / 圣经 15 门 / 分集九轮简化版清单校验，
+* ReelNode - src/core/fieldP2IpCompliance.js
+* 字段分镜 P2-B：IP 12 门 / 圣经 15 门 / 分集九轮简化版清单校验，
 * E37–E40 视听可拍性四门禁 + 合规双轨市场锁。
 * 纯函数、零依赖、确定性判定，不调用模型。
 *
 * 来源（规则语义出处，零抄码；实现与阈值为我方自拟）：
-* - 差距文档《漫剧老李深度差距》第 14 项（IP 12 门/圣经 15 门/分集九轮
+* - 差距文档《字段分镜深度差距》第 14 项（IP 12 门/圣经 15 门/分集九轮
 * + 平台节奏矩阵 + 四档呼吸 + 镜头红线）与第 16 项（E37–40 视听可拍性
 * 四门禁 + 合规双轨市场锁）。
-* - 老李原文 sd-script-engine/references/story-bible-and-ip.md：
+* - 规范原文 sd-script-engine/references/story-bible-and-ip.md：
 * §1.14 IP 十二项质量门、§2.22 圣经十五项 STORY_QUALITY_GATES、
 * §2.18–2.19 系列容量诊断（单集 60–180 秒、默认约 90 秒、推荐集数
 * 落区间、阶段③不锁精确集数）。
-* - 老李原文 sd-script-engine/references/episode-planning.md：
+* - 规范原文 sd-script-engine/references/episode-planning.md：
 * §三九遍策划流程、§7.5 平台节奏矩阵（节奏四档、呼吸镜头六合法条件、
 * 平台节奏红线）。
-* - 老李原文 sd-script-engine/references/shootability-and-pacing-v51.md：
+* - 规范原文 sd-script-engine/references/shootability-and-pacing-v51.md：
 * E37 禁否定式伪动作 / E38 道具交接来源闭环 / E39 禁台词未提先知
 * （幽灵反问）/ E40 禁同空间假切场。注意：差距文档第 16 项把四门
 * 笼统概括为「纯心理/不可拍抽象戏」，与原文编号语义不对位；本模块
 * E37–E40 严格按原文语义实现，不劫持编号，纯心理/抽象概念/时空跳跃/
-* 内心独白另立 VIS-01~04 并行校验（我方补充门，非老李编号）。
-* - 老李原文 short-drama-director/references/
+* 内心独白另立 VIS-01~04 并行校验（我方补充门，非字段分镜编号）。
+* - 规范原文 short-drama-director/references/
 * platform-safety-compliance-guide.md：发行市场双轨（domestic/overseas）、
 * E41 五类同质题材与片名红线（国内严控、海外放宽同质）、E42 未成年人
 * 保护全市场一票否决、E43 拜金炫富/极端羞辱（国内清理、海外放宽）。
@@ -35,10 +35,10 @@
 * 仅片名/宣推区的五类同质词与低俗词做小表扫描（原文点名项）。
 */
 
-export const LAOLI_P2_SCHEMA_VERSION = '1.0.0';
+export const FIELD_P2_SCHEMA_VERSION = '1.0.0';
 
 /* ---------------------------------------------------------------------------
-* 清单门定义（门名语义照老李原文，id 为我方稳定标识）
+* 清单门定义（门名语义照规范原文，id 为我方稳定标识）
 * ------------------------------------------------------------------------- */
 
 /** IP 十二项质量门（story-bible-and-ip §1.14）。 */
@@ -117,11 +117,11 @@ export const BREATHING_CONDITIONS = Object.freeze([
 ].map(Object.freeze));
 
 /**
-* 量化阈值。durationMin/Max/Default 与容量区间语义出自老李原文
+* 量化阈值。durationMin/Max/Default 与容量区间语义出自规范原文
 * （60–180 秒、默认约 90 秒）；其余为我方量化（原文未给硬线，
 * 只作 warning 级启发式，不冒充原文规则）。
 */
-export const LAOLI_P2_LIMITS = Object.freeze({
+export const FIELD_P2_LIMITS = Object.freeze({
 durationMinSeconds: 60, // 原文：单集允许下限
 durationMaxSeconds: 180, // 原文：单集允许上限
 durationDefaultSeconds: 90, // 原文：默认估算
@@ -207,7 +207,7 @@ homogeneous_genre: Object.freeze(['霸总', '重生', '逆袭', '甜宠', '穿�
 title_lowbrow: Object.freeze(['娇妻', '嫩模', '一夜情', '跪舔']),
 });
 
-export const LAOLI_P2_ERROR_CODES = Object.freeze({
+export const FIELD_P2_ERROR_CODES = Object.freeze({
 INVALID_INPUT: 'INVALID_INPUT',
 MISSING_GATE: 'MISSING_GATE',
 PLACEHOLDER_GATE: 'PLACEHOLDER_GATE',
@@ -226,7 +226,7 @@ MARKET_INVALID: 'MARKET_INVALID',
 COMPLIANCE_HIT: 'COMPLIANCE_HIT',
 });
 
-export const LAOLI_P2_WARNING_CODES = Object.freeze({
+export const FIELD_P2_WARNING_CODES = Object.freeze({
 THIN_GATE_CONTENT: 'THIN_GATE_CONTENT',
 PLACEHOLDER_EMBEDDED: 'PLACEHOLDER_EMBEDDED',
 DUPLICATE_GATE_TEXT: 'DUPLICATE_GATE_TEXT',
@@ -255,7 +255,7 @@ SECTION_MISSING: 'SECTION_MISSING',
 });
 
 /* ---------------------------------------------------------------------------
-* 基础工具（风格对齐 laoliP1Roundtable）
+* 基础工具（风格对齐 fieldP1Roundtable）
 * ------------------------------------------------------------------------- */
 
 function isPlainObject(v) {
@@ -376,7 +376,7 @@ errors.push(makeIssue('PLACEHOLDER_GATE', path,
 `${kindLabel}「${def.label}」为空或占位空话（${JSON.stringify(entry.text || '')}），须写实内容`,
 { gateId: def.gateId, label: def.label}));
 } else {
-if (entry.text.length < LAOLI_P2_LIMITS.minGateTextChars) {
+if (entry.text.length < FIELD_P2_LIMITS.minGateTextChars) {
 warnings.push(makeIssue('THIN_GATE_CONTENT', path,
 `${kindLabel}「${def.label}」说明仅 ${entry.text.length} 字，疑似空话，请补具体内容`,
 { gateId: def.gateId}));
@@ -418,7 +418,7 @@ else failed.push(def.gateId);
 }
 
 for (const [ref, owners] of evidenceOwners) {
-if (owners.size > LAOLI_P2_LIMITS.evidenceReuseWarnGates) {
+if (owners.size > FIELD_P2_LIMITS.evidenceReuseWarnGates) {
 warnings.push(makeIssue('EVIDENCE_REUSED_ACROSS_GATES', pathPrefix,
 `证据「${ref}」被 ${owners.size} 门共用，疑似万金油凑数，请逐门挂具体引用`,
 { evidenceRef: ref, gateIds: [...owners]}));
@@ -448,7 +448,7 @@ function checklistResult(kindLabel, gateDefs, input, pathPrefix, extra) {
 const { errors, warnings, completeness} = validateChecklist(kindLabel, gateDefs, input, pathPrefix);
 if (extra) extra(errors, warnings);
 const result = {
-schemaVersion: LAOLI_P2_SCHEMA_VERSION,
+schemaVersion: FIELD_P2_SCHEMA_VERSION,
 ok: errors.length === 0,
 errors,
 warnings,
@@ -625,23 +625,23 @@ if (gear) anyGear = true;
 
 const duration = Number(ep.durationSeconds?? ep.duration);
 const target = Number(ep.targetDurationSeconds?? ep.targetDuration)
-|| LAOLI_P2_LIMITS.durationDefaultSeconds;
+|| FIELD_P2_LIMITS.durationDefaultSeconds;
 if (!Number.isFinite(duration)) {
 warnings.push(makeIssue('EPISODE_DURATION_MISSING', `${path}.durationSeconds`,
 `第 ${no} 集未声明集长，无法做容量偏差校验`, { episodeNo: no}));
-} else if (duration < LAOLI_P2_LIMITS.durationMinSeconds
-|| duration > LAOLI_P2_LIMITS.durationMaxSeconds) {
+} else if (duration < FIELD_P2_LIMITS.durationMinSeconds
+|| duration > FIELD_P2_LIMITS.durationMaxSeconds) {
 const waiver = cleanStr(ep.durationWaiver?? ep.waiverReason);
 const issue = makeIssue('EPISODE_DURATION_OUT_OF_RANGE', `${path}.durationSeconds`,
 `第 ${no} 集集长 ${duration} 秒超出原文合同 `
-+ `${LAOLI_P2_LIMITS.durationMinSeconds}–${LAOLI_P2_LIMITS.durationMaxSeconds} 秒`
++ `${FIELD_P2_LIMITS.durationMinSeconds}–${FIELD_P2_LIMITS.durationMaxSeconds} 秒`
 + (waiver? `（已声明完整单元豁免：${waiver}）`: '，完整故事单元优先但须声明豁免理由'),
 { episodeNo: no, durationSeconds: duration});
 (waiver? warnings: errors).push(issue);
-} else if (Math.abs(duration - target) / target > LAOLI_P2_LIMITS.durationDeviationWarnRatio) {
+} else if (Math.abs(duration - target) / target > FIELD_P2_LIMITS.durationDeviationWarnRatio) {
 warnings.push(makeIssue('EPISODE_DURATION_DEVIATION', `${path}.durationSeconds`,
 `第 ${no} 集集长 ${duration} 秒偏离目标 ${target} 秒超 `
-+ `${LAOLI_P2_LIMITS.durationDeviationWarnRatio * 100}%（我方量化提示），查容量忽胖忽瘦`,
++ `${FIELD_P2_LIMITS.durationDeviationWarnRatio * 100}%（我方量化提示），查容量忽胖忽瘦`,
 { episodeNo: no, durationSeconds: duration, targetDurationSeconds: target}));
 }
 
@@ -664,7 +664,7 @@ warnings.push(makeIssue('BREATHING_WITHOUT_CONDITION', `${path}.breathingBeats`,
 
 if (isClimaxEpisode(ep, gear) && episodeBreathingBeats(ep).length === 0) {
 climaxStreak += 1;
-if (climaxStreak === LAOLI_P2_LIMITS.climaxStreakWarn) {
+if (climaxStreak === FIELD_P2_LIMITS.climaxStreakWarn) {
 warnings.push(makeIssue('CLIMAX_STREAK_NO_BREATHING', path,
 `连续 ${climaxStreak} 集高潮/高密度且无呼吸拍（我方量化提示），观众疲劳风险，`
 + '插入合法呼吸或降档', { episodeNo: no, streak: climaxStreak}));
@@ -677,7 +677,7 @@ const signature = cleanStr(ep.conflictSignature
 ?? (isPlainObject(ep.conflict)? `${ep.conflict.pressurePattern || ''}×${ep.conflict.resolutionPattern || ''}`: ''));
 if (signature && signature === prevSignature) {
 signatureStreak += 1;
-if (signatureStreak === LAOLI_P2_LIMITS.conflictRepeatWarn) {
+if (signatureStreak === FIELD_P2_LIMITS.conflictRepeatWarn) {
 warnings.push(makeIssue('CONFLICT_FORMULA_REPEAT', path,
 `连续 ${signatureStreak} 集相同冲突公式「${signature}」，原文红线须重排防重复`,
 { episodeNo: no, conflictSignature: signature}));
@@ -691,10 +691,10 @@ if (Array.isArray(ep.shots)) {
 ep.shots.forEach((shot, shotIndex) => {
 const shotDuration = Number(isPlainObject(shot)? shot.durationSeconds: NaN);
 if (Number.isFinite(shotDuration)
-&& shotDuration > LAOLI_P2_LIMITS.longShotWarnSeconds) {
+&& shotDuration > FIELD_P2_LIMITS.longShotWarnSeconds) {
 warnings.push(makeIssue('LONG_SHOT_RED_LINE', `${path}.shots[${shotIndex}]`,
 `第 ${no} 集镜 ${shotIndex + 1} 长 ${shotDuration} 秒超我方镜头红线 `
-+ `${LAOLI_P2_LIMITS.longShotWarnSeconds} 秒，确认有信息/情绪/关系变化支撑`,
++ `${FIELD_P2_LIMITS.longShotWarnSeconds} 秒，确认有信息/情绪/关系变化支撑`,
 { episodeNo: no, shotIndex, durationSeconds: shotDuration}));
 }
 });
@@ -706,7 +706,7 @@ warnings.push(makeIssue('RHYTHM_GEAR_MISSING', 'episodePlan.rhythmGear',
 '未记录节奏四档（计划级或逐集），原文要求记录并传给下游分镜', {}));
 }
 
-if (episodes.length >= LAOLI_P2_LIMITS.paywallMinEpisodes && paywallNos.size === 0) {
+if (episodes.length >= FIELD_P2_LIMITS.paywallMinEpisodes && paywallNos.size === 0) {
 warnings.push(makeIssue('PAYWALL_MISSING', 'episodePlan.paywallEpisodes',
 `${episodes.length} 集计划未声明付费卡点（我方量化提示），长剧须落卡点与钩子兑现`,
 { episodeCount: episodes.length}));
@@ -724,7 +724,7 @@ warnings.push(makeIssue('PAYWALL_HOOK_MISSING', 'episodePlan.paywallEpisodes',
 }
 
 const result = {
-schemaVersion: LAOLI_P2_SCHEMA_VERSION,
+schemaVersion: FIELD_P2_SCHEMA_VERSION,
 ok: errors.length === 0,
 errors,
 warnings,
@@ -915,10 +915,10 @@ errors.push(makeIssue('VIS02_ABSTRACT_NO_VISUAL_CARRIER', path,
 }
 
 // VIS-04：内心独白超长无画面对位。
-if (kind === 'monologue' && text.length > LAOLI_P2_LIMITS.monologueMaxCharsNoVisual
+if (kind === 'monologue' && text.length > FIELD_P2_LIMITS.monologueMaxCharsNoVisual
 &&!cleanStr(el.visualCounterpoint?? el.picture?? el.visualCarrier)) {
 warnings.push(makeIssue('VIS04_MONOLOGUE_TOO_LONG_NO_VISUAL', path,
-`内心独白 ${text.length} 字超我方上限 ${LAOLI_P2_LIMITS.monologueMaxCharsNoVisual} 字`
+`内心独白 ${text.length} 字超我方上限 ${FIELD_P2_LIMITS.monologueMaxCharsNoVisual} 字`
 + '且无画面对位，拆段并配可见动作/物证', { sceneId, chars: text.length}));
 }
 
@@ -927,7 +927,7 @@ priorText += `\n${text}`;
 });
 
 const result = {
-schemaVersion: LAOLI_P2_SCHEMA_VERSION,
+schemaVersion: FIELD_P2_SCHEMA_VERSION,
 ok: errors.length === 0,
 errors,
 warnings,
@@ -1064,7 +1064,7 @@ rewriteSuggestion: hit.rewriteSuggestion,
 }
 
 const result = {
-schemaVersion: LAOLI_P2_SCHEMA_VERSION,
+schemaVersion: FIELD_P2_SCHEMA_VERSION,
 ok: errors.length === 0,
 errors,
 warnings,
@@ -1101,7 +1101,7 @@ return deepFreeze(result);
 * 返回 { ok, errors[], warnings[], summary, report} 对齐 P1 风格，
 * summary.completeness 汇总三清单过/缺/占比。
 */
-export function validateLaoliP2(input = {}) {
+export function validateFieldP2(input = {}) {
 const src = isPlainObject(input)? input: {};
 const errors = [];
 const warnings = [];
@@ -1166,7 +1166,7 @@ section? { ok: section.ok, errorCount: section.errors.length, warningCount: sect
 };
 
 const result = {
-schemaVersion: LAOLI_P2_SCHEMA_VERSION,
+schemaVersion: FIELD_P2_SCHEMA_VERSION,
 ok: errors.length === 0,
 errors,
 warnings,
@@ -1174,7 +1174,7 @@ summary,
 sections,
 };
 result.report = [
-`漫剧老李 P2-B 聚合校验：${result.ok? '通过': '拦截'}，`
+`字段分镜 P2-B 聚合校验：${result.ok? '通过': '拦截'}，`
 + `清单 ${passedGates}/${totalGates} 门（${summary.completeness.overall.percent}%），`
 + `市场 ${compliance.market || '未选'}，error ${errors.length} / warning ${warnings.length}`,
 ...errors.map((e) => `[error:${e.code}] ${e.message}`
@@ -1184,4 +1184,4 @@ result.report = [
 return deepFreeze(result);
 }
 
-export const validateLaoliP2IpCompliance = validateLaoliP2;
+export const validateFieldP2IpCompliance = validateFieldP2;

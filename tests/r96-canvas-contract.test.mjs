@@ -1167,7 +1167,7 @@ test('P1-5: generateLastFramePromptForNode sends opts & connected refs, stores d
 
     // Offline fallback test
     sb.fetch = async () => { throw new TypeError('fetch failed'); };
-    sb.window.ReelNodeHuobaoPrompt = {
+    sb.window.ReelNodeSegmentPrompt = {
       buildLastFramePrompt(shot, opts) {
         return {
           prompt: `OFFLINE:${opts.scene}:${opts.characters.join(',')}:${opts.props.join(',')}`,

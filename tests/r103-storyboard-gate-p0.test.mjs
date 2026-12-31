@@ -1,5 +1,5 @@
 /**
- * ReelNode R103 — storyboard gate P0 closeout (huobao/laoli comparison):
+ * ReelNode R103 — storyboard gate P0 closeout (long/field comparison):
  * production path enforces Gate B, targetSeconds derived when undeclared
  * (60s floor / 90s default), segments plan 8-15s holding 2-4 sub-shots,
  * metronome (all-equal shot lengths) blocked. Real server, real HTTP.

@@ -5,7 +5,7 @@
  * - 24 Key Light Presets (azimuth, elevation, hardness, colorTempK, promptTag, promptDesc)
  * - 9 Rim Light Presets (azimuth, elevation, hardness, colorTempK, colorHex, promptTag, promptDesc)
  * - Validation, selection combination/clear, and idempotent prompt composition
- *   that preserves existing huobaoPrompt / image_prompt / video_prompt structures.
+ *   that preserves existing segmentPrompt / image_prompt / video_prompt structures.
  * - Top-down azimuth coordinate math shared by SVG dial and preset mini-icons.
  *
  * Self-built implementation using standard cinematography & studio lighting terminology
@@ -531,7 +531,7 @@ export function buildLightingPromptFragment({ keyLightId = null, rimLightId = nu
 
 /**
  * Idempotently replaces (or appends/clears) the lighting block inside a prompt string.
- * Does not stack duplicates on repeated calls and leaves huobaoPrompt / image_prompt /
+ * Does not stack duplicates on repeated calls and leaves segmentPrompt / image_prompt /
  * video_prompt structural content intact.
  */
 export function composeLightingPrompt(basePrompt = '', selection = {}) {
@@ -566,7 +566,7 @@ export function composeLightingPrompt(basePrompt = '', selection = {}) {
 
 /**
  * Applies lighting selection to a shot object or record without destroying
- * existing huobaoPrompt, image_prompt, or video_prompt fields.
+ * existing segmentPrompt, image_prompt, or video_prompt fields.
  */
 export function applyLightingToShot(shot = {}, selection = {}) {
   const check = validateLightingSelection(selection);

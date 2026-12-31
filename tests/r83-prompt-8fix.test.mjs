@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {
   generateScriptFromNovel,
   generateStoryboardFromScript,
-} from '../src/core/laoliP0Pipeline.js';
+} from '../src/core/fieldP0Pipeline.js';
 import {
   buildShotPromptsFromManifest,
-  generateHuobaoDualPrompts,
+  generateLongDualPrompts,
   sanitizeFirstFrameAction,
-} from '../src/core/huobaoPrompt.js';
+} from '../src/core/segmentPrompt.js';
 import {
   evaluateSensitiveGate,
   detectSensitivePhrases,
@@ -166,8 +166,8 @@ test('r83-08 manifest assets auto-feed locks, wardrobe not degraded', () => {
   assert.match(JSON.stringify(yard.characters), /青灰长衫/);
 });
 
-test('r83-09 default huobao mode unchanged (8-15s block rule kept)', () => {
-  const dual = generateHuobaoDualPrompts({
+test('r83-09 default long mode unchanged (8-15s block rule kept)', () => {
+  const dual = generateLongDualPrompts({
     scene: '@杂役大殿',
     characters: ['@张老大'],
     shots: [{ scene: '@杂役大殿', characters: ['@张老大'], camera: '中景', action: '张老大站立', dialogue: '你叫贺平生？', durationSec: 2 }],

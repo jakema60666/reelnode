@@ -515,9 +515,9 @@ async function generateLastFramePromptForNode(node) {
     return { ok: true, prompt: promptText, photographyParams: photoParams, data };
   } catch (err) {
     const isOfflineLike = httpStatus === 0 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504;
-    const huobao = (typeof window !== 'undefined' && window.ReelNodeHuobaoPrompt) || null;
-    if (isOfflineLike && huobao && typeof huobao.buildLastFramePrompt === 'function') {
-      const localRes = huobao.buildLastFramePrompt(shot, opts);
+    const long = (typeof window !== 'undefined' && window.ReelNodeSegmentPrompt) || null;
+    if (isOfflineLike && long && typeof long.buildLastFramePrompt === 'function') {
+      const localRes = long.buildLastFramePrompt(shot, opts);
       const promptText = typeof localRes === 'string' ? localRes : String((localRes && localRes.prompt) || '');
       const photoParams = (localRes && typeof localRes === 'object' && localRes.photographyParams) || null;
       applyResult(promptText, photoParams, (localRes && typeof localRes === 'object') ? localRes : {}, 'offline_fallback');

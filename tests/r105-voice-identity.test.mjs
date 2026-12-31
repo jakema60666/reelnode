@@ -1,9 +1,9 @@
 /**
  * ReelNode R105 — voice identity three parts:
- *  1. laoli sheet bottom strip (waveform anchor + <=8-word English label as
+ *  1. field sheet bottom strip (waveform anchor + <=8-word English label as
  *     the only in-image text; full Voice Description text-only; wardrobe
  *     reuse without re-rendering the label), production gate blocks missing.
- *  2. huobao reference audio (voice_audio_url/name upload/preview/unbind).
+ *  2. long reference audio (voice_audio_url/name upload/preview/unbind).
  *  3. TTS voice ID binding; double-missing (no ref + no ID) warns only.
  * Real server, real HTTP for upload + persistence block.
  */
@@ -42,7 +42,7 @@ const fullChar = {
   voiceId: 'tts_song_001',
 };
 
-test('laoli strip validation: production missing blocks, malformed always errors, wardrobe reuse exempt label', () => {
+test('field strip validation: production missing blocks, malformed always errors, wardrobe reuse exempt label', () => {
   const missing = validateVoiceIdentity({ id: 'x', name: 'x' }, { production: true });
   assert.equal(missing.ok, false);
   assert.ok(missing.errors.length >= 3);
@@ -80,7 +80,7 @@ test('sheet prompt carries strip, full description stays out of image; wardrobe 
   assert.equal(compileVoiceStripPromptLines(fullChar).length, 2);
 });
 
-test('huobao reference audio + TTS ID normalize, dispatch payload, QC double-missing warns only', () => {
+test('long reference audio + TTS ID normalize, dispatch payload, QC double-missing warns only', () => {
   const c = normalizeCharacterVoice(fullChar);
   assert.equal(c.voice_audio_name, 'song-zhixia-ref.wav');
   assert.equal(c.ttsVoiceId, 'tts_song_001');
@@ -159,7 +159,7 @@ test('HTTP: reference audio upload/serve/unbind; production spec missing strip 4
     const unbind = await (await fetch(`${base}/api/voice-pipeline/reference-audio`, { method: 'DELETE' })).json();
     assert.deepEqual(unbind, { ok: true, voice_audio_url: null, voice_audio_name: null });
     const stillThere = await fetch(`${base}${upBody.voice_audio_url}`);
-    assert.equal(stillThere.status, 200); // unbind keeps file (huobao semantics)
+    assert.equal(stillThere.status, 200); // unbind keeps file (long semantics)
 
     const shot = (i) => ({
       shotId: `SH${i}`, sceneId: 'tangwu', order: i, shotSize: '中景', camera: '平视固定',

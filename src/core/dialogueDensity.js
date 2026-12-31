@@ -2,11 +2,11 @@
  * ReelNode - src/core/dialogueDensity.js
  * Executable dialogue density & retention checker for script -> storyboard -> Flow planning.
  *
- * Reuses `countDialogueUnits` from `./huobaoRules.js` as the single source of truth
+ * Reuses `countDialogueUnits` from `./segmentRules.js` as the single source of truth
  * for spoken character counting.
  */
 
-import { countDialogueUnits } from './huobaoRules.js';
+import { countDialogueUnits } from './segmentRules.js';
 
 // Single exported threshold constants (SSOT for importer, planner, QC, and UI)
 export const WARN_RETENTION = 0.90;

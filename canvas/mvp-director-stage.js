@@ -456,7 +456,7 @@
       if (!window.state || !Array.isArray(window.state.nodes)) return false;
       const node = window.state.nodes.find((n) => n.id === wb.targetNodeId || n.id === wb.targetShotId);
       if (!node) return false;
-      node.directorStage = wb.huobaoCompatiblePatch ? wb.huobaoCompatiblePatch.directorStage : wb;
+      node.directorStage = wb.longCompatiblePatch ? wb.longCompatiblePatch.directorStage : wb;
       node.stageHash = wb.stageHash;
       if (node.data && typeof node.data === 'object') {
         node.data.directorStagePrompt = wb.promptAnchorText;

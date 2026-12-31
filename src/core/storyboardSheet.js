@@ -1,7 +1,7 @@
 /**
  * Storyboard sheet (故事板整页) mode — minimal版.
  *
- * Design/contract adapted from shijue-aid/aid-studio auto_grid mode
+ * Design/contract adapted from auto-grid storyboard-sheet mode
  * (MIT License, Copyright 光子讯息杭州): grid painter contract
  * (grid_type + prompt), layout hard instruction written in Chinese and
  * English, thick white gutters, one action instant per cell addressed by
@@ -66,7 +66,7 @@ function shotText(shot) {
 /**
  * Split segment shots into pages of 3–6 cells.
  * Fewer than 3 shots are padded with natural intermediate states of the
- * last shot (aid-studio rule: 段数不足补自然中间态，不重复文字);
+ * last shot (grid rule: 段数不足补自然中间态，不重复文字);
  * more than 6 split into balanced pages (7 -> 4+3, 13 -> 5+4+4).
  */
 export function planStoryboardPages(shots) {

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { CHINESE_CHARS_PER_SEC_NOMINAL } from '../src/core/huobaoRules.js';
+import { CHINESE_CHARS_PER_SEC_NOMINAL } from '../src/core/segmentRules.js';
 import {
   H3_TASK_TYPES,
   H3_RETENTION_TERMS,

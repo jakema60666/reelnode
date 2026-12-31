@@ -7,7 +7,7 @@ import {
   COMPLIANCE_CATEGORIES,
   EPISODE_ROUNDS,
   IP_GATES,
-  LAOLI_P2_LIMITS,
+  FIELD_P2_LIMITS,
   MARKETS,
   RHYTHM_GEARS,
   complianceSeverityFor,
@@ -16,9 +16,9 @@ import {
   validateEpisodePlan,
   validateEpisodeRounds,
   validateIpGates,
-  validateLaoliP2,
+  validateFieldP2,
   validateShootability,
-} from '../src/core/laoliP2IpCompliance.js';
+} from '../src/core/fieldP2IpCompliance.js';
 
 const codes = (r) => r.errors.map((e) => e.code);
 const warnCodes = (r) => r.warnings.map((w) => w.code);
@@ -80,8 +80,8 @@ test('常量清单：IP 12 门 / 圣经 15 门 / 分集九轮 / 节奏四档 / �
   assert.ok(BIBLE_GATES.some((g) => g.label.includes('系列架构')));
   assert.ok(BIBLE_GATES.some((g) => g.label.includes('改编蓝图')));
   assert.ok(BIBLE_GATES.some((g) => g.label.includes('容量诊断')));
-  assert.equal(LAOLI_P2_LIMITS.durationMinSeconds, 60);
-  assert.equal(LAOLI_P2_LIMITS.durationMaxSeconds, 180);
+  assert.equal(FIELD_P2_LIMITS.durationMinSeconds, 60);
+  assert.equal(FIELD_P2_LIMITS.durationMaxSeconds, 180);
 });
 
 test('IP 12 门全过：completeness 12/12，report 中文', () => {
@@ -394,8 +394,8 @@ test('合规：标题低俗词双轨 warning；未知类别 warning；类别表�
   }
 });
 
-test('聚合 validateLaoliP2 全过：summary completeness 与 report', () => {
-  const r = validateLaoliP2({
+test('聚合 validateFieldP2 全过：summary completeness 与 report', () => {
+  const r = validateFieldP2({
     ip: fullChecklist(IP_GATES),
     bible: {
       ...fullChecklist(BIBLE_GATES),
@@ -420,12 +420,12 @@ test('聚合 validateLaoliP2 全过：summary completeness 与 report', () => {
 });
 
 test('聚合缺段 warning + 未选市场 error；顶层 market 可传入', () => {
-  const r = validateLaoliP2({ ip: fullChecklist(IP_GATES) });
+  const r = validateFieldP2({ ip: fullChecklist(IP_GATES) });
   assert.equal(r.ok, false);
   assert.ok(codes(r).includes('MARKET_NOT_SELECTED'));
   assert.ok(warnCodes(r).includes('SECTION_MISSING'));
 
-  const withMarket = validateLaoliP2({
+  const withMarket = validateFieldP2({
     ip: fullChecklist(IP_GATES), market: 'overseas',
   });
   assert.ok(!codes(withMarket).includes('MARKET_NOT_SELECTED'));

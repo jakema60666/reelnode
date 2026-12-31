@@ -2,14 +2,14 @@
  * ReelNode — deep blocking / staging system.
  *
  * Combination (deep-referenced, reimplemented):
- *  - manju-laoli: scene coordinate registry (anchors/entrances/fixed props)
+ *  - manju-field: scene coordinate registry (anchors/entrances/fixed props)
  *    -> per-person five-element declaration line (sector · anchor · facing
  *    · posture · task) + axis line + movement line, segment head is the
  *    single source of truth, cross-segment handover cards, machine checks.
- *  - Toonflow TrumanMap: true x/z metre coordinates + facing degrees,
+ *  - 3D blocking stage: true x/z metre coordinates + facing degrees,
  *    geometric axis-crossing check (camera side of the A-B line, neutral
  *    shot < 0.3m), auto axis-keeping mirror, projection spacing, occlusion.
- *  - shuohao novel-staging: placements anchored to real scene objects
+ *  - anchored staging: placements anchored to real scene objects
  *    (anchor + side + along 0-1 + sit/stand + 8-way facing), top-down map
  *    and walk sentence derived from the same numbers (never drift apart),
  *    code gates (same-side along separation, cast reconciliation, extras).
@@ -40,7 +40,7 @@ export function normalizeDeg(deg) {
 }
 const rad = (deg) => (deg * Math.PI) / 180;
 
-/** 8-way facing label from degrees (shuohao facing). */
+/** 8-way facing label from degrees (8-way facing). */
 export function facingLabel(deg) {
   const dirs = ['朝南', '朝东南', '朝东', '朝东北', '朝北', '朝西北', '朝西', '朝西南'];
   // deg 0=+z south, 90=+x east; walk clockwise seen from above (south->west is +? )
@@ -59,7 +59,7 @@ export function normalizeAnchor(raw = {}, idx = 0) {
   };
 }
 
-/** Normalize scene coordinate registry (laoli 导演稿层). */
+/** Normalize scene coordinate registry (导演稿层). */
 export function normalizeCoordinateSystem(raw = {}) {
   const cs = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -142,7 +142,7 @@ export function normalizeBlockingTable(raw = {}, opts = {}) {
     extrasNote: cleanStr(t.extrasNote),
   };
   // Fill derived sector from camera projection (single derivation, map and
-  // declaration sentence both read this — shuohao 图句一致).
+  // declaration sentence both read this — 图句一致).
   for (const p of table.placements) {
     if (!p.sector && Number.isFinite(p.x) && Number.isFinite(p.z)) {
       p.sector = screenSector(table.camera, p);
@@ -196,7 +196,7 @@ export function screenSector(camera, point) {
 /**
  * Geometric axis side: signed distance from camera to line A-B.
  * side 'left'/'right' is the camera's side relative to A->B direction;
- * |dist| < 0.3m is a neutral shot (Toonflow threshold).
+ * |dist| < 0.3m is a neutral shot (blocking geometry threshold).
  */
 export function axisGeometry(camera, a, b) {
   const ax = num(a?.x, 0); const az = num(a?.z, 0);
@@ -223,7 +223,7 @@ export function mirrorAcrossAxis(point, a, b) {
 
 /**
  * Find axis crossings across an ordered list of segment blocking tables
- * (same scene). Neutral shots and group scenes (>=3 present, Toonflow
+ * (same scene). Neutral shots and group scenes (>=3 present, blocking geometry
  * anti-false-positive) do not count as crossings.
  */
 export function findAxisCrossings(tables = []) {
@@ -263,7 +263,7 @@ export function findAxisCrossings(tables = []) {
   return crossings;
 }
 
-/** Pairwise projection spacing + occlusion probe (Toonflow). */
+/** Pairwise projection spacing + occlusion probe (blocking geometry). */
 export function projectionChecks(table) {
   const t = normalizeBlockingTable(table);
   const present = t.placements.filter((p) => p.present && Number.isFinite(p.x));
@@ -296,7 +296,7 @@ const POSTURE_LABEL = { stand: '站立', sit: '坐', kneel: '跪', lie: '躺', c
 const SIDE_LABEL = { left: '左侧', right: '右侧', front: '前方', back: '后方', on: '上', beside: '旁' };
 
 /**
- * laoli one-line declaration: per person five elements
+ * field one-line declaration: per person five elements
  * (sector · anchor · facing · posture · task) + axis line + movement line.
  * Segment head is the single source of truth for left/right.
  */
@@ -406,7 +406,7 @@ export function blockingMapReference(rawTable, opts = {}) {
   };
 }
 
-/** Handover card derived from a segment table (laoli 跨段交接卡). */
+/** Handover card derived from a segment table (跨段交接卡). */
 export function deriveHandoverCard(rawTable, segment = {}) {
   const t = normalizeBlockingTable(rawTable, { segmentId: segment.segmentId, sceneId: segment.sceneId });
   const present = t.placements.filter((p) => p.present);
@@ -475,7 +475,7 @@ export function validateBlocking({ scenes = [], shots = [], segments = [], produ
       if (production) {
         push('error', 'blocking_missing',
           `段 ${segId} 缺站位表（segment.blocking/blockingTables 或 scene.blocking 继承），生产门阻断`,
-          '按 laoli/shuohao 写场级站位表：坐标登记+逐人五要素+轴线行+机位坐标，S0 单人也要一行。跨场景段用 blockingTables 一场一表。');
+          '按站位规范写场级站位表：坐标登记+逐人五要素+轴线行+机位坐标，S0 单人也要一行。跨场景段用 blockingTables 一场一表。');
       }
       continue;
     }
@@ -505,7 +505,7 @@ export function validateBlocking({ scenes = [], shots = [], segments = [], produ
     if (present.length === 0) {
       push('error', 'blocking_placements', `段 ${segId} 站位表无 present 人物`, '至少登记本段入画人物站位。');
     }
-    // cast reconciliation (shuohao 8 gates): shot characters <-> placements
+    // cast reconciliation (8 anchor gates): shot characters <-> placements
     const tableShots = segSceneIds.length > 1
       ? segShots.filter((sh) => cleanStr(sh.sceneId || sh.scene) === table.sceneId)
       : segShots;
@@ -558,7 +558,7 @@ export function validateBlocking({ scenes = [], shots = [], segments = [], produ
         push('error', 'blocking_task', `段 ${segId} ${who} 缺手头事务 task`, '五要素齐全，无事务显式写「无」。');
       }
     }
-    // same anchor+side along separation (shuohao)
+    // same anchor+side along separation (anchor staging)
     const byAnchorSide = new Map();
     for (const p of present) {
       if (!p.anchorId || p.along === null || !Number.isFinite(p.along)) continue;

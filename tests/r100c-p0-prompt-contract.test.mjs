@@ -90,10 +90,10 @@ function makeMiniElement(id = '', tag = 'div') {
   return el;
 }
 
-function loadCanvasHuobaoSandbox(initialNodes = [], selected = []) {
+function loadCanvasLongSandbox(initialNodes = [], selected = []) {
   const byId = new Map([
-    ['huobaoPromptModal', makeMiniElement('huobaoPromptModal', 'div')],
-    ['huobaoPromptBody', makeMiniElement('huobaoPromptBody', 'div')],
+    ['segmentPromptModal', makeMiniElement('segmentPromptModal', 'div')],
+    ['segmentPromptBody', makeMiniElement('segmentPromptBody', 'div')],
   ]);
   let savedCount = 0;
   let rerenderedIds = [];
@@ -135,10 +135,10 @@ function loadCanvasHuobaoSandbox(initialNodes = [], selected = []) {
   win.document = sandbox.document;
   win.saveLocal = sandbox.saveLocal;
   const ctx = vm.createContext(sandbox);
-  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf-8');
-  vm.runInContext(code, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf-8');
+  vm.runInContext(code, ctx, { filename: 'canvas/mvp-segment-prompt.js' });
   return {
-    api: win.ReelNodeHuobaoPrompt,
+    api: win.ReelNodeSegmentPrompt,
     state,
     byId,
     toasts,
@@ -407,7 +407,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
     assert.equal(goodBatch.dispatchedCount, 1);
     assert.equal(goodBatch.results[0].finalPrompt, expectedFinalPrompt);
 
-    // 3. Real protocolPromptCompiler wiring (H3 Ref2VA & Seedance) and huobaoPrompt wiring via HTTP
+    // 3. Real protocolPromptCompiler wiring (H3 Ref2VA & Seedance) and segmentPrompt wiring via HTTP
     const h3Resp = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
       method: 'POST',
       headers: srv.headers,
@@ -448,7 +448,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
     assert.equal(h3TooManyData.ok, false);
     assert.equal(h3TooManyData.error, 'PROTOCOL_COMPILE_FAILED');
 
-    // Huobao block wiring
+    // Long block wiring
     const hbResp = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
       method: 'POST',
       headers: srv.headers,
@@ -457,7 +457,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
         nodeId: 'n_hb',
         providerId: 'nano-banana-3-web',
         kind: 'image',
-        huobaoBlock: {
+        longBlock: {
           scene: '@天台走廊',
           characters: '@林默',
           shots: [{ scene: '@天台走廊', camera: '中景固定', action: '林默停步回头', dialogue: '', durationSec: 5 }],
@@ -468,7 +468,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
     const hbData = await hbResp.json();
     assert.equal(hbData.ok, true);
     assert.ok(hbData.finalPrompt.includes('[首帧静态画面 / image_prompt]'));
-    assert.ok(hbData.job.huobaoMeta && hbData.job.huobaoMeta.image_prompt);
+    assert.ok(hbData.job.longMeta && hbData.job.longMeta.image_prompt);
   } finally {
     await srv.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -622,15 +622,15 @@ test('P0-2: typed referenceOrder + {{ref N}}/[图N] server hard validation equal
   }
 });
 
-test('P0-3: core imagePromptLock + protocolPromptCompiler export sets match canvas mvp-huobao-prompt mirror with identical behavior', () => {
-  const { api } = loadCanvasHuobaoSandbox();
+test('P0-3: core imagePromptLock + protocolPromptCompiler export sets match canvas mvp-segment-prompt mirror with identical behavior', () => {
+  const { api } = loadCanvasLongSandbox();
   const coreIplKeys = Object.keys(imagePromptLock).sort();
   const corePpcKeys = Object.keys(protocolPromptCompiler).sort();
 
   const missingFromIpl = coreIplKeys.filter((k) => !(k in api));
   const missingFromPpc = corePpcKeys.filter((k) => !(k in api));
-  assert.deepEqual(missingFromIpl, [], `Missing imagePromptLock exports on ReelNodeHuobaoPrompt: ${missingFromIpl.join(', ')}`);
-  assert.deepEqual(missingFromPpc, [], `Missing protocolPromptCompiler exports on ReelNodeHuobaoPrompt: ${missingFromPpc.join(', ')}`);
+  assert.deepEqual(missingFromIpl, [], `Missing imagePromptLock exports on ReelNodeSegmentPrompt: ${missingFromIpl.join(', ')}`);
+  assert.deepEqual(missingFromPpc, [], `Missing protocolPromptCompiler exports on ReelNodeSegmentPrompt: ${missingFromPpc.join(', ')}`);
 
   const sameData = (actual, expected, msg) => {
     assert.deepEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(expected)), msg);
@@ -693,7 +693,7 @@ test('P0-3: core imagePromptLock + protocolPromptCompiler export sets match canv
   sameData(api.validateVoiceReferences('#林默 #未知', ['林默']), protocolPromptCompiler.validateVoiceReferences('#林默 #未知', ['林默']));
 });
 
-test('P0-1 canvas end-to-end: huobao writes dual prompts into node data & mvp-reference dispatches real fields + typed referenceOrder to live server', async () => {
+test('P0-1 canvas end-to-end: long mode writes dual prompts into node data & mvp-reference dispatches real fields + typed referenceOrder to live server', async () => {
   const videoNode = {
     id: 'n_vid_e2e',
     type: 'video',
@@ -714,10 +714,10 @@ test('P0-1 canvas end-to-end: huobao writes dual prompts into node data & mvp-re
     data: {},
   };
 
-  // 1. Real vm run of canvas/mvp-huobao-prompt.js: openModal -> click #btnApplyPromptsToNode
-  const hb = loadCanvasHuobaoSandbox([videoNode, imgNode], [videoNode.id]);
+  // 1. Real vm run of canvas/mvp-segment-prompt.js: openModal -> click #btnApplyPromptsToNode
+  const hb = loadCanvasLongSandbox([videoNode, imgNode], [videoNode.id]);
   hb.api.openModal(videoNode.id);
-  const bodyEl = hb.byId.get('huobaoPromptBody');
+  const bodyEl = hb.byId.get('segmentPromptBody');
   const applyBtn = bodyEl.querySelector('#btnApplyPromptsToNode');
   const copyImgBtn = bodyEl.querySelector('#btnCopyImgPrompt');
   const copyVidBtn = bodyEl.querySelector('#btnCopyVidPrompt');

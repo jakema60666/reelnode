@@ -13,8 +13,8 @@ import {
 import {
   buildImagePrompt,
   buildImagePromptWithLocks,
-  generateHuobaoDualPrompts,
-} from '../src/core/huobaoPrompt.js';
+  generateLongDualPrompts,
+} from '../src/core/segmentPrompt.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -133,7 +133,7 @@ test('1. single-shot and multi-shot image_prompt lock character age, appearance/
     ],
   };
 
-  const out = generateHuobaoDualPrompts(block, {
+  const out = generateLongDualPrompts(block, {
     characterCards,
     wardrobeState,
     sceneCards,
@@ -289,7 +289,7 @@ test('5. validateImagePromptLocks catches tampered or omitted lock values', () =
   assert.ok(codes.has('missing_scene_anchors_in_prompt'));
 });
 
-test('6. buildImagePrompt works seamlessly with huobaoPrompt and passes locks to prompt string', () => {
+test('6. buildImagePrompt works seamlessly with segmentPrompt and passes locks to prompt string', () => {
   const { characterCards, wardrobeState, sceneCards } = makeFixture();
   const p = buildImagePrompt(
     {
@@ -305,9 +305,9 @@ test('6. buildImagePrompt works seamlessly with huobaoPrompt and passes locks to
   assert.match(p, /黄昏/);
 });
 
-test('7. UI wiring: mvp-huobao-prompt.js & .css expose lock badges, rebuild, and multi-shot compare', () => {
-  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
-  const css = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.css'), 'utf8');
+test('7. UI wiring: mvp-segment-prompt.js & .css expose lock badges, rebuild, and multi-shot compare', () => {
+  const js = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
+  const css = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.css'), 'utf8');
   assert.match(js, /composeImagePromptLocks/);
   assert.match(js, /badge-char-lock/);
   assert.match(js, /badge-scene-lock/);

@@ -13,7 +13,7 @@ import {
   formatDubbingPromptText,
   parseInlineVoiceMarkup,
   normalizeShotEmotionMarkup,
-  syncEmotionWithHuobao,
+  syncEmotionWithLong,
   normalizeCharacterVoice,
   normalizeShotVoiceBinding,
   syncVoiceBetweenCanvasAndSpec,
@@ -98,7 +98,7 @@ test('dubbing instruction normalization parses structured objects and free-text 
   assert.equal(parsed.emphasis, '现在');
 });
 
-test('inline voice markup and emotion markup coordinate cleanly with huobaoPrompt fields', () => {
+test('inline voice markup and emotion markup coordinate cleanly with segmentPrompt fields', () => {
   const inline = parseInlineVoiceMarkup('别动，**证据**[[停顿:0.5s]]{{气息:压低}}在我手里。');
   assert.equal(inline.plainText, '别动，证据在我手里。');
   assert.deepEqual(inline.stressWords, ['证据']);
@@ -111,7 +111,7 @@ test('inline voice markup and emotion markup coordinate cleanly with huobaoPromp
   assert.ok(em.pauseMarks.includes('0.3s'));
 
   const originalSegments = [{ start: 0, end: 3, visual: 'rain alley' }];
-  const synced = syncEmotionWithHuobao({
+  const synced = syncEmotionWithLong({
     shotId: 'S01',
     dialogue: '别动，**证据**[[停顿:0.5s]]在我手里。',
     bgmPrompt: '低频脉冲悬疑弦乐',

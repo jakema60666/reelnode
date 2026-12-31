@@ -71,7 +71,7 @@ export {
 };
 
 // ---------------------------------------------------------------------------
-// Character reference audio (huobao-style): upload / unbind / serve.
+// Character reference audio (long-style): upload / unbind / serve.
 // Files land under <dataDir>/voice-references/<projectId>/<uuid>.<ext>;
 // unbind only clears the binding fields, the file is kept on disk.
 // ---------------------------------------------------------------------------
@@ -116,6 +116,6 @@ export function resolveVoiceReferenceFile(dataDir, projectId, storedName) {
 }
 
 export function unbindVoiceReference() {
-  // huobao semantics: clear binding fields only, keep the file on disk.
+  // long semantics: clear binding fields only, keep the file on disk.
   return { ok: true, voice_audio_url: null, voice_audio_name: null };
 }

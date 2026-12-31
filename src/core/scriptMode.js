@@ -1,8 +1,8 @@
 /**
 * ReelNode - src/core/scriptMode.js
-* Dual script/storyboard modes: laoli (default) + huobao (optional).
+* Dual script/storyboard modes: field (default) + long (optional).
 *
-* huobao口径 aligned to huobao-drama workspace skills (read-only ref):
+* 长集口径 aligned to 长集分镜 workspace skills (read-only ref):
 * - storyboard-breaker: 1 segment = 1 generation task, 8-15s holding
 * 2-4 sub-shots (2-6s each), same scene, hard cuts inside;
 * target = script chars / 500 chars-per-minute (clamped 300-390s
@@ -15,31 +15,31 @@
 * character/scene/prop name verbatim (exact match, no abbreviation),
 * because dispatch replaces @名字 with the reference-image marker.
 * - script-rewriter: 对话驱动，减少旁白 (qualitative only) and no
-* dialogue-retention hard line — unlike laoli's 90% warn / 75% block
-* and OS/VO narration quota. huobao mode therefore downgrades the
+* dialogue-retention hard line — unlike field's 90% warn / 75% block
+* and OS/VO narration quota. long mode therefore downgrades the
 * retention gate to a hint and sets no narration hard gate.
 *
-* Shared with laoli: production gate, asset layer, voice strip.
+* Shared with field: production gate, asset layer, voice strip.
 */
 
 import {
   SCRIPT_MODES, SCRIPT_MODE_DEFAULT, normalizeScriptMode, resolveScriptMode,
-  HUOBAO_EPISODE_MIN_SEC, HUOBAO_EPISODE_MAX_SEC, HUOBAO_SCRIPT_CHARS_PER_MINUTE,
-  HUOBAO_SEGMENT_AVG_SEC, HUOBAO_SEGMENT_COUNT_TOLERANCE,
-  HUOBAO_SUBSHOT_MIN_SEC, HUOBAO_SUBSHOT_MAX_SEC, countDialogueUnits,
-} from './huobaoRules.js';
+  LONG_EPISODE_MIN_SEC, LONG_EPISODE_MAX_SEC, LONG_SCRIPT_CHARS_PER_MINUTE,
+  LONG_SEGMENT_AVG_SEC, LONG_SEGMENT_COUNT_TOLERANCE,
+  LONG_SUBSHOT_MIN_SEC, LONG_SUBSHOT_MAX_SEC, countDialogueUnits,
+} from './segmentRules.js';
 
 export {
   SCRIPT_MODES, SCRIPT_MODE_DEFAULT, normalizeScriptMode, resolveScriptMode,
-  HUOBAO_EPISODE_MIN_SEC, HUOBAO_EPISODE_MAX_SEC, HUOBAO_SCRIPT_CHARS_PER_MINUTE,
-  HUOBAO_SEGMENT_AVG_SEC, HUOBAO_SEGMENT_COUNT_TOLERANCE,
-  HUOBAO_SUBSHOT_MIN_SEC, HUOBAO_SUBSHOT_MAX_SEC,
+  LONG_EPISODE_MIN_SEC, LONG_EPISODE_MAX_SEC, LONG_SCRIPT_CHARS_PER_MINUTE,
+  LONG_SEGMENT_AVG_SEC, LONG_SEGMENT_COUNT_TOLERANCE,
+  LONG_SUBSHOT_MIN_SEC, LONG_SUBSHOT_MAX_SEC,
 };
 
-// One huobao video_prompt line = 3s, six slots (huobao video-prompt SKILL
+// One long video_prompt line = 3s, six slots (long video-prompt SKILL
 // 段内结构; 声音/转场 ride in the last slot with 氛围光线).
-export const HUOBAO_VIDEO_PROMPT_LINE_SEC = 3;
-export const HUOBAO_VIDEO_PROMPT_SLOTS = Object.freeze([
+export const LONG_VIDEO_PROMPT_LINE_SEC = 3;
+export const LONG_VIDEO_PROMPT_SLOTS = Object.freeze([
     '时间范围', '场景@引用', '景别/运镜', '主体动作·表情', '对白/旁白', '声音/转场·氛围光线',
   ]);
 
@@ -48,7 +48,7 @@ function cleanStr(v) {
 }
 
 /**
-* Script char count for the huobao target derivation: effective chars
+* Script char count for the long target derivation: effective chars
 * (CJK + weighted latin tokens, punctuation/space stripped) across all
 * scene dialogue/action/description text, or a raw script string.
 */
@@ -72,8 +72,8 @@ export function countScriptChars(input) {
 }
 
 /**
-* Narration quota metrics. laoli: OS <=1处/<=25字, VO <=1处/<=12字
-* (warning here, never a new hard block); huobao: qualitative
+* Narration quota metrics. field: OS <=1处/<=25字, VO <=1处/<=12字
+* (warning here, never a new hard block); long: qualitative
 * 减少旁白 only — metrics reported, no gate issue raised.
 */
 export function countNarrationQuota(entries = []) {
@@ -89,15 +89,15 @@ export function countNarrationQuota(entries = []) {
   }
   return {
     osCount, osChars, voCount, voChars,
-    laoliExceeded: osCount > 1 || osChars > 25 || voCount > 1 || voChars > 12,
+    fieldExceeded: osCount > 1 || osChars > 25 || voCount > 1 || voChars > 12,
   };
 }
 
 // @名字 mentions. Excludes reference-image markers (@图片1 / @Image1)
-// which are dispatch slots, not huobao name bindings.
+// which are dispatch slots, not long name bindings.
 const AT_MENTION_RE = /@([^\s，。；：、,.!?！？;:""「」『』（）()\[\]{}<>《》/\\|]+)/g;
 export function extractAtMentions(text, knownNames = []) {
-  // huobao writes @小明低头看手机 with no separator after the name, so the
+  // long mode writes @小明低头看手机 with no separator after the name, so the
   // longest bound-name prefix wins when bindings are known.
   const names = [...knownNames].filter(Boolean).sort((a, b) => b.length - a.length);
   const out = [];
@@ -117,7 +117,7 @@ function bindingList(list) {
 }
 
 /**
-* ID binding + @名逐字匹配 consistency lock (huobao).
+* ID binding + @名逐字匹配 consistency lock (long).
 * bindings: { characters:[{id,name}], scenes:[{id,name}], props:[{id,name}]}
 * texts: strings that may carry @名字 (prompt / video_prompt / description).
 * boundIds: ids referenced by segment/shot characterIds/sceneId/propIds —
@@ -179,14 +179,14 @@ function shotCharacters(shot, charById) {
 }
 
 /**
-* Compile one huobao segment into a video_prompt: header line + one
+* Compile one long segment into a video_prompt: header line + one
 * 3s line per slot row. Each 【镜头N】 sub-shot maps to 1-2 consecutive
 * 3s lines in order; dialogue lands on the sub-shot's first line.
 * input: { shots, characters, scene|scenes, props, atmosphere, durationSec}
 * characters/scenes/props are ID bindings [{id,name}]; @名 in the output
 * always comes from the binding name verbatim.
 */
-export function compileHuobaoVideoPrompt(input = {}) {
+export function compileLongVideoPrompt(input = {}) {
   const shots = (Array.isArray(input.shots)? input.shots: []).filter((s) => s && typeof s === 'object');
   const characters = bindingList(input.characters);
   const charById = new Map(characters.filter((c) => c.id).map((c) => [c.id, c]));
@@ -199,12 +199,12 @@ export function compileHuobaoVideoPrompt(input = {}) {
   const segmentSec = Number(input.durationSec) > 0
   ? Number(input.durationSec)
   : shots.reduce((a, s) => a + (Number(s.durationSec?? s.duration) || 0), 0);
-  const lineCount = Math.max(1, Math.ceil(segmentSec / HUOBAO_VIDEO_PROMPT_LINE_SEC));
+  const lineCount = Math.max(1, Math.ceil(segmentSec / LONG_VIDEO_PROMPT_LINE_SEC));
 
   // Sub-shot spans on the segment timeline.
   let cursor = 0;
   const spans = shots.map((sh) => {
-      const dur = Number(sh.durationSec?? sh.duration) || HUOBAO_VIDEO_PROMPT_LINE_SEC;
+      const dur = Number(sh.durationSec?? sh.duration) || LONG_VIDEO_PROMPT_LINE_SEC;
       const span = { shot: sh, start: cursor, end: cursor + dur, dialogueUsed: false};
       cursor += dur;
       return span;
@@ -220,8 +220,8 @@ export function compileHuobaoVideoPrompt(input = {}) {
 
   const lines = [];
   for (let i = 0; i < lineCount; i += 1) {
-    const start = i * HUOBAO_VIDEO_PROMPT_LINE_SEC;
-    const end = Math.min(segmentSec || (i + 1) * HUOBAO_VIDEO_PROMPT_LINE_SEC, (i + 1) * HUOBAO_VIDEO_PROMPT_LINE_SEC);
+    const start = i * LONG_VIDEO_PROMPT_LINE_SEC;
+    const end = Math.min(segmentSec || (i + 1) * LONG_VIDEO_PROMPT_LINE_SEC, (i + 1) * LONG_VIDEO_PROMPT_LINE_SEC);
     const span = spanAt(start);
     const sh = span?.shot || {};
     const isCut = i > 0 && span && spanAt(start - 0.001)!== span;
@@ -250,12 +250,12 @@ export function compileHuobaoVideoPrompt(input = {}) {
   }
   return {
     ok: true,
-    scriptMode: 'huobao',
+    scriptMode: 'long',
     header,
     lines,
     lineCount,
     segmentSec: Math.round(segmentSec * 10) / 10,
-    slots: [...HUOBAO_VIDEO_PROMPT_SLOTS],
+    slots: [...LONG_VIDEO_PROMPT_SLOTS],
     video_prompt: [header,...lines].filter(Boolean).join('\n'),
   };
 }

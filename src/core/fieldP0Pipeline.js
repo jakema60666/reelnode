@@ -1,19 +1,19 @@
 /**
- * ReelNode - src/core/laoliP0Pipeline.js
- * 漫剧老李差距 P0 五项（纯函数、零依赖、确定性、不调用模型）：
+ * ReelNode - src/core/fieldP0Pipeline.js
+ * 字段分镜差距 P0 五项（纯函数、零依赖、确定性、不调用模型）：
  *   1. 生成引擎：generateScriptFromNovel / generateStoryboardFromScript
  *   2. 分镜 9 字段 + 导入润色：validateNineFields / polishImportedScript
  *   3. 节奏时钟：rhythmClock / speechDurationRange / validateRhythmClock
  *   4. D1-D5 / V1-V5 / blocking：validateDirectorCore / deriveVisualIntent
  *   5. 动态状态栏 + 年龄锁 + C29：buildStateLedger / validateC29
- *   统一汇总：validateLaoliP0 / formatLaoliP0Report
+ *   统一汇总：validateFieldP0 / formatFieldP0Report
  *
  * 所有函数不修改入参，不使用随机数/时钟/IO/模型调用。
  */
 
 import { deriveWardrobeFromLock, extractPropsFromText, timeBucketOf } from './imagePromptLock.js';
 
-export const LAOLI_P0_SCHEMA_VERSION = '1.0.0';
+export const FIELD_P0_SCHEMA_VERSION = '1.0.0';
 
 export const NINE_FIELDS = Object.freeze([
   'scene',
@@ -785,7 +785,7 @@ export function generateScriptFromNovel(text, options = {}) {
 
   if (!normalized.trim()) {
     return {
-      schemaVersion: LAOLI_P0_SCHEMA_VERSION,
+      schemaVersion: FIELD_P0_SCHEMA_VERSION,
       source,
       title: source.title,
       characters: [],
@@ -1057,7 +1057,7 @@ export function generateScriptFromNovel(text, options = {}) {
   const endingHook = scenes.length > 0 ? scenes[scenes.length - 1].hook : '';
 
   return {
-    schemaVersion: LAOLI_P0_SCHEMA_VERSION,
+    schemaVersion: FIELD_P0_SCHEMA_VERSION,
     source,
     title: source.title,
     characters: characterList,
@@ -1375,7 +1375,7 @@ export function generateStoryboardFromScript(script, options = {}) {
     ? Math.floor(Number(opts.maxSegmentShots))
     : 4;
   // Segment = one generation call. Default Flow unit: <=8s and <=29 dialogue
-  // chars; huobao/h3 engines raise the cap to 15s. Explicit opts win.
+  // chars; long/h3 engines raise the cap to 15s. Explicit opts win.
   const engine = cleanStr(opts.engine || opts.targetEngine || 'flow').toLowerCase();
   const maxSegmentSec = Number.isFinite(Number(opts.maxSegmentSec)) && Number(opts.maxSegmentSec) > 0
     ? Number(opts.maxSegmentSec)
@@ -1729,7 +1729,7 @@ export function generateStoryboardFromScript(script, options = {}) {
   const clock = rhythmClock(totalDurationSec);
 
   return {
-    schemaVersion: LAOLI_P0_SCHEMA_VERSION,
+    schemaVersion: FIELD_P0_SCHEMA_VERSION,
     source: script?.source || null,
     characters: Array.isArray(script?.characters) ? [...script.characters] : [],
     scenes: scenes.map((sc) => ({ sceneId: sc.sceneId, sceneNumber: sc.sceneNumber, location: sc.location, timeOfDay: sc.timeOfDay })),
@@ -3193,7 +3193,7 @@ export function buildStateLedger(shots, options = {}) {
   });
 
   return deepFreeze({
-    schemaVersion: LAOLI_P0_SCHEMA_VERSION,
+    schemaVersion: FIELD_P0_SCHEMA_VERSION,
     isStateLedger: true,
     entries,
     byCharacter,
@@ -3407,10 +3407,10 @@ const SECTION_LABELS = Object.freeze({
   stateAgeC29: '5.状态栏/年龄锁/C29',
 });
 
-export function formatLaoliP0Report(result) {
-  if (!result || typeof result !== 'object') return '无漫剧老李 P0 校验结果。';
+export function formatFieldP0Report(result) {
+  if (!result || typeof result !== 'object') return '无字段分镜 P0 校验结果。';
   const lines = [
-    `漫剧老李 P0 综合校验报告（schema ${result.schemaVersion || LAOLI_P0_SCHEMA_VERSION}）`,
+    `字段分镜 P0 综合校验报告（schema ${result.schemaVersion || FIELD_P0_SCHEMA_VERSION}）`,
     `结论：${result.ok ? '通过' : '未通过'}｜error ${result.errorCount}｜warning ${result.warningCount}`,
   ];
   for (const [key, label] of Object.entries(SECTION_LABELS)) {
@@ -3435,9 +3435,9 @@ export function formatLaoliP0Report(result) {
 }
 
 /**
- * 统一入口：汇总老李 P0 五项的 error / warning 与中文报告。
+ * 统一入口：汇总字段分镜 P0 五项的 error / warning 与中文报告。
  */
-export function validateLaoliP0(input = {}, options = {}) {
+export function validateFieldP0(input = {}, options = {}) {
   const data = input && typeof input === 'object' ? input : {};
   const opts = { ...(data.options && typeof data.options === 'object' ? data.options : {}), ...(options || {}) };
   const allIssues = [];
@@ -3575,18 +3575,18 @@ export function validateLaoliP0(input = {}, options = {}) {
   const { errorCount, warningCount } = countBySeverity(allIssues);
   const ok = errorCount === 0;
   const result = {
-    schemaVersion: LAOLI_P0_SCHEMA_VERSION,
+    schemaVersion: FIELD_P0_SCHEMA_VERSION,
     ok,
     errorCount,
     warningCount,
     sections: Object.freeze(sections),
     issues: Object.freeze(allIssues),
     summary: ok
-      ? `漫剧老李 P0 校验通过（error 0 / warning ${warningCount}）`
-      : `漫剧老李 P0 校验未通过（error ${errorCount} / warning ${warningCount}）`,
+      ? `字段分镜 P0 校验通过（error 0 / warning ${warningCount}）`
+      : `字段分镜 P0 校验未通过（error ${errorCount} / warning ${warningCount}）`,
   };
   return Object.freeze({
     ...result,
-    report: formatLaoliP0Report(result),
+    report: formatFieldP0Report(result),
   });
 }

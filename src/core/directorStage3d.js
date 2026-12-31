@@ -4,7 +4,7 @@
  * Provides 3D blocking/staging entities (characters, props, virtual cameras),
  * timeline keyframes with linear/easing interpolation, pure-math perspective/ortho
  * projection for native Canvas 2D rendering, automatic shot-scale & camera-movement
- * derivation, and idempotent writeback payloads compatible with huobaoPrompt style.
+ * derivation, and idempotent writeback payloads compatible with segmentPrompt style.
  */
 
 import { stageSceneToBlockingTable, compileBlockingDeclaration, blockingMapReference, deriveHandoverCard } from './blockingStage.js';
@@ -752,7 +752,7 @@ export function buildDirectorStageWriteback(scene, opts = {}) {
     entityCount: normalized.entities.length,
     keyframeCount: normalized.keyframes.length,
     keyframesJson: normalized.keyframes,
-    huobaoCompatiblePatch: {
+    longCompatiblePatch: {
       stageHash,
       version,
       cameraMovement,
@@ -775,6 +775,6 @@ export function buildDirectorStageWriteback(scene, opts = {}) {
   };
 
   record.promptAnchorText = `${promptAnchorText}\n${blockingDeclaration}`;
-  record.huobaoCompatiblePatch.promptAnchorText = record.promptAnchorText;
+  record.longCompatiblePatch.promptAnchorText = record.promptAnchorText;
   return record;
 }

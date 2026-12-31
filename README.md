@@ -6,26 +6,30 @@
 
 - **Generation route**: Image generation runs on **Gemini web (Nano Banana)**; video generation runs strictly on **Google Flow** — both via subscription quotas (zero per-call API keys).
 - **Execution & review**: External agents execute tasks through 39 MCP tools or the REST API; **approving or rejecting shots is strictly restricted to the human user** (anti-self-approval).
-- **Current snapshot** (`main` through PR #45): `npm run doctor` **7/7**, **39 MCP tools**, **799/800 tests passing** (see [Roadmap & Honest Status](#roadmap--honest-status) for the sole existing CI-file test failure).
+- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **997/997 tests passing**, CI green on Ubuntu/Windows/Docker (macOS non-blocking).
 
 ## Core Capabilities
 
 ### Script, Storyboard & Quality Gates
-- **Novel-to-script & script-to-storyboard generation with gates**: Enforces dialogue fidelity fingerprints, conflict hooks, coverage checks, 9-field storyboard schema, pacing clocks, **C1–C41** checks, and **12 comic-drama detail continuity checks**.
+- **Dual script/storyboard modes**: **Short-episode mode** (default, `field`; 60–180s per episode, 90s default, 15-field sub-shots) and **long-episode mode** (`long`; one chapter = one 300–390s episode, 8–15s segments holding 2–4 sub-shots, 3-second-line six-slot `video_prompt`, ID-bound `@name` consistency lock). Project-level switch in the canvas top bar, segment-level override; legacy persisted values migrate automatically.
+- **Novel-to-script & script-to-storyboard generation with gates**: Enforces dialogue fidelity fingerprints, conflict hooks, coverage checks, 15-field sub-shot schema (state in/out, gaze, lighting, sound, dialogue stress, action phases), pacing clocks, **C1–C41** checks, and **12 comic-drama detail continuity checks**. The production path runs the gate mandatorily — errors block saving (422), episode duration floor 60s / default 90s derived from dialogue, segments hold sub-shots, metronome-equal shot lengths are rejected.
+- **Character blocking (staging)**: Scene coordinate registry anchored to real set objects, per-character five-element placement declarations, metre coordinates + facing degrees, geometric axis-side judgement with neutral-shot threshold and auto axis-keeping mirror, top-down blocking map as a typed reference, cross-segment handover cards, and a 3D director stage that round-trips coordinates into the storyboard and dispatch.
+- **Optional storyboard-sheet mode** (default off): whole-page grid sheet as first reference with human approval gate. Honest status: the current sheet contract is a realistic contact sheet; the pencil-sketch + five-colour annotation form is researched and listed but not yet implemented.
 - **Canonical `episode-spec.json` & semantic `STALE` diffing**: Parses Chinese/Fountain scripts, validates the canonical spec, ignores punctuation/whitespace-only edits, and scopes semantic changes (dialogue, visual, voice, or stage) to affected downstream targets.
 
 ### Reference Cards, Visual Consistency & Prompts
 - **Structured reference cards & ordered `[图N]` slots**: Single-sheet four-view character cards, scene cards, and prop cards with ordered `[图N]` references and video-node thumbnail slots.
 - **Tail-frame relay**: Carries the last sharp frame across consecutive shots, automatically breaking the chain on scene changes and requiring user confirmation before continuing.
+- **Voice identity**: Character cards carry a bottom voice strip (waveform anchor + ≤8-word English timbre label as the only in-image text; full voice description stays as text), per-character reference-audio binding (upload/preview/unbind, dispatched as reference audio), and TTS voice ID binding.
 - **Prompt & timing safety**: Empty-tail guard with 3-beat prompts, sensitive-expression rewrite hints, **Google Flow 8-second duration planning**, dialogue density checks, continuity validation, and locked character/scene passports.
 
 ### Post-Production, Editing & Style Packs
 - **Final-cut QC**: Shell-free `ffprobe`/`ffmpeg` inspection for MP4 `ftyp` header, audio/video stream presence, duration drift, aspect ratio, black frames, and silence segments.
 - **Smart rough cut & timeline editing**: Subtitle/BGM smart rough cut, timeline editor, spec-aligned trimming, scene-ordered editing packages with SRT/VTT export, and FFmpeg MP4 episode stitching (with optional 3-stem audio mix).
-- **Visual studio modules**: Multi-cam grids (9-panel presets), lighting presets, character wardrobe, turnaround backfill, dual-view style packs, and a 3D director stage.
+- **Style packs**: 14 packs across six tracks (comic-drama / live-action short / anime / oriental / cinematic / picture-book) with tone-card slots and machine-checked lighting-ratio/colour-temperature/saturation ranges; top-bar selector, dispatch-time injection (head + tail restatement, negative channel, short anchor when reference images ride along), and style-changed expiry marking on older outputs instead of silent reuse. Plus multi-cam grids, lighting presets, character wardrobe, and turnaround backfill.
 
 ### Live Infinite Canvas & Mobile UX
-- **Standalone canvas console (`reelnode-mvp.html`)**: Loads **47 frontend modules from `canvas/`** (`canvas/mvp-*.js`, `canvas/mvp-*.css`, `canvas/studio-r18.*`) with live SSE `/api/events` sync, inline human review gates, and offline demo fallback. The canvas URL stays unchanged after moving those modules into `canvas/`.
+- **Standalone canvas console (`reelnode-mvp.html`)**: Loads **49 frontend modules from `canvas/`** (`canvas/mvp-*.js`, `canvas/mvp-*.css`, `canvas/studio-r18.*`) with live SSE `/api/events` sync, inline human review gates, and offline demo fallback. The canvas URL stays unchanged after moving those modules into `canvas/`.
 - **Node input focus & IME protection**: Guards active text fields and IME composition so typing inside nodes does not lose focus or accidentally fire canvas shortcuts.
 - **Mobile four-tab workspace**: Provides **Progress / Canvas / Assets / Me** tabs plus a storyboard video preview drawer.
 - **Desktop app shell**: Separate Vite/React entry (`index.html` + `src/`) packaged with **Electron 33**, `@xyflow/react`, and `electron-builder` (macOS, Windows, Linux).
@@ -44,7 +48,7 @@ Novel / Script
    │
    ▼
 [ Script & Storyboard Gates ]
-  Dialogue fidelity fingerprint · Conflict hook · Coverage · 9-field schema
+  Dialogue fidelity fingerprint · Conflict hook · Coverage · 15-field sub-shot schema
   Pacing clock · C1–C41 rules · 12 comic-drama detail continuity checks
    │
    ▼
@@ -82,15 +86,15 @@ Novel / Script
 
 ```text
 reelnode-canvas/
-├── reelnode-mvp.html    # Standalone infinite-canvas entry (loads 47 modules via ./canvas/...)
-├── canvas/              # Canvas frontend modules (45 canvas/mvp-*.js/css + 2 canvas/studio-r18.*)
+├── reelnode-mvp.html    # Standalone infinite-canvas entry (loads 49 modules via ./canvas/...)
+├── canvas/              # Canvas frontend modules (canvas/mvp-*.js/css + canvas/studio-r18.*)
 ├── index.html           # Vite/React desktop app HTML entry
 ├── src/                 # React 18 desktop UI (components/, lib/, workers/)
-│   └── core/            # 60 pure-function core engine modules (gates, prompts, relay, ledger, etc.)
+│   └── core/            # 63 pure-function core engine modules (gates, prompts, relay, ledger, etc.)
 ├── server/              # Local HTTP/SSE/MCP backend, queue bridge, FFmpeg/QC, and adapters/
 ├── electron/            # Electron 33 desktop shell (main, preload, security, mcp/)
 ├── chrome-companion/    # Least-privilege MV3 browser companion extension (reelnode-companion)
-├── tests/               # 83 unit, integration, security, FFmpeg, and regression test files
+├── tests/               # 112 unit, integration, security, FFmpeg, and regression test files
 ├── scripts/             # Multi-account Chrome launchers, smoke test, and verification scripts
 ├── bin/                 # Zero-dependency CLI (reelnode-cli.mjs)
 ├── build/               # Desktop packaging assets (macOS entitlements)
@@ -114,7 +118,7 @@ npm install
 # 2. Pre-flight environment check (expected: 7 pass, 0 warn, 0 fail)
 npm run doctor
 
-# 3. Run the test suite (expected: 800 tests, 799 pass; see Roadmap & Honest Status)
+# 3. Run the test suite (expected: 997 tests, all passing)
 npm test
 
 # 4. Start the local HTTP/SSE backend (default http://<host>:8787)
@@ -161,8 +165,8 @@ External agents (**Meta Muse**, `agy`, **Codex**, **Claude**) connect via **stdi
 - **Audio & voice quality still maturing**: Voice binding, delivery/pacing warnings, and QC gates are in place, but final-cut audio quality is still being tuned.
 - **No one-click fully autonomous video output**: Human review gates and browser handoff are deliberate parts of the current workflow; ReelNode does not claim unattended single-click episode generation.
 - **Google Flow multi-account switching**: `?authuser=<N>` account routing on Google Flow is currently **unverified**.
-- **Test suite & CI**: On `main` through PR #45, the suite has **800 tests (799 passing)**. The sole existing failure is `tests/round7.test.mjs`, which expects `.github/workflows/ci-and-release.yml` (CI workflows are deferred for now). `npm run doctor` passes **7/7**.
-- **Brief evolution note**: ReelNode evolved iteratively through PR #45, culminating in the directory cleanup that moved 47 frontend files from the root directory into `canvas/` (45 `canvas/mvp-*.js/css` and 2 `canvas/studio-r18.*`) while keeping `reelnode-mvp.html` at the root with the same URL.
+- **Test suite & CI**: **997 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks (macOS non-blocking). `npm run doctor` passes **7/7**.
+- **Naming note**: Features carry functional names only (short/long episode modes, style packs, blocking stage, voice strip); absorbed capabilities are described by what they do, not by where they were first seen.
 
 ### Near-Term Priorities
 - Improve final-cut voice/audio consistency and mixing quality.

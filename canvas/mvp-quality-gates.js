@@ -610,7 +610,7 @@
       + '  <div class="qg-header">'
       + '    <div class="qg-title-wrap">'
       + '      <div class="qg-title" id="qgModalTitle">质量门禁中心 · 对白密度 / 段间连贯 / 成片 QC</div>'
-      + '      <div class="qg-subtitle">单一阈值常量 (WARN 90% / BLOCK 75%) · 复用 huobaoRules.js 计字 · 离线 file:// 可用 · 绝不触发 FFmpeg 重跑成片</div>'
+      + '      <div class="qg-subtitle">单一阈值常量 (WARN 90% / BLOCK 75%) · 复用 segmentRules.js 计字 · 离线 file:// 可用 · 绝不触发 FFmpeg 重跑成片</div>'
       + '    </div>'
       + '    <div class="qg-header-actions">'
       + '      <button type="button" class="qg-btn" id="btnCloseQualityGates">关闭</button>'

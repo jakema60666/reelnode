@@ -34,8 +34,8 @@ import {
   validatePromptCompliance,
   buildImagePromptWithLocks,
   buildVideoPrompt,
-  generateHuobaoDualPrompts,
-} from '../src/core/huobaoPrompt.js';
+  generateLongDualPrompts,
+} from '../src/core/segmentPrompt.js';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r89-'));
@@ -393,7 +393,7 @@ test('r89-05 buildAudioFilterComplex integrates single-slot alignment and preser
  * 3. Prompt 契约三件：单一事实来源 + 模板注入 + 缺失警告机检
  * ------------------------------------------------------------------------- */
 
-test('r89-06 prompt contracts share a single source of truth across imagePromptLock and huobaoPrompt', () => {
+test('r89-06 prompt contracts share a single source of truth across imagePromptLock and segmentPrompt', () => {
   assert.equal(PROMPT_CONTRACTS, LOCK_PROMPT_CONTRACTS);
   assert.equal(validatePromptContracts, lockValidatePromptContracts);
   assert.equal(Object.isFrozen(PROMPT_CONTRACTS), true);
@@ -431,7 +431,7 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
     ],
   };
 
-  const out = generateHuobaoDualPrompts(blockWithProps, {
+  const out = generateLongDualPrompts(blockWithProps, {
     sourceDialogues: ['门锁没换。', '跟我来。'],
   });
   assert.equal(out.ok, true);
@@ -488,7 +488,7 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
       },
     ],
   };
-  const outNoProps = generateHuobaoDualPrompts(blockNoProps, {
+  const outNoProps = generateLongDualPrompts(blockNoProps, {
     sourceDialogues: ['门锁没换。', '跟我来。'],
   });
   assert.equal(outNoProps.ok, true);
@@ -504,7 +504,7 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
   assert.equal(outNoProps.contractValidation.video.required.includes('prop_scale_secondary'), false);
 
   // 门控豁免 2：单参考图（refCount===1，无道具、无场景）-> 不注入 ① ②，非 static 仍注入 ③
-  const outSingleRef = generateHuobaoDualPrompts({
+  const outSingleRef = generateLongDualPrompts({
     characters: ['@林默'],
     shots: [
       { characters: ['@林默'], camera: '中景缓推', action: '林默转身看向镜头', durationSec: 4 },
@@ -517,7 +517,7 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
   assert.match(outSingleRef.video_prompt, /首帧→尾帧运镜演化/);
 
   // 门控豁免 3：多参考图设定表（isGridSheet: true）-> 不注入 ② 防分屏
-  const outSheet = generateHuobaoDualPrompts({
+  const outSheet = generateLongDualPrompts({
     scene: '@天台走廊',
     characters: ['@林默'],
     isGridSheet: true,
@@ -531,7 +531,7 @@ test('r89-06 prompt contracts share a single source of truth across imagePromptL
   assert.equal(outSheet.video_prompt.includes(PROMPT_CONTRACTS.antiSplitScreen.text), false);
 
   // 门控豁免 4：static 固定镜头 + 无道具 + 单图 -> 三契约均不注入且机检不误报
-  const outStatic = generateHuobaoDualPrompts({
+  const outStatic = generateLongDualPrompts({
     characters: ['@林默'],
     shots: [
       { characters: ['@林默'], camera: '中景固定镜头', action: '林默静立凝视前方', durationSec: 4 },
@@ -614,8 +614,8 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
   assert.deepEqual(noFreezeCheck.missingCodes, ['contract_missing_first_to_last_motion']);
   assert.deepEqual(noFreezeCheck.checks.first_to_last_motion.missingParts, ['anti_freeze_anti_jumpcut']);
 
-  // generateHuobaoDualPrompts 对手写缺失契约且有道具/多参考图的 image_prompt 产生机检警告
-  const customOut = generateHuobaoDualPrompts({
+  // generateLongDualPrompts 对手写缺失契约且有道具/多参考图的 image_prompt 产生机检警告
+  const customOut = generateLongDualPrompts({
     scene: '@天台走廊',
     characters: ['@林默'],
     shots: [
@@ -643,8 +643,8 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
   assert.ok(customOut.warnings.some((w) => w.code === 'contract_missing_prop_scale_secondary' && w.target === 'image_prompt'));
   assert.ok(customOut.warnings.some((w) => w.code === 'contract_missing_anti_split_screen' && w.target === 'image_prompt'));
 
-  // generateHuobaoDualPrompts 对手写无道具/单参考图/static 的 image_prompt 不误报
-  const exemptCustomOut = generateHuobaoDualPrompts({
+  // generateLongDualPrompts 对手写无道具/单参考图/static 的 image_prompt 不误报
+  const exemptCustomOut = generateLongDualPrompts({
     characters: ['@林默'],
     shots: [
       {
@@ -661,8 +661,8 @@ test('r89-07 machine checker detects missing prompt contracts and emits explicit
   assert.equal(exemptCustomOut.contractValidation.video.ok, true);
   assert.equal(exemptCustomOut.contractValidation.warnings.length, 0);
 
-  // generateHuobaoDualPrompts 对手写无道具/设定表（isGridSheet: true, refCount>1）不误报防分屏
-  const sheetCustomOut = generateHuobaoDualPrompts({
+  // generateLongDualPrompts 对手写无道具/设定表（isGridSheet: true, refCount>1）不误报防分屏
+  const sheetCustomOut = generateLongDualPrompts({
     scene: '@天台走廊',
     characters: ['@林默'],
     isGridSheet: true,

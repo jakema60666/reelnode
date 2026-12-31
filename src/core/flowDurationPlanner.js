@@ -2,7 +2,7 @@
  * ReelNode - src/core/flowDurationPlanner.js
  * Pure ESM planner for Flow 8-second video generation units (#6).
  *
- * Rules (Single Source of Truth from ./huobaoRules.js):
+ * Rules (Single Source of Truth from ./segmentRules.js):
  *  - Every executable Flow segment has duration <= FLOW_CLIP_SEC (8s).
  *  - Overlong shots (> 8s, using max of specified duration and dialogue estimate by default)
  *    are automatically split into multiple <= 8s child segments along sentence/clause
@@ -11,7 +11,7 @@
  *  - Adjacent same-scene short segments (< FLOW_CLIP_MIN_MERGE_SEC, default 3s) are
  *    merged when their combined duration <= FLOW_CLIP_SEC (8s).
  *  - Cross-scene merges are strictly forbidden and recorded as warnings.
- *  - Dialogue duration estimation reuses `estimateDialogueDuration` from `huobaoRules.js`.
+ *  - Dialogue duration estimation reuses `estimateDialogueDuration` from `segmentRules.js`.
  *  - Strict invariants:
  *      sum(segments.durationSec) === totalPlannedSec (within 1e-6)
  *      sum(segments.estimatedDialogueSec) === estimatedDialogueTotalSec (within 1e-6)
@@ -25,7 +25,7 @@ import {
   DEFAULT_ACTION_BUFFER_SEC,
   estimateDialogueDuration,
   countDialogueUnits,
-} from './huobaoRules.js';
+} from './segmentRules.js';
 import { evaluateDialogueDensity } from './dialogueDensity.js';
 
 export { FLOW_CLIP_SEC, FLOW_CLIP_MIN_MERGE_SEC };
@@ -390,7 +390,7 @@ export function planFlowDurations(shots = [], opts = {}) {
     const startSec = roundSec(cursor);
     const endSec = roundSec(cursor + durationSec);
     cursor = endSec;
-    // Re-evaluate dialogue estimate directly via huobaoRules SSOT
+    // Re-evaluate dialogue estimate directly via segmentRules SSOT
     const estimatedDialogueSec = pickEstimatedDialogueSec(seg.dialogue, speechMode);
     return {
       ...seg,

@@ -1,6 +1,6 @@
 /**
- * ReelNode - src/core/laoliP1Roundtable.js
- * 漫剧老李 P1-C：五席圆桌决策 / 风险签收 / 台词精简确认 / 精修盲审单轮授权。
+ * ReelNode - src/core/fieldP1Roundtable.js
+ * 字段分镜 P1-C：五席圆桌决策 / 风险签收 / 台词精简确认 / 精修盲审单轮授权。
  * 纯函数、零依赖、确定性判定，不调用模型，不依赖 independentReview.js。
  *
  * 规则（任务书细则，零抄码）：
@@ -27,7 +27,7 @@
  *  - 精修盲审：一次授权只覆盖一版一轮，换版或超轮必须重新授权。
  */
 
-export const LAOLI_P1_ROUNDTABLE_SCHEMA_VERSION = '1.0.0';
+export const FIELD_P1_ROUNDTABLE_SCHEMA_VERSION = '1.0.0';
 
 export const AI_ROLE_SIMULATION = 'AI_ROLE_SIMULATION';
 export const USER_ACCEPTED_QUALITY_RISK = 'USER_ACCEPTED_QUALITY_RISK';
@@ -73,7 +73,7 @@ export const TRIM_ACTION_LABELS = Object.freeze({
   rewrite: '改写',
 });
 
-export const LAOLI_P1_ERROR_CODES = Object.freeze({
+export const FIELD_P1_ERROR_CODES = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT',
   MISSING_SEAT: 'MISSING_SEAT',
   DUPLICATE_SEAT: 'DUPLICATE_SEAT',
@@ -489,7 +489,7 @@ export function evaluateRoundtable(reviews, opts = {}) {
   );
 
   const result = {
-    schemaVersion: LAOLI_P1_ROUNDTABLE_SCHEMA_VERSION,
+    schemaVersion: FIELD_P1_ROUNDTABLE_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -626,7 +626,7 @@ export function buildTrimConfirmation(items, opts = {}) {
   });
 
   const confirmation = {
-    schemaVersion: LAOLI_P1_ROUNDTABLE_SCHEMA_VERSION,
+    schemaVersion: FIELD_P1_ROUNDTABLE_SCHEMA_VERSION,
     kind: 'TRIM_CONFIRMATION',
     ok: errors.length === 0,
     errors,
@@ -771,7 +771,7 @@ export function validateTrimApplication(confirmation, application = {}) {
   }
 
   const result = {
-    schemaVersion: LAOLI_P1_ROUNDTABLE_SCHEMA_VERSION,
+    schemaVersion: FIELD_P1_ROUNDTABLE_SCHEMA_VERSION,
     ok: errors.length === 0,
     errors,
     warnings,
@@ -832,7 +832,7 @@ export function createBlindReviewAuthorization(input = {}) {
   }
   if (errors.length > 0) return deepFreeze({ ok: false, errors, authorization: null });
   const authorization = {
-    schemaVersion: LAOLI_P1_ROUNDTABLE_SCHEMA_VERSION,
+    schemaVersion: FIELD_P1_ROUNDTABLE_SCHEMA_VERSION,
     kind: 'BLIND_REVIEW_AUTHORIZATION',
     versionId,
     authorizedBy,

@@ -41,7 +41,7 @@ async function waitForServer(baseUrl) {
   throw new Error('server did not start');
 }
 
-test('R107.1 laoli card structure: six tracks, 7 slots, parseable ranges, manju packs complete', () => {
+test('R107.1 field card structure: six tracks, 7 slots, parseable ranges, manju packs complete', () => {
   assert.equal(BUILTIN_STYLE_PACKS.length, 14);
   assert.equal(STYLE_TRACKS.length, 6);
   for (const track of STYLE_TRACKS) {
