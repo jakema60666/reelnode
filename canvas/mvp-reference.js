@@ -9,11 +9,12 @@
 const STORYBOARD_MODE_KEY = 'reelnode_storyboard_mode_v1';
 function getProjectStoryboardMode() {
   try {
-    return localStorage.getItem(STORYBOARD_MODE_KEY) === 'sheet' ? 'sheet' : 'off';
+    const saved = localStorage.getItem(STORYBOARD_MODE_KEY);
+    return (saved === 'sheet' || saved === 'sketch') ? saved : 'off';
   } catch (_e) { return 'off'; }
 }
 function setProjectStoryboardMode(mode) {
-  const next = mode === 'sheet' ? 'sheet' : 'off';
+  const next = (mode === 'sheet' || mode === 'sketch') ? mode : 'off';
   try { localStorage.setItem(STORYBOARD_MODE_KEY, next); } catch (_e) { /* storage unavailable */ }
   renderStoryboardModePill();
   return next;
@@ -22,10 +23,10 @@ function renderStoryboardModePill() {
   if (typeof document === 'undefined') return;
   const pill = document.getElementById('storyboardModePill');
   if (!pill) return;
-  const on = getProjectStoryboardMode() === 'sheet';
-  pill.textContent = on ? '故事板：开' : '故事板：关';
-  pill.style.borderColor = on ? 'rgba(245,158,11,0.6)' : '';
-  pill.style.color = on ? '#fbbf24' : '';
+  const mode = getProjectStoryboardMode();
+  pill.textContent = mode === 'sheet' ? '故事板：宫格' : mode === 'sketch' ? '故事板：素描' : '故事板：关';
+  pill.style.borderColor = mode !== 'off' ? 'rgba(245,158,11,0.6)' : '';
+  pill.style.color = mode !== 'off' ? '#fbbf24' : '';
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('DOMContentLoaded', () => {
@@ -34,11 +35,14 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     if (pill && pill.dataset.boundClick !== '1') {
       pill.dataset.boundClick = '1';
       pill.addEventListener('click', () => {
-        const next = setProjectStoryboardMode(getProjectStoryboardMode() === 'sheet' ? 'off' : 'sheet');
+        const order = ['off', 'sheet', 'sketch'];
+        const next = setProjectStoryboardMode(order[(order.indexOf(getProjectStoryboardMode()) + 1) % order.length]);
         if (typeof toast === 'function') {
           toast(next === 'sheet'
-            ? '故事板整页模式已开：每段一页宫格图，审片批准后派 Flow'
-            : '故事板整页模式已关：恢复逐镜首帧流程');
+            ? '故事板宫格模式：每段一页写实联系表，审片批准后派 Flow'
+            : next === 'sketch'
+              ? '故事板素描模式：铅笔多格+五色标注+气泡+图例，审片批准后派 Flow'
+              : '故事板已关：恢复逐镜首帧流程');
         }
       });
     }

@@ -61,6 +61,11 @@ import {
 import { buildVisionPrompt, stageDraftFromVision, confirmStageDraft } from '../src/core/stageDraftFromImage.js';
 import { blockingToStage3d, stageEditsToBlocking } from '../src/core/stage3dScene.js';
 import {
+  listCanvasTemplates, saveCanvasTemplate, instantiateStoredTemplate,
+} from './canvasTemplates.mjs';
+import { compileSketchStoryboard, renderSketchStoryboardSvg } from '../src/core/storyboardSheet.js';
+import { normalizeDubTracks, buildSrt, compileDubDispatch } from '../src/core/multilingualDub.js';
+import {
   loadVoicePipelineState,
   saveVoicePipelineState,
   validateVoiceSample,
@@ -980,6 +985,110 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
+  }
+
+  // Canvas templates: save skeleton, instantiate per episode with
+  // fresh cast / style pack / voice bindings (version-checked).
+  if (url.pathname === '/api/templates' && req.method === 'GET') {
+    try { return sendJson(res, 200, listCanvasTemplates(config.dataDir)); }
+    catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  }
+  if (url.pathname === '/api/templates' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const result = saveCanvasTemplate(config.dataDir, body);
+      return sendJson(res, result.ok ? 200 : (result.status || 422), result);
+    } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  }
+  if (url.pathname === '/api/templates/instantiate' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const result = instantiateStoredTemplate(config.dataDir, body);
+      return sendJson(res, result.ok ? 200 : (result.status || 422), result);
+    } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  }
+
+  // Sketch storyboard （素描五色标注）: compile + deterministic SVG page.
+  if (url.pathname === '/api/storyboard/sketch' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const compiled = compileSketchStoryboard({
+        shots: body.shots || body.storyboardShots || [],
+        references: Array.isArray(body.references) ? body.references : [],
+        aspect: body.aspect || '16:9',
+      });
+      if (!compiled.ok) {
+        return sendJson(res, 422, { ok: false, error: compiled.error, message: compiled.message });
+      }
+      const pageIndex = Math.min(
+        Math.max(0, Math.floor(Number(body.pageIndex) || 0)), compiled.pageCount - 1,
+      );
+      const page = compiled.pages[pageIndex];
+      const svg = renderSketchStoryboardSvg(page, {
+        width: Math.min(2736, Math.max(800, Number(body.width) || 1600)),
+        height: Math.min(2048, Math.max(450, Number(body.height) || 900)),
+        title: String(body.title || ''),
+      });
+      let svgPath = null;
+      if (body.projectId) {
+        const projCheck = assertSafeSegment(String(body.projectId), 'projectId');
+        if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+        const segCheck = assertSafeSegment(String(body.segmentId || 'SEG1'), 'segmentId');
+        if (!segCheck.ok) return sendJson(res, 400, { ok: false, error: segCheck.error });
+        const outDir = path.join(config.dataDir, 'projects', projCheck.value, 'storyboard');
+        fs.mkdirSync(outDir, { recursive: true });
+        svgPath = path.join(outDir, `${segCheck.value}-sketch-storyboard.svg`);
+        fs.writeFileSync(svgPath, svg);
+      }
+      return sendJson(res, 200, {
+        ok: true, variant: 'sketch', pageIndex, pageCount: compiled.pageCount,
+        cellCount: page.cellCount, cells: page.cells, legend: page.legend,
+        prompt: page.prompt, svg, svgPath,
+        svgDataUri: `data:image/svg+xml;base64,${Buffer.from(svg, 'utf-8').toString('base64')}`,
+      });
+    } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  }
+
+  // Multilingual dub tracks + per-language SRT export.
+  if (url.pathname === '/api/dub/tracks' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const dub = normalizeDubTracks(body);
+      return sendJson(res, dub.ok ? 200 : 422, dub);
+    } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  }
+  if (url.pathname === '/api/dub/srt' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const dub = normalizeDubTracks(body);
+      if (!dub.ok) return sendJson(res, 422, dub);
+      const language = String(body.language || dub.languages[0] || dub.sourceLanguage);
+      const built = buildSrt(dub, language, {
+        speakerPrefix: body.speakerPrefix !== false,
+        fallbackToSource: body.fallbackToSource === true,
+      });
+      let srtPath = null;
+      if (body.projectId) {
+        const projCheck = assertSafeSegment(String(body.projectId), 'projectId');
+        if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+        const langCheck = assertSafeSegment(language, 'language');
+        if (!langCheck.ok) return sendJson(res, 400, { ok: false, error: langCheck.error });
+        const outDir = path.join(config.dataDir, 'projects', projCheck.value, 'dub');
+        fs.mkdirSync(outDir, { recursive: true });
+        srtPath = path.join(outDir, `${langCheck.value}.srt`);
+        fs.writeFileSync(srtPath, built.srt);
+      }
+      return sendJson(res, 200, { ok: true, ...built, srtPath, warnings: dub.warnings });
+    } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
+  }
+  if (url.pathname === '/api/dub/dispatch' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const dub = normalizeDubTracks(body);
+      if (!dub.ok) return sendJson(res, 422, dub);
+      const result = compileDubDispatch(dub, String(body.lineId || ''), String(body.language || ''));
+      return sendJson(res, result.ok ? 200 : 422, result);
+    } catch (err) { return sendJson(res, 400, { ok: false, error: err.message }); }
   }
 
   if (url.pathname === '/api/media/extract-last-frame' && req.method === 'POST') {
