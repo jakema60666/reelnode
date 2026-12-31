@@ -34,7 +34,7 @@ async function main() {
   } else if (args.group === 'shot' && args.sub === 'add') {
     console.log(JSON.stringify(handlers.script_upsert_shots({ projectId: args.arg1 || 'default', shots: [{ num: '01', size: 'MS', move: 'push', duration: 4, imgPrompt: args.arg2 || '新分镜画面' }] }), null, 2));
   } else if (args.group === 'cost' && args.sub === 'estimate') {
-    console.log(JSON.stringify(handlers.workflow_run_batch({ projectId: args.arg1 || 'default' }), null, 2));
+    console.log(JSON.stringify(handlers.workflow_run_batch({ projectId: args.arg1 || 'default', all: true }), null, 2));
   } else if (args.group === 'export' && args.sub === 'mp4') {
     console.log(JSON.stringify(handlers.export_render_mp4({ projectId: args.arg1 || 'default', outputPath: args.arg2 || 'output.mp4', clips: [] }), null, 2));
   } else {

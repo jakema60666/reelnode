@@ -62,6 +62,7 @@ node server/doctor.mjs   # 或：npm run doctor
 
 ## 3. 全部 39 个 MCP 工具（stdio 与 HTTP `/mcp`）
 - **画布与核心（7）**：`canvas_get_graph`、`canvas_add_nodes`、`canvas_connect_edges`、`script_upsert_shots`、`workflow_run_batch`、`take_select`、`export_render_mp4`
+  - 契约：`canvas_get_graph` 返回 SHA-256 `revision`；画布写可带 `expectedRevision`（不一致 409 `CANVAS_REVISION_CONFLICT`）与 `idempotencyKey`（同 key 同参数回放原结果，异参数 409）。`workflow_run_batch` 必须显式 `nodeIds` 或 `all:true`。上游变更沿连线传播下游 `stale` 标记及原因；绝不自动重跑 stale 节点。
 - **Agent 运行时（5）**：`list_pending_tasks`、`claim_task`、`report_progress`、`submit_asset`、`request_review`
 - **一致性引擎 R13（4）**：`consistency_upsert_passport`、`consistency_compile_shot`、`consistency_evaluate_qa`、`consistency_presets`
 - **生产守卫 R14（4）**：`production_preflight`、`production_record_draft`、`production_keep_draft`、`production_recover_tasks`
