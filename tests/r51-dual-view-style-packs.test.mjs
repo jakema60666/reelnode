@@ -62,9 +62,9 @@ async function waitForServer(baseUrl, timeoutMs = 8000) {
   throw new Error('Server did not start in time');
 }
 
-test('R51.1 built-in style preset packs catalog completeness (8 cohesive packs)', () => {
-  assert.ok(BUILTIN_STYLE_PACKS.length >= 6 && BUILTIN_STYLE_PACKS.length <= 12);
-  assert.equal(BUILTIN_STYLE_PACKS.length, 8);
+test('R51.1 built-in style preset packs catalog completeness (14 packs, six tracks)', () => {
+  assert.ok(BUILTIN_STYLE_PACKS.length >= 12 && BUILTIN_STYLE_PACKS.length <= 24);
+  assert.equal(BUILTIN_STYLE_PACKS.length, 14);
   const ids = new Set();
   for (const p of BUILTIN_STYLE_PACKS) {
     assert.ok(p.id && !ids.has(p.id), `duplicate or empty id: ${p.id}`);
@@ -114,7 +114,7 @@ test('R51.2 custom style pack validation, builtin conflict rejection, and creati
   assert.equal(saved.ok, true);
   assert.equal(saved.pack.isBuiltin, false);
   assert.equal(saved.pack.colorPalette.length, 4);
-  assert.equal(getAllStylePacks(saved.state.customPacks).length, 9);
+  assert.equal(getAllStylePacks(saved.state.customPacks).length, 15);
 });
 
 test('R51.3 idempotent [[STYLE_PACK: ...]] composition coexists with Q3/Q4 markers', () => {
@@ -234,7 +234,7 @@ test('R51.6 server atomic persistence & HTTP API endpoints with isolated DATA_DI
   assert.equal(loaded.projectStylePackId, c1.pack.id);
   assert.equal(loaded.shotOverrides.s1.stylePackId, 'bw_noir_detective');
   assert.deepEqual(loaded.viewOrder, ['s2', 's1']);
-  assert.equal(getStylePacksStateResponse(tmpDir, projectId).builtinCount, 8);
+  assert.equal(getStylePacksStateResponse(tmpDir, projectId).builtinCount, 14);
 
   // Spawn real HTTP server with isolated DATA_DIR
   const port = await getFreePort();
@@ -251,7 +251,7 @@ test('R51.6 server atomic persistence & HTTP API endpoints with isolated DATA_DI
     assert.equal(getRes.status, 200);
     const stateJson = await getRes.json();
     assert.equal(stateJson.ok, true);
-    assert.equal(stateJson.builtinCount, 8);
+    assert.equal(stateJson.builtinCount, 14);
     assert.equal(stateJson.customCount, 1);
 
     const postCustom = await fetch(`${baseUrl}/api/style-packs/custom`, {

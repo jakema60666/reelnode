@@ -18,6 +18,11 @@ import {
   clearStylePack,
   setViewModeOrder,
   getAllStylePacks,
+  STYLE_TRACKS,
+  DEFAULT_STYLE_PACK_ID,
+  getDefaultStylePack,
+  resolveDispatchStylePack,
+  buildStyleInjection,
 } from '../src/core/stylePacksAndViews.js';
 
 function sanitizeProjectId(id) {
@@ -68,6 +73,12 @@ export function getStylePacksStateResponse(dataDir, projectId = 'default') {
     ok: true,
     projectId: state.projectId,
     builtinCount: BUILTIN_STYLE_PACKS.length,
+    tracks: STYLE_TRACKS,
+    defaultStylePackId: DEFAULT_STYLE_PACK_ID,
+    defaultPack: getDefaultStylePack(state.customPacks),
+    effectivePack: resolveDispatchStylePack(state).pack,
+    effectiveSource: resolveDispatchStylePack(state).source,
+    styleWarnings: resolveDispatchStylePack(state).warnings,
     customCount: state.customPacks.length,
     builtinPacks: BUILTIN_STYLE_PACKS,
     customPacks: state.customPacks,
@@ -108,6 +119,8 @@ export function applyProjectStylePack(dataDir, projectId = 'default', payload = 
     projectStylePackId: saved.projectStylePackId,
     fragment: out.fragment,
     composedPrompt: out.composedPrompt,
+    savedPrompt: saved.projectComposedPrompt,
+    injectionPreview: buildStyleInjection(out.pack, { kind: 'image' }),
     updatedAt: saved.updatedAt,
   };
 }

@@ -22,6 +22,7 @@ import {
   dispatchBridgeBatch,
   applyBridgePromptContracts,
 } from '../server/webBridge.mjs';
+import { injectStyleIntoPrompt, getDefaultStylePack } from '../src/core/stylePacksAndViews.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
@@ -333,6 +334,8 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
       kind: 'image',
     });
     assert.notEqual(contractCheck.prompt, batchJobs[0].prompt);
+    // 画风注入后才是派发 finalPrompt（未选走默认漫剧包）
+    const expectedFinalPrompt = injectStyleIntoPrompt(contractCheck.prompt, getDefaultStylePack(), { kind: 'image', hasReferences: true }).prompt;
 
     const wrongSpec = {
       batchId: 'bt1',
@@ -367,7 +370,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
     assert.equal(badBatch.ok, false);
     assert.equal(badBatch.status, 'blocked');
 
-    const refOrderForBatch = validateReferenceOrderSlots(contractCheck.prompt, undefined, { references: batchJobs[0].references }).referenceOrder;
+    const refOrderForBatch = validateReferenceOrderSlots(expectedFinalPrompt, undefined, { references: batchJobs[0].references }).referenceOrder;
     const goodSpec = {
       batchId: 'bt1',
       scope: 'batch_generate',
@@ -377,7 +380,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
         targetId: 'b_multi',
         inputHash: computeInputHash({
           targetId: 'b_multi',
-          prompt: contractCheck.prompt, // finalPrompt!
+          prompt: expectedFinalPrompt, // finalPrompt!
           model: 'nano-banana-3-web',
           protocol: 'web_bridge',
           basisHash: 'basis_batch_1',
@@ -389,7 +392,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
         basisHash: 'basis_batch_1',
         model: 'nano-banana-3-web',
         protocol: 'web_bridge',
-        prompt: contractCheck.prompt,
+        prompt: expectedFinalPrompt,
       }],
     };
     const goodConfirm = createBatchConfirmCode(goodSpec);
@@ -402,7 +405,7 @@ test('P0-1: finalPrompt single source of truth across inputHash, batch confirmCo
     });
     assert.equal(goodBatch.ok, true);
     assert.equal(goodBatch.dispatchedCount, 1);
-    assert.equal(goodBatch.results[0].finalPrompt, contractCheck.prompt);
+    assert.equal(goodBatch.results[0].finalPrompt, expectedFinalPrompt);
 
     // 3. Real protocolPromptCompiler wiring (H3 Ref2VA & Seedance) and huobaoPrompt wiring via HTTP
     const h3Resp = await fetch(`${srv.baseUrl}/api/bridge/dispatch`, {
