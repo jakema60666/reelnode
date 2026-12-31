@@ -18,9 +18,10 @@
  *   { sceneId, sceneNumber, shotId, shotNumber, category, severity: 'error'|'warning', message, suggestion }
  */
 
-import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits, deriveTargetSeconds, EPISODE_MIN_SEC, SEGMENT_PLAN_MIN_SEC, SEGMENT_PLAN_MAX_SEC, SEGMENT_SUBSHOT_MIN, SEGMENT_SUBSHOT_MAX } from './huobaoRules.js';
+import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits, deriveTargetSeconds, EPISODE_MIN_SEC, SEGMENT_PLAN_MIN_SEC, SEGMENT_PLAN_MAX_SEC, SEGMENT_SUBSHOT_MIN, SEGMENT_SUBSHOT_MAX, normalizeScriptMode, resolveScriptMode, HUOBAO_EPISODE_MIN_SEC, HUOBAO_EPISODE_MAX_SEC, HUOBAO_SEGMENT_AVG_SEC, HUOBAO_SEGMENT_COUNT_TOLERANCE, HUOBAO_SUBSHOT_MIN_SEC, HUOBAO_SUBSHOT_MAX_SEC } from './huobaoRules.js';
+import { countScriptChars, countNarrationQuota, validateAtMentionBindings, compileHuobaoVideoPrompt } from './scriptMode.js';
 
-export { deriveTargetSeconds };
+export { deriveTargetSeconds, normalizeScriptMode, resolveScriptMode, compileHuobaoVideoPrompt };
 
 /**
  * Plan segments as blocks of 2-4 sub-shots totalling 8-15s (same scene).
@@ -28,6 +29,9 @@ export { deriveTargetSeconds };
  * (dispatchChunks), it never shrinks the plan.
  */
 export function planSegments(shots = [], opts = {}) {
+  // Both modes plan 8-15s segments of 2-4 sub-shots; huobao sub-shots
+  // are additionally 2-6s (validated in validateScriptToStoryboard).
+  const scriptMode = resolveScriptMode(opts.projectScriptMode ?? opts.scriptMode, opts.segmentScriptMode);
   const dispatchCapSec = Number(opts.dispatchCapSec) > 0 ? Number(opts.dispatchCapSec) : FLOW_CLIP_SEC;
   const segments = [];
   let cur = null;
@@ -40,7 +44,7 @@ export function planSegments(shots = [], opts = {}) {
       || cur.shotIds.length >= SEGMENT_SUBSHOT_MAX
       || (cur.durationSec >= SEGMENT_PLAN_MIN_SEC && cur.shotIds.length >= SEGMENT_SUBSHOT_MIN)
       || cur.durationSec + dur > SEGMENT_PLAN_MAX_SEC)) flush();
-    if (!cur) cur = { segmentId: `SEG${segments.length + 1}`, sceneId, shotIds: [], durationSec: 0 };
+    if (!cur) cur = { segmentId: `SEG${segments.length + 1}`, sceneId, shotIds: [], durationSec: 0, scriptMode };
     cur.shotIds.push(shotId);
     cur.durationSec = Math.round((cur.durationSec + dur) * 10) / 10;
   }
@@ -158,7 +162,24 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     : (Array.isArray(storyboardInput?.shots) ? storyboardInput.shots : []);
 
   const production = Boolean(opts.production);
+  // Dual script modes: episode/project scriptMode (default laoli);
+  // a declared segment's scriptMode overrides the project setting for
+  // that segment's checks. Unknown values fall back to laoli.
+  const scriptMode = resolveScriptMode(
+    opts.projectScriptMode ?? scriptInput?.projectScriptMode ?? storyboardInput?.projectScriptMode,
+    opts.scriptMode ?? storyboardInput?.scriptMode ?? scriptInput?.scriptMode,
+  );
+  const isHuobao = scriptMode === 'huobao';
   const declaredSegmentsEarly = Array.isArray(storyboardInput?.segments) ? storyboardInput.segments : [];
+  const segmentModeByShotId = new Map();
+  for (const seg of declaredSegmentsEarly) {
+    const segMode = resolveScriptMode(scriptMode, seg?.scriptMode);
+    for (const id of (seg?.shotIds || [])) segmentModeByShotId.set(cleanStr(id), segMode);
+  }
+  const shotMode = (sh) => resolveScriptMode(
+    segmentModeByShotId.get(cleanStr(sh?.shotId || sh?.id)) ?? scriptMode,
+    sh?.scriptMode,
+  );
   const segmentLightingByShot = new Map();
   for (const seg of declaredSegmentsEarly) {
     if (cleanStr(seg?.lighting)) for (const id of (seg.shotIds || [])) segmentLightingByShot.set(cleanStr(id), cleanStr(seg.lighting));
@@ -369,6 +390,17 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
         message: `镜头 ${shotId}（#${shotNumber}）时长 durationSec 非法（当前值：${String(rawDur)}）`,
         suggestion: `填写大于 0 且不超过 Flow 上限 ${maxClipSec}s 的数值。`,
       });
+    } else if (shotMode(sh) === 'huobao' && (dur < HUOBAO_SUBSHOT_MIN_SEC || dur > HUOBAO_SUBSHOT_MAX_SEC)) {
+      pushIssue({
+        sceneId: scInfo?.sceneId || rawSceneId,
+        sceneNumber: scInfo?.sceneNumber ?? rawSceneNum,
+        shotId,
+        shotNumber,
+        category: 'huobao_subshot_duration',
+        severity: production ? 'error' : 'warning',
+        message: `huobao 子镜头 ${shotId}（#${shotNumber}）时长 ${dur}s 不在 ${HUOBAO_SUBSHOT_MIN_SEC}-${HUOBAO_SUBSHOT_MAX_SEC}s（段 8-15s 装 2-4 子镜头）`,
+        suggestion: '子镜头聚焦一个画面单元（动作/反应/特写），拆分或合并到 2-6s。',
+      });
     } else if (dur > maxClipSec + 1e-6) {
       pushIssue({
         sceneId: scInfo?.sceneId || rawSceneId,
@@ -511,12 +543,23 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
   // when undeclared it is derived from dialogue volume (never skipped).
   const explicitTarget = Number(opts.targetSeconds ?? scriptInput?.targetSeconds ?? storyboardInput?.targetSeconds);
   const dialogueChars = shots.reduce((sum, sh) => sum + countDialogueUnits(cleanStr(sh?.dialogue)).effectiveChars, 0);
+  const scriptChars = Number(opts.scriptChars ?? storyboardInput?.scriptChars ?? scriptInput?.scriptChars) > 0
+    ? Number(opts.scriptChars ?? storyboardInput?.scriptChars ?? scriptInput?.scriptChars)
+    : countScriptChars(scenes);
   const { targetSeconds, targetSource } = deriveTargetSeconds({
-    dialogueChars, shotCount: shots.length,
+    dialogueChars, shotCount: shots.length, scriptMode, scriptChars,
     explicit: Number.isFinite(explicitTarget) && explicitTarget > 0 ? explicitTarget : null,
   });
   const totalDurationSec = shots.reduce((sum,sh)=>sum+(Number(sh?.durationSec??sh?.duration)||0),0);
-  if (production && totalDurationSec > 0 && totalDurationSec < EPISODE_MIN_SEC) {
+  if (isHuobao) {
+    // huobao long-episode band replaces the laoli 60/90 floor:
+    // one chapter = 300-390s; clearly below 300 (or above 390) blocks.
+    if (production && totalDurationSec > 0 && (totalDurationSec < HUOBAO_EPISODE_MIN_SEC || totalDurationSec > HUOBAO_EPISODE_MAX_SEC)) {
+      pushIssue({category:'episode_floor',severity:'error',
+        message:`huobao 整章总时长 ${totalDurationSec}s 不在长集口径 ${HUOBAO_EPISODE_MIN_SEC}-${HUOBAO_EPISODE_MAX_SEC}s（目标 ${targetSeconds}s，来源 ${targetSource}，剧本 ${scriptChars} 字 ÷ 500字/分钟）`,
+        suggestion:'按剧本字数÷500字/分钟展开段数到 300-390s，不许整章压成短集。'});
+    }
+  } else if (production && totalDurationSec > 0 && totalDurationSec < EPISODE_MIN_SEC) {
     pushIssue({category:'episode_floor',severity:'error',
       message:`整集总时长 ${totalDurationSec}s 低于单集下限 ${EPISODE_MIN_SEC}s（目标 ${targetSeconds}s，来源 ${targetSource}）`,
       suggestion:'按对白量展开镜数/段数到目标时长，不许先定段数压镜。'});
@@ -545,7 +588,7 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
   }
   // declared segments must be blocks of 2-4 sub-shots, 8-15s planned
   const declaredSegments = Array.isArray(storyboardInput?.segments) ? storyboardInput.segments : null;
-  const plannedSegments = planSegments(shots, { dispatchCapSec: maxClipSec });
+  const plannedSegments = planSegments(shots, { dispatchCapSec: maxClipSec, scriptMode });
   if (declaredSegments) {
     const durById = new Map(shots.map((sh)=>[cleanStr(sh?.shotId||sh?.id), Number(sh?.durationSec??sh?.duration)||0]));
     declaredSegments.forEach((seg, i) => {
@@ -561,7 +604,9 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
       if (segDur > SEGMENT_PLAN_MAX_SEC) pushIssue({category:'segment_plan',severity:'error',
         message:`段 ${seg?.segmentId||i+1} 规划时长 ${segDur.toFixed(1)}s 超过 ${SEGMENT_PLAN_MAX_SEC}s`,
         suggestion:'拆段，Flow 8s 只是派发约束不是规划值。'});
-      else if (segDur > 0 && segDur < SEGMENT_PLAN_MIN_SEC && i < declaredSegments.length - 1) pushIssue({category:'segment_plan',severity:'warning',
+      else if (segDur > 0 && segDur < SEGMENT_PLAN_MIN_SEC
+        && (resolveScriptMode(scriptMode, seg?.scriptMode) === 'huobao' || i < declaredSegments.length - 1)) pushIssue({category:'segment_plan',
+        severity: resolveScriptMode(scriptMode, seg?.scriptMode) === 'huobao' && production ? 'error' : 'warning',
         message:`段 ${seg?.segmentId||i+1} 规划时长 ${segDur.toFixed(1)}s 低于 ${SEGMENT_PLAN_MIN_SEC}s`,
         suggestion:'与相邻子镜合并成 8-15s 段。'});
       if (production) {
@@ -581,6 +626,71 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
         }
       }
     });
+  }
+
+  // huobao segment-count anchor: 段数 ≈ 目标时长 ÷ 12s ±20% (warning;
+  // the hard gates are the 300-390s band and per-segment 8-15s).
+  let segmentCountCheck = null;
+  if (isHuobao && totalDurationSec > 0) {
+    const actualSegments = declaredSegments ? declaredSegments.length : plannedSegments.length;
+    const expectedSegments = targetSeconds / HUOBAO_SEGMENT_AVG_SEC;
+    const deviation = expectedSegments > 0 ? Math.abs(actualSegments - expectedSegments) / expectedSegments : 0;
+    segmentCountCheck = {
+      actualSegments, expectedSegments: Math.round(expectedSegments * 10) / 10,
+      deviation: Math.round(deviation * 1000) / 1000, tolerance: HUOBAO_SEGMENT_COUNT_TOLERANCE,
+      withinTolerance: deviation <= HUOBAO_SEGMENT_COUNT_TOLERANCE,
+    };
+    if (!segmentCountCheck.withinTolerance) {
+      pushIssue({category:'huobao_segment_count',severity:'warning',
+        message:`huobao 段数 ${actualSegments} 偏离目标时长÷12s 的 ${segmentCountCheck.expectedSegments} 段 ${(deviation*100).toFixed(1)}% > ±20%`,
+        suggestion:'段数按目标总时长÷12秒锚定，段长 8-15s 内调整。'});
+    }
+  }
+
+  // huobao ID binding + @名逐字匹配一致性锁: every @名字 in segment/shot
+  // prompts must exactly equal a bound character/scene/prop name, and
+  // bound character/scene/prop ids must exist in the binding lists.
+  let atMentionCheck = null;
+  const anyHuobaoSegment = isHuobao
+    || declaredSegmentsEarly.some((seg) => resolveScriptMode(scriptMode, seg?.scriptMode) === 'huobao')
+    || shots.some((sh) => shotMode(sh) === 'huobao');
+  if (anyHuobaoSegment) {
+    const bindings = {
+      characters: opts.characters || storyboardInput?.characters || scriptInput?.characters || [],
+      scenes: opts.sceneBindings || storyboardInput?.sceneBindings
+        || scenes.map((sc) => ({ id: cleanStr(sc?.sceneId || sc?.id), name: cleanStr(sc?.name || sc?.location) })).filter((s) => s.name),
+      props: opts.props || storyboardInput?.props || [],
+    };
+    const texts = [];
+    const boundIds = [];
+    for (const seg of declaredSegmentsEarly) {
+      if (resolveScriptMode(scriptMode, seg?.scriptMode) !== 'huobao') continue;
+      texts.push(seg?.video_prompt, seg?.videoPrompt, seg?.description, seg?.prompt);
+      boundIds.push(...(seg?.characterIds || []), ...(seg?.propIds || []), seg?.sceneId);
+    }
+    for (const sh of shots) {
+      if (shotMode(sh) !== 'huobao') continue;
+      texts.push(sh?.video_prompt, sh?.videoPrompt, sh?.prompt, sh?.visualPrompt, sh?.action);
+      boundIds.push(...(sh?.characterIds || []), ...(sh?.propIds || []));
+    }
+    atMentionCheck = validateAtMentionBindings({ texts: texts.filter(Boolean), bindings, boundIds });
+    for (const m of atMentionCheck.mismatches) {
+      pushIssue({category:'huobao_at_mention',severity:production ? 'error' : 'warning',
+        message:m.message,
+        suggestion:'@角色名/@场景名/@道具名必须与 ID 绑定的名字逐字一致（不缩写、不加符号），派发时按名替换参考图。'});
+    }
+  }
+
+  // Narration quota: laoli OS/VO caps warn; huobao only qualitatively
+  // reduces narration — metrics reported, no hard gate, no warning.
+  const narrationQuota = countNarrationQuota([
+    ...collectSourceScriptDialogues(scenes),
+    ...shots.map((sh) => ({ speaker: sh?.speaker, text: sh?.dialogue })),
+  ]);
+  if (!isHuobao && narrationQuota.laoliExceeded) {
+    pushIssue({category:'narration_quota',severity:'warning',
+      message:`laoli 旁白配额超限（OS ${narrationQuota.osCount}处/${narrationQuota.osChars}字，VO ${narrationQuota.voCount}处/${narrationQuota.voChars}字；上限 OS≤1处/≤25字、VO≤1处/≤12字）`,
+      suggestion:'旁白改为对白/动作外化，或切 huobao 模式（旁白只定性减少、无硬门）。'});
   }
 
   // 5. 100% scene coverage check
@@ -615,7 +725,20 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     trimReason: cleanStr(opts.trimReason),
   });
 
-  if (dialogueDensity.blocked) {
+  if (dialogueDensity.blocked && isHuobao) {
+    // huobao has no retention hard line: 90%/75% retention downgrades
+    // to a hint, never blocks (laoli keeps warn 90% / block 75%).
+    pushIssue({
+      sceneId: 'ALL_SCENES',
+      sceneNumber: null,
+      shotId: dialogueDensity.affectedShots[0]?.shotId || '',
+      shotNumber: null,
+      category: 'dialogue_fidelity',
+      severity: 'warning',
+      message: `huobao 保留率提示（无硬线，不阻断）：${dialogueDensity.issues[0]?.message || '分镜对白保留率偏低'}`,
+      suggestion: 'huobao 对话驱动、减少旁白即可；核对核心台词未被概括丢失。',
+    });
+  } else if (dialogueDensity.blocked) {
     pushIssue({
       sceneId: 'ALL_SCENES',
       sceneNumber: null,
@@ -655,6 +778,7 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
     missingScenes,
     shotCount: shots.length,
     maxClipSec, targetEngine, totalDurationSec, targetSeconds, targetSource, dialogueChars,
+    scriptMode, scriptChars, segmentCountCheck, atMentionCheck, narrationQuota,
     segments: plannedSegments,
     dialogueDensity,
     summary: blocked

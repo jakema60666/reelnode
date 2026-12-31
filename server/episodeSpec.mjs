@@ -11,6 +11,7 @@ import {
   countDialogueUnits,
 } from '../src/core/huobaoRules.js';
 import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
+import { resolveScriptMode } from '../src/core/scriptMode.js';
 import { validateVoiceIdentity } from '../src/core/voicePipeline.js';
 
 export const EPISODE_SPEC_VERSION = '1.0';
@@ -804,6 +805,11 @@ export function validateEpisodeSpec(spec, opts = {}) {
     if (sh.sound !== undefined) outShot.sound = sh.sound;
     if (Array.isArray(sh.actionPhases)) outShot.actionPhases = sh.actionPhases.map((x) => cleanStr(x)).filter(Boolean);
     if (Array.isArray(sh.characters)) outShot.characters = normalizeStringArray(sh.characters);
+    // Dual script modes: ID bindings + per-segment/shot mode override.
+    if (Array.isArray(sh.characterIds)) outShot.characterIds = normalizeStringArray(sh.characterIds);
+    if (Array.isArray(sh.propIds)) outShot.propIds = normalizeStringArray(sh.propIds);
+    if (sh.scriptMode !== undefined) outShot.scriptMode = resolveScriptMode('laoli', sh.scriptMode);
+    if (sh.speaker !== undefined) outShot.speaker = cleanStr(sh.speaker);
     return outShot;
   }).filter(Boolean);
 
@@ -893,6 +899,13 @@ export function validateEpisodeSpec(spec, opts = {}) {
       scenes: normalizedScenes,
       voiceMap,
       shots: finalShots,
+      // Project-level scriptMode (laoli default / huobao optional);
+      // segment scriptMode inside segments[] overrides it. Unknown
+      // values normalize to laoli, never an error.
+      scriptMode: resolveScriptMode(spec.projectScriptMode, spec.scriptMode),
+      ...(spec.projectScriptMode !== undefined ? { projectScriptMode: resolveScriptMode(spec.projectScriptMode, null) } : {}),
+      ...(Number(spec.scriptChars) > 0 ? { scriptChars: Number(spec.scriptChars) } : {}),
+      ...(Array.isArray(spec.props) ? { props: spec.props } : {}),
       ...(Number(spec.targetSeconds) > 0 ? { targetSeconds: Number(spec.targetSeconds) } : {}),
       ...(Array.isArray(spec.segments) ? { segments: spec.segments } : {}),
     },
@@ -1457,6 +1470,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
   const storyboardShaped = spec0.shots.length > 0 && (
     spec0.entryKind === 'storyboard'
     || spec0.targetSeconds > 0
+    || spec0.scriptMode === 'huobao'
     || Array.isArray(spec0.segments)
     || spec0.shots.some((s) => s.shotSize || s.action)
   );
@@ -1464,7 +1478,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
   if (storyboardShaped) {
     const sceneNumById = new Map(spec0.scenes.map((s, i) => [s.id, i + 1]));
     storyboardGate = validateScriptToStoryboard(
-      spec0.scenes.map((s, i) => ({ sceneId: s.id, sceneNumber: i + 1 })),
+      spec0.scenes.map((s, i) => ({ sceneId: s.id, sceneNumber: i + 1, name: s.name })),
       {
         shots: spec0.shots.map((s, i) => ({
           shotId: s.shotId, shotNumber: s.order || i + 1,
@@ -1481,11 +1495,26 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
           ...(s.dialogueStress !== undefined ? { dialogueStress: s.dialogueStress } : {}),
           ...(s.actionPhases !== undefined ? { actionPhases: s.actionPhases } : {}),
           ...(s.props !== undefined ? { props: s.props } : {}),
+          ...(s.characterIds !== undefined ? { characterIds: s.characterIds } : {}),
+          ...(s.propIds !== undefined ? { propIds: s.propIds } : {}),
+          ...(s.scriptMode !== undefined ? { scriptMode: s.scriptMode } : {}),
+          ...(s.speaker !== undefined ? { speaker: s.speaker } : {}),
+          ...(s.video_prompt !== undefined ? { video_prompt: s.video_prompt } : {}),
+          visualPrompt: s.visualPrompt,
         })),
         ...(Array.isArray(spec0.segments) ? { segments: spec0.segments } : {}),
         ...(spec0.targetSeconds > 0 ? { targetSeconds: spec0.targetSeconds } : {}),
+        scriptMode: spec0.scriptMode,
+        ...(spec0.scriptChars > 0 ? { scriptChars: spec0.scriptChars } : {}),
       },
-      { production: true },
+      {
+        production: true,
+        scriptMode: spec0.scriptMode,
+        projectScriptMode: spec0.projectScriptMode,
+        ...(spec0.scriptChars > 0 ? { scriptChars: spec0.scriptChars } : {}),
+        characters: spec0.characters,
+        props: Array.isArray(spec0.props) ? spec0.props : [],
+      },
     );
     if (storyboardGate.blocked) {
       return {
