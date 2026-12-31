@@ -14,11 +14,8 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS runner pools (macos-latest arm64, macos-15-intel, xcode-27) were
-    # queue-starved and cancelled at 0 steps on every run 2026-12-28/29, and
-    # continue-on-error does not cover queue cancellation, so the mac leg
-    # lives in its own workflow (ci-mac.yml, owner decision 2026-12-29).
-    # This workflow's verdict is ubuntu/windows/docker only.
+    # CI verdict is ubuntu/windows/docker only (owner decision 2026-12-31:
+    # no macOS workflow).
     strategy:
       fail-fast: false
       matrix:
@@ -32,16 +29,12 @@ jobs:
       - name: Install ffmpeg (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Install ffmpeg (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y
       # Electron sandbox note: on Linux CI the AppArmor userns restriction can
       # block Chromium sandboxing; tests do not launch Electron, so no
-      # --no-sandbox flag is needed here. Desktop builds run unsigned, so
-      # macOS Gatekeeper will warn on first launch until notarization is set up.
+      # --no-sandbox flag is needed here.
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

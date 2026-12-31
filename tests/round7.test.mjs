@@ -162,7 +162,11 @@ test('Round 7 live server: POST /api/bridge/dispatch-batch (429 cooldown) & POST
 test('Round 7 GitHub Actions ci-and-release.yml structural check', () => {
   const wfPath = fileURLToPath(new URL('../.github/workflows/ci-and-release.yml', import.meta.url));
   const txt = fs.readFileSync(wfPath, 'utf-8');
-  for (const key of ['ubuntu-latest', 'windows-latest', 'macos-latest', 'npm ci', 'npm run typecheck', 'npm test', 'npm run build', 'docker build', 'upload-artifact', 'AppArmor', 'Gatekeeper']) {
+  for (const key of ['ubuntu-latest', 'windows-latest', 'npm ci', 'npm run typecheck', 'npm test', 'npm run build', 'docker build', 'upload-artifact', 'AppArmor']) {
     assert.ok(txt.includes(key), `Missing ${key} in ci-and-release.yml`);
   }
+  // No macOS workflow (owner decision 2026-12-31): CI is ubuntu/windows/docker.
+  assert.ok(!txt.includes('macos'), 'ci-and-release.yml must not reference macOS runners');
+  const macWf = fileURLToPath(new URL('../.github/workflows/ci-mac.yml', import.meta.url));
+  assert.ok(!fs.existsSync(macWf), 'ci-mac.yml must not exist');
 });

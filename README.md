@@ -6,7 +6,7 @@
 
 - **Generation route**: Image generation runs on **Gemini web (Nano Banana)**; video generation runs strictly on **Google Flow** — both via subscription quotas (zero per-call API keys).
 - **Execution & review**: External agents execute tasks through 39 MCP tools or the REST API; **approving or rejecting shots is strictly restricted to the human user** (anti-self-approval).
-- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **997/997 tests passing**, CI green on Ubuntu/Windows/Docker (macOS non-blocking).
+- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **997/997 tests passing**, CI green on Ubuntu/Windows/Docker.
 
 ## Core Capabilities
 
@@ -165,7 +165,7 @@ External agents (**Meta Muse**, `agy`, **Codex**, **Claude**) connect via **stdi
 - **Audio & voice quality still maturing**: Voice binding, delivery/pacing warnings, and QC gates are in place, but final-cut audio quality is still being tuned.
 - **No one-click fully autonomous video output**: Human review gates and browser handoff are deliberate parts of the current workflow; ReelNode does not claim unattended single-click episode generation.
 - **Google Flow multi-account switching**: `?authuser=<N>` account routing on Google Flow is currently **unverified**.
-- **Test suite & CI**: **997 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks (macOS non-blocking). `npm run doctor` passes **7/7**.
+- **Test suite & CI**: **997 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks. `npm run doctor` passes **7/7**.
 - **Naming note**: Features carry functional names only (short/long episode modes, style packs, blocking stage, voice strip); absorbed capabilities are described by what they do, not by where they were first seen.
 
 ### Near-Term Priorities

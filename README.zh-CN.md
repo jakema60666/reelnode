@@ -6,7 +6,7 @@
 
 - **生成路线**：生图走 **Gemini 网页（Nano Banana）**，视频**必须走 Google Flow**，全程基于订阅额度（零 API Key）。
 - **执行与审片**：外部 Agent 通过 39 个 MCP 工具或 REST API 执行任务；**审片批准/打回只能由用户本人操作（防自审）**。
-- **当前快照**：`npm run doctor` **7/7**、**39 个 MCP 工具**、测试 **997 项全过**，CI 主检查 Ubuntu/Windows/Docker 全绿（macOS 非阻塞）。
+- **当前快照**：`npm run doctor` **7/7**、**39 个 MCP 工具**、测试 **997 项全过**，CI 主检查 Ubuntu/Windows/Docker 全绿。
 
 ## 核心能力
 
@@ -164,7 +164,7 @@ curl http://<host>:8787/api/health
 - **声音链路仍在打磨**：已落地音色绑定、语速/演绎提示与 QC 门禁，但成片声音质量仍在持续优化中。
 - **不宣称一键全自动出片**：人类审片门禁与浏览器交接是当前流程的刻意设计，不支持无人值守一键成片。
 - **Google Flow 多账号切换**：Flow 上的 `?authuser=<N>` 账号切换目前**尚未验证**。
-- **测试与 CI 状态**：测试 **997 项全过**；CI 主检查 Ubuntu/Windows/Docker（macOS 非阻塞）。`npm run doctor` **7/7 通过**。
+- **测试与 CI 状态**：测试 **997 项全过**；CI 主检查 Ubuntu/Windows/Docker。`npm run doctor` **7/7 通过**。
 - **命名注记**：功能只用功能名（短集/长集模式、画风包、站位、声纹条）；吸收的能力按功能描述，不标注来源。
 
 ### 近期方向
