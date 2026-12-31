@@ -523,13 +523,15 @@ export function propagateStaleFromReference(nodes = [], edges = [], sourceNodeId
     if (!curr) continue;
 
     if (!curr.data || typeof curr.data !== 'object') curr.data = {};
-    if (['script', 'image', 'video'].includes(curr.type)) {
+    if (curr.type !== 'group') {
       curr.data.stale = true;
       curr.data.staleReason = reason;
       curr.data.staleAt = nowIso;
       const by = Array.isArray(curr.data.staleBy) ? curr.data.staleBy.slice() : [];
       if (!by.includes(sourceNodeId)) by.push(sourceNodeId);
       curr.data.staleBy = by;
+      curr.data.needsRegeneration = true;
+      curr.data.autoRegenerate = false;
       staleNodeIds.push(curr.id);
     }
 
@@ -555,6 +557,8 @@ export function clearStaleFlag(nodes = [], nodeId = '') {
   target.data.stale = false;
   delete target.data.staleReason;
   delete target.data.staleAt;
+  delete target.data.staleVia;
+  target.data.needsRegeneration = false;
   target.data.staleBy = [];
   return { ok: true, nodeId };
 }

@@ -51,7 +51,7 @@ test('shared 7-tool MCP reducer persists graph, rejects cycles, and updates take
     assert.equal(eRes.rejected.length, 1);
     assert.equal(mcp.script_upsert_shots({ projectId: 'p1', shots: [{ num: '01', imgPrompt: '高架桥' }] }).shotCount, 1);
     assert.equal(mcp.take_select({ projectId: 'p1', nodeId: 'a', takeId: 'take_2' }).activeTakeId, 'take_2');
-    assert.equal(mcp.workflow_run_batch({ projectId: 'p1' }).ok, true);
+    assert.equal(mcp.workflow_run_batch({ projectId: 'p1', all: true }).ok, true);
     assert.equal(mcp.export_render_mp4({ clips: [{ filePath: '/tmp/a.mp4', sourceIn: 0, duration: 2 }] }).ok, true);
     assert.equal(mcp.canvas_get_graph({ projectId: 'p1' }).nodes.length, 3);
   } finally {

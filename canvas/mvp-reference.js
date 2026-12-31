@@ -869,13 +869,15 @@ function propagateStaleFromReference(sourceNodeId, reason = 'reference_updated')
     const curr = state.nodes.find((n) => n.id === currId);
     if (!curr) continue;
     if (!curr.data || typeof curr.data !== 'object') curr.data = {};
-    if (curr.type === 'script' || curr.type === 'image' || curr.type === 'video') {
+    if (curr.type !== 'group') {
       curr.data.stale = true;
       curr.data.staleReason = reason;
       curr.data.staleAt = nowIso;
       const by = Array.isArray(curr.data.staleBy) ? curr.data.staleBy.slice() : [];
       if (!by.includes(sourceNodeId)) by.push(sourceNodeId);
       curr.data.staleBy = by;
+      curr.data.needsRegeneration = true;
+      curr.data.autoRegenerate = false;
       staleNodeIds.push(curr.id);
     }
     (adj.get(currId) || []).forEach((nxt) => { if (!visited.has(nxt)) queue.push(nxt); });
@@ -894,6 +896,8 @@ function clearNodeStaleFlag(nodeId) {
   n.data.stale = false;
   delete n.data.staleReason;
   delete n.data.staleAt;
+  delete n.data.staleVia;
+  n.data.needsRegeneration = false;
   n.data.staleBy = [];
   saveLocal();
   renderAll();

@@ -22,26 +22,26 @@ export const MCP_TOOL_SCHEMAS = {
   },
   canvas_add_nodes: {
     type: 'object',
-    properties: { projectId: { type: 'string' }, nodes: { type: 'array' } },
+    properties: { projectId: { type: 'string' }, nodes: { type: 'array' }, expectedRevision: { type: 'string' }, idempotencyKey: { type: 'string' } },
     required: ['nodes'],
   },
   canvas_connect_edges: {
     type: 'object',
-    properties: { projectId: { type: 'string' }, edges: { type: 'array' } },
+    properties: { projectId: { type: 'string' }, edges: { type: 'array' }, expectedRevision: { type: 'string' }, idempotencyKey: { type: 'string' } },
     required: ['edges'],
   },
   script_upsert_shots: {
     type: 'object',
-    properties: { projectId: { type: 'string' }, nodeId: { type: 'string' }, shots: { type: 'array' } },
+    properties: { projectId: { type: 'string' }, nodeId: { type: 'string' }, shots: { type: 'array' }, expectedRevision: { type: 'string' }, idempotencyKey: { type: 'string' } },
     required: ['shots'],
   },
   workflow_run_batch: {
     type: 'object',
-    properties: { projectId: { type: 'string' } },
+    properties: { projectId: { type: 'string' }, nodeIds: { type: 'array' }, all: { type: 'boolean' }, expectedRevision: { type: 'string' }, idempotencyKey: { type: 'string' } },
   },
   take_select: {
     type: 'object',
-    properties: { projectId: { type: 'string' }, nodeId: { type: 'string' }, takeId: { type: 'string' } },
+    properties: { projectId: { type: 'string' }, nodeId: { type: 'string' }, takeId: { type: 'string' }, expectedRevision: { type: 'string' }, idempotencyKey: { type: 'string' } },
     required: ['nodeId', 'takeId'],
   },
   export_render_mp4: {

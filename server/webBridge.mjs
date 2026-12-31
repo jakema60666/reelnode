@@ -55,6 +55,7 @@ import {
 } from '../src/core/stylePacksAndViews.js';
 import { loadStylePacksState } from './stylePacks.mjs';
 import { normalizeBlockingTable, compileBlockingDeclaration, blockingMapReference, validateBlocking } from '../src/core/blockingStage.js';
+import { annotateArtifactStaleness } from '../src/core/stalePropagation.js';
 
 function loadStyleStateSafe(dataDir, projectId) {
   try {
@@ -1944,6 +1945,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
     avoid: styleMeta ? styleMeta.avoid : '',
     style_changed: false,
+    stale: false,
+    staleReasons: [],
     negativePromptApplied: contractMeta.negativePromptApplied,
     antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt || null,
     contractValidation: contractMeta.contractValidation,
@@ -2043,13 +2046,16 @@ export function listBridgeJobs(dataDir, projectId) {
   const styleState = loadStyleStateSafe(dataDir, dirs.projectId);
   const annotatedJobs = jobs.map((job) => {
     const current = resolveDispatchStylePack(styleState || {}, { shotId: job.shotId || '' }).pack;
-    return annotateStyleStaleness(job, current);
+    // 画风过期并入统一 stale 全链字段（产物/job 一处看全，不自动重生）
+    return annotateArtifactStaleness(annotateStyleStaleness(job, current));
   });
   const staleCount = annotatedJobs.filter((j) => j.style_changed).length;
+  const staleTotalCount = annotatedJobs.filter((j) => j.stale).length;
   const inboxFiles = fs.readdirSync(dirs.inboxDir).filter((f) => ALLOWED_INBOX_EXTS.has(path.extname(f).toLowerCase()));
   return {
     ok: true, projectId: dirs.projectId, jobs: annotatedJobs, inboxFiles,
     staleStyleCount: staleCount,
+    staleCount: staleTotalCount,
     currentStylePackId: resolveDispatchStylePack(styleState || {}).pack.id,
   };
 }

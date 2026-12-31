@@ -6,6 +6,7 @@ import { wouldCreateCycle, topoSortLayers } from '../src/core/graphEngine.js';
 import { estimateBatchCost, buildFfmpegFilterComplexArgs } from '../src/core/studioFeatures.js';
 import { resolveSafeMediaRealpath, readJsonStrictSync, writeJsonAtomicSync } from './securityR2.mjs';
 import { validateScriptToStoryboard } from '../src/core/scriptToStoryboardGate.js';
+import { markDownstreamStale, collectStaleNodes } from '../src/core/stalePropagation.js';
 
 export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
@@ -114,91 +115,261 @@ export function createJsonProjectStore(dataDir) {
 /**
  * HTTP MCP 与 stdio MCP 共享的 7 工具图状态归约器（Single Source of Truth）
  */
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+}
+
+/**
+ * 画布乐观锁 revision：图内容（nodes/edges/timelineOrder）的 SHA-256。
+ * 人与 agent 同改一画布时，写前带 expectedRevision 比对，冲突 409
+ * 不互覆。updatedAt/幂等账本不进哈希，纯账本写入不改 revision。
+ */
+export function computeCanvasRevision(proj = {}) {
+  const payload = stableStringify({
+    nodes: proj.nodes || [],
+    edges: proj.edges || [],
+    timelineOrder: proj.timelineOrder || [],
+  });
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+
+const IDEMPOTENCY_LEDGER_CAP = 200;
+
 export function createMcpHandlers(store) {
   const getProj = (params) => {
     const projectId = String(params?.projectId || 'default');
     return { projectId, proj: store.get(projectId) };
   };
 
+  // 契约硬度：expectedRevision 乐观锁 + idempotencyKey 幂等回放。
+  // guard 冲突/业务拒绝不落账本，允许修正后重试；成功结果落账本，
+  // 同 key 同参数重放直接回原结果不重复执行，同 key 异参数 409。
+  const withContract = (toolName, params, proj, projectId, { mutating = true } = {}, execute) => {
+    const currentRevision = computeCanvasRevision(proj);
+    const expected = params?.expectedRevision;
+    if (expected !== undefined && expected !== null && expected !== ''
+      && String(expected) !== currentRevision) {
+      return {
+        ok: false, status: 409, code: 'CANVAS_REVISION_CONFLICT',
+        error: '画布已被他人修改（revision 不一致），请重新拉取画布后再写',
+        currentRevision, expectedRevision: String(expected),
+      };
+    }
+    const idemKey = String(params?.idempotencyKey || '').trim();
+    let argsHash = null;
+    if (idemKey) {
+      const { idempotencyKey: _k, expectedRevision: _r, ...rest } = params || {};
+      argsHash = crypto.createHash('sha256')
+        .update(stableStringify({ tool: toolName, args: rest })).digest('hex');
+      const ledger = proj.mcpIdempotency && typeof proj.mcpIdempotency === 'object'
+        ? proj.mcpIdempotency : {};
+      const prior = ledger[idemKey];
+      if (prior) {
+        if (prior.argsHash !== argsHash) {
+          return {
+            ok: false, status: 409, code: 'IDEMPOTENCY_KEY_REUSED',
+            error: 'idempotencyKey 已用于不同请求，拒绝重放',
+            currentRevision,
+          };
+        }
+        return { ...structuredClone(prior.result), idempotentReplay: true };
+      }
+    }
+    const result = execute();
+    if (!result || result.ok === false) return result;
+    const out = { ...result, revision: computeCanvasRevision(proj) };
+    if (idemKey) {
+      const ledger = proj.mcpIdempotency && typeof proj.mcpIdempotency === 'object'
+        ? proj.mcpIdempotency : {};
+      ledger[idemKey] = {
+        tool: toolName, argsHash, result: structuredClone(out),
+        at: new Date().toISOString(),
+      };
+      const keys = Object.keys(ledger);
+      while (keys.length > IDEMPOTENCY_LEDGER_CAP) delete ledger[keys.shift()];
+      proj.mcpIdempotency = ledger;
+    }
+    if (mutating || idemKey) store.save(projectId, proj);
+    return out;
+  };
+
+  const propagate = (proj, changedIds, reason, opts = {}) => {
+    if (!changedIds.length) return { staleNodeIds: [], stale: [] };
+    const marked = markDownstreamStale(proj.nodes || [], proj.edges || [], changedIds, { reason, ...opts });
+    proj.nodes = marked.nodes;
+    return { staleNodeIds: marked.staleNodeIds, stale: marked.stale };
+  };
+
   return {
     canvas_get_graph(params) {
       const { projectId, proj } = getProj(params);
-      return { projectId, nodes: proj.nodes || [], edges: proj.edges || [], timelineOrder: proj.timelineOrder || [] };
+      return {
+        projectId,
+        nodes: proj.nodes || [],
+        edges: proj.edges || [],
+        timelineOrder: proj.timelineOrder || [],
+        revision: computeCanvasRevision(proj),
+        staleNodes: collectStaleNodes(proj.nodes || []),
+      };
     },
     canvas_add_nodes(params) {
       const { projectId, proj } = getProj(params);
-      const additions = Array.isArray(params?.nodes) ? params.nodes : [];
-      proj.nodes = [...(proj.nodes || []), ...additions];
-      store.save(projectId, proj);
-      return { added: additions.length, total: proj.nodes.length };
+      return withContract('canvas_add_nodes', params, proj, projectId, {}, () => {
+        const additions = Array.isArray(params?.nodes) ? params.nodes : [];
+        const nodes = [...(proj.nodes || [])];
+        const indexById = new Map(nodes.map((n, i) => [String(n?.id), i]));
+        let added = 0;
+        const updatedIds = [];
+        for (const node of additions) {
+          const id = node && node.id != null ? String(node.id) : '';
+          if (id && indexById.has(id)) {
+            const old = nodes[indexById.get(id)];
+            nodes[indexById.get(id)] = {
+              ...old, ...node,
+              data: { ...(old.data || {}), ...(node.data || {}) },
+            };
+            updatedIds.push(id);
+          } else {
+            if (id) indexById.set(id, nodes.length);
+            nodes.push(node);
+            added += 1;
+          }
+        }
+        proj.nodes = nodes;
+        // 改已有上游节点 -> 下游全链 stale（不自动重跑）
+        const stale = propagate(proj, updatedIds, 'node_updated');
+        return {
+          ok: true, added, updated: updatedIds.length, total: proj.nodes.length,
+          staleNodeIds: stale.staleNodeIds, stale: stale.stale,
+        };
+      });
     },
     canvas_connect_edges(params) {
       const { projectId, proj } = getProj(params);
-      const edges = [...(proj.edges || [])];
-      const requested = Array.isArray(params?.edges) ? params.edges : [];
-      const accepted = [];
-      const rejected = [];
-      for (const e of requested) {
-        if (!e?.source || !e?.target || wouldCreateCycle(edges, e.source, e.target)) {
-          rejected.push({ ...e, reason: 'cycle_or_invalid' });
-        } else {
-          const edge = { id: e.id || `edge_${Date.now()}_${accepted.length}`, source: e.source, target: e.target };
-          edges.push(edge);
-          accepted.push(edge);
+      return withContract('canvas_connect_edges', params, proj, projectId, {}, () => {
+        const edges = [...(proj.edges || [])];
+        const requested = Array.isArray(params?.edges) ? params.edges : [];
+        const accepted = [];
+        const rejected = [];
+        for (const e of requested) {
+          const source = e?.source ?? e?.from;
+          const target = e?.target ?? e?.to;
+          if (!source || !target || wouldCreateCycle(edges, source, target)) {
+            rejected.push({ ...e, reason: 'cycle_or_invalid' });
+          } else {
+            const edge = { id: e.id || `edge_${Date.now()}_${accepted.length}`, source, target };
+            edges.push(edge);
+            accepted.push(edge);
+          }
         }
-      }
-      proj.edges = edges;
-      store.save(projectId, proj);
-      return { accepted, rejected };
+        proj.edges = edges;
+        // 新连边改变目标输入 -> 目标及其下游 stale
+        const stale = propagate(
+          proj, accepted.map((e) => String(e.target)), 'edge_connected',
+          { includeChanged: true },
+        );
+        return {
+          ok: true, accepted, rejected,
+          staleNodeIds: stale.staleNodeIds, stale: stale.stale,
+        };
+      });
     },
     script_upsert_shots(params) {
       const { projectId, proj } = getProj(params);
-      const shots = Array.isArray(params?.shots) ? params.shots : [];
-      // Production gate (P0): full-episode storyboard upserts must pass
-      // Gate B before persisting; errors block the write.
-      if (params?.production === true || Number(params?.targetSeconds) > 0 || Array.isArray(params?.segments)
-        || params?.scriptMode === 'long' || params?.projectScriptMode === 'long') {
-        const gate = validateScriptToStoryboard(
-          Array.isArray(params?.scenes) ? params.scenes : [],
-          { shots, ...(Array.isArray(params?.segments) ? { segments: params.segments } : {}),
-            ...(Number(params?.targetSeconds) > 0 ? { targetSeconds: Number(params.targetSeconds) } : {}) },
-          {
-            production: true,
-            scriptMode: params?.scriptMode,
-            projectScriptMode: params?.projectScriptMode,
-            ...(Number(params?.scriptChars) > 0 ? { scriptChars: Number(params.scriptChars) } : {}),
-            characters: Array.isArray(params?.characters) ? params.characters : [],
-            props: Array.isArray(params?.props) ? params.props : [],
-          },
-        );
-        if (gate.blocked) {
-          return { ok: false, status: 422, code: 'STORYBOARD_GATE_BLOCKED', error: gate.summary, storyboardGate: gate };
+      return withContract('script_upsert_shots', params, proj, projectId, {}, () => {
+        const shots = Array.isArray(params?.shots) ? params.shots : [];
+        // Production gate (P0): full-episode storyboard upserts must pass
+        // Gate B before persisting; errors block the write.
+        if (params?.production === true || Number(params?.targetSeconds) > 0 || Array.isArray(params?.segments)
+          || params?.scriptMode === 'long' || params?.projectScriptMode === 'long') {
+          const gate = validateScriptToStoryboard(
+            Array.isArray(params?.scenes) ? params.scenes : [],
+            { shots, ...(Array.isArray(params?.segments) ? { segments: params.segments } : {}),
+              ...(Number(params?.targetSeconds) > 0 ? { targetSeconds: Number(params.targetSeconds) } : {}) },
+            {
+              production: true,
+              scriptMode: params?.scriptMode,
+              projectScriptMode: params?.projectScriptMode,
+              ...(Number(params?.scriptChars) > 0 ? { scriptChars: Number(params.scriptChars) } : {}),
+              characters: Array.isArray(params?.characters) ? params.characters : [],
+              props: Array.isArray(params?.props) ? params.props : [],
+            },
+          );
+          if (gate.blocked) {
+            return { ok: false, status: 422, code: 'STORYBOARD_GATE_BLOCKED', error: gate.summary, storyboardGate: gate };
+          }
         }
-      }
-      let scriptNode = (proj.nodes || []).find((n) => n.type === 'script' && (!params?.nodeId || n.id === params.nodeId));
-      if (!scriptNode) {
-        scriptNode = { id: params?.nodeId || 'script_main', type: 'script', position: { x: 40, y: 40 }, data: { title: '剧本分镜表', shots: [] } };
-        proj.nodes = [...(proj.nodes || []), scriptNode];
-      }
-      scriptNode.data = scriptNode.data || {};
-      scriptNode.data.shots = [...(scriptNode.data.shots || []), ...shots];
-      store.save(projectId, proj);
-      return { nodeId: scriptNode.id, shotCount: scriptNode.data.shots.length };
+        let scriptNode = (proj.nodes || []).find((n) => n.type === 'script' && (!params?.nodeId || n.id === params.nodeId));
+        const isNew = !scriptNode;
+        if (!scriptNode) {
+          scriptNode = { id: params?.nodeId || 'script_main', type: 'script', position: { x: 40, y: 40 }, data: { title: '剧本分镜表', shots: [] } };
+          proj.nodes = [...(proj.nodes || []), scriptNode];
+        }
+        scriptNode.data = scriptNode.data || {};
+        scriptNode.data.shots = [...(scriptNode.data.shots || []), ...shots];
+        // 分镜变更 -> 下游镜头/产物 stale
+        const stale = isNew
+          ? { staleNodeIds: [], stale: [] }
+          : propagate(proj, [String(scriptNode.id)], 'script_shots_updated');
+        return {
+          ok: true, nodeId: scriptNode.id, shotCount: scriptNode.data.shots.length,
+          staleNodeIds: stale.staleNodeIds, stale: stale.stale,
+        };
+      });
     },
     workflow_run_batch(params) {
       const { projectId, proj } = getProj(params);
-      const sorted = topoSortLayers(proj.nodes || [], proj.edges || []);
-      const cost = estimateBatchCost(proj.nodes || []);
-      if (!sorted.ok) return { ok: false, error: sorted.error };
-      return { ok: true, projectId, layers: sorted.layers, estimatedCostUsd: cost.totalUsd, mode: 'demo_planned' };
+      return withContract('workflow_run_batch', params, proj, projectId, { mutating: false }, () => {
+        // 防无界全跑：必须显式 nodeIds 或 all:true
+        const nodeIds = Array.isArray(params?.nodeIds)
+          ? [...new Set(params.nodeIds.map((id) => String(id)).filter(Boolean))] : [];
+        const all = params?.all === true;
+        if (!all && nodeIds.length === 0) {
+          return {
+            ok: false, status: 400, code: 'RUN_SCOPE_REQUIRED',
+            error: 'workflow_run_batch 必须显式传 nodeIds 或 all:true，拒绝无界全跑',
+          };
+        }
+        const allNodes = proj.nodes || [];
+        const known = new Set(allNodes.map((n) => String(n?.id)));
+        const unknown = nodeIds.filter((id) => !known.has(id));
+        if (unknown.length > 0) {
+          return {
+            ok: false, status: 400, code: 'RUN_SCOPE_UNKNOWN_NODE',
+            error: `nodeIds 含不存在节点：${unknown.join(', ')}`, unknownNodeIds: unknown,
+          };
+        }
+        const scoped = all ? allNodes : allNodes.filter((n) => nodeIds.includes(String(n?.id)));
+        const scopedIds = new Set(scoped.map((n) => String(n?.id)));
+        const scopedEdges = (proj.edges || []).filter(
+          (e) => scopedIds.has(String(e.source ?? e.from)) && scopedIds.has(String(e.target ?? e.to)),
+        );
+        const sorted = topoSortLayers(scoped, scopedEdges);
+        const cost = estimateBatchCost(scoped);
+        if (!sorted.ok) return { ok: false, error: sorted.error };
+        return {
+          ok: true, projectId, layers: sorted.layers,
+          nodeIds: scoped.map((n) => String(n.id)), all,
+          estimatedCostUsd: cost.totalUsd, mode: 'demo_planned',
+        };
+      });
     },
     take_select(params) {
       const { projectId, proj } = getProj(params);
-      const node = (proj.nodes || []).find((n) => n.id === params?.nodeId);
-      if (!node) return { ok: false, error: `未找到节点：${params?.nodeId}` };
-      node.data = { ...(node.data || {}), activeTakeId: String(params?.takeId || '') };
-      store.save(projectId, proj);
-      return { ok: true, nodeId: node.id, activeTakeId: node.data.activeTakeId };
+      return withContract('take_select', params, proj, projectId, {}, () => {
+        const node = (proj.nodes || []).find((n) => n.id === params?.nodeId);
+        if (!node) return { ok: false, error: `未找到节点：${params?.nodeId}` };
+        node.data = { ...(node.data || {}), activeTakeId: String(params?.takeId || '') };
+        // 换 take 改变下游输入 -> 下游 stale
+        const stale = propagate(proj, [String(node.id)], 'take_selected');
+        return {
+          ok: true, nodeId: node.id, activeTakeId: node.data.activeTakeId,
+          staleNodeIds: stale.staleNodeIds, stale: stale.stale,
+        };
+      });
     },
     export_render_mp4(params) {
       const clips = Array.isArray(params?.clips) ? params.clips : [];

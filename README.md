@@ -6,7 +6,7 @@
 
 - **Generation route**: Image generation runs on **Gemini web (Nano Banana)**; video generation runs strictly on **Google Flow** — both via subscription quotas (zero per-call API keys).
 - **Execution & review**: External agents execute tasks through 39 MCP tools or the REST API; **approving or rejecting shots is strictly restricted to the human user** (anti-self-approval).
-- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **997/997 tests passing**, CI green on Ubuntu/Windows/Docker.
+- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **1002/1002 tests passing**, CI green on Ubuntu/Windows/Docker.
 
 ## Core Capabilities
 
@@ -26,7 +26,7 @@
 ### Post-Production, Editing & Style Packs
 - **Final-cut QC**: Shell-free `ffprobe`/`ffmpeg` inspection for MP4 `ftyp` header, audio/video stream presence, duration drift, aspect ratio, black frames, and silence segments.
 - **Smart rough cut & timeline editing**: Subtitle/BGM smart rough cut, timeline editor, spec-aligned trimming, scene-ordered editing packages with SRT/VTT export, and FFmpeg MP4 episode stitching (with optional 3-stem audio mix).
-- **Style packs**: 14 packs across six tracks (comic-drama / live-action short / anime / oriental / cinematic / picture-book) with tone-card slots and machine-checked lighting-ratio/colour-temperature/saturation ranges; top-bar selector, dispatch-time injection (head + tail restatement, negative channel, short anchor when reference images ride along), and style-changed expiry marking on older outputs instead of silent reuse. Plus multi-cam grids, lighting presets, character wardrobe, and turnaround backfill.
+- **Style packs**: 14 packs across six tracks (comic-drama / live-action short / anime / oriental / cinematic / picture-book) with tone-card slots and machine-checked lighting-ratio/colour-temperature/saturation ranges; top-bar selector, dispatch-time injection (head + tail restatement, negative channel, short anchor when reference images ride along), and style-changed expiry marking on older outputs instead of silent reuse. Downstream stale propagation marks affected shots/outputs/jobs with reason instead of auto-rerunning; MCP canvas writes carry a SHA-256 `expectedRevision` optimistic lock, `idempotencyKey` replay, and `workflow_run_batch` requires explicit `nodeIds` or `all:true`. Plus multi-cam grids, lighting presets, character wardrobe, and turnaround backfill.
 
 ### Live Infinite Canvas & Mobile UX
 - **Standalone canvas console (`reelnode-mvp.html`)**: Loads **49 frontend modules from `canvas/`** (`canvas/mvp-*.js`, `canvas/mvp-*.css`, `canvas/studio-r18.*`) with live SSE `/api/events` sync, inline human review gates, and offline demo fallback. The canvas URL stays unchanged after moving those modules into `canvas/`.
@@ -118,7 +118,7 @@ npm install
 # 2. Pre-flight environment check (expected: 7 pass, 0 warn, 0 fail)
 npm run doctor
 
-# 3. Run the test suite (expected: 997 tests, all passing)
+# 3. Run the test suite (expected: 1002 tests, all passing)
 npm test
 
 # 4. Start the local HTTP/SSE backend (default http://<host>:8787)
@@ -165,7 +165,7 @@ External agents (**Meta Muse**, `agy`, **Codex**, **Claude**) connect via **stdi
 - **Audio & voice quality still maturing**: Voice binding, delivery/pacing warnings, and QC gates are in place, but final-cut audio quality is still being tuned.
 - **No one-click fully autonomous video output**: Human review gates and browser handoff are deliberate parts of the current workflow; ReelNode does not claim unattended single-click episode generation.
 - **Google Flow multi-account switching**: `?authuser=<N>` account routing on Google Flow is currently **unverified**.
-- **Test suite & CI**: **997 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks. `npm run doctor` passes **7/7**.
+- **Test suite & CI**: **1002 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks. `npm run doctor` passes **7/7**.
 - **Naming note**: Features carry functional names only (short/long episode modes, style packs, blocking stage, voice strip); absorbed capabilities are described by what they do, not by where they were first seen.
 
 ### Near-Term Priorities

@@ -57,6 +57,7 @@ Pass `Authorization: Bearer <REELNODE_ACCESS_TOKEN>` (or `X-Reelnode-Token`) whe
 
 ## 3. All 39 MCP Tools (stdio & HTTP `/mcp`)
 - **Canvas & Core (7)**: `canvas_get_graph`, `canvas_add_nodes`, `canvas_connect_edges`, `script_upsert_shots`, `workflow_run_batch`, `take_select`, `export_render_mp4`
+  - Contract: `canvas_get_graph` returns a SHA-256 `revision`; canvas writes accept `expectedRevision` (409 `CANVAS_REVISION_CONFLICT` on mismatch) and `idempotencyKey` (same key+args replays the stored result, different args 409). `workflow_run_batch` requires explicit `nodeIds` or `all:true`. Upstream edits propagate downstream `stale` marks with reason; never auto-rerun stale nodes.
 - **Agent Runtime (5)**: `list_pending_tasks`, `claim_task`, `report_progress`, `submit_asset`, `request_review`
 - **Consistency Engine R13 (4)**: `consistency_upsert_passport`, `consistency_compile_shot`, `consistency_evaluate_qa`, `consistency_presets`
 - **Production Guards R14 (4)**: `production_preflight`, `production_record_draft`, `production_keep_draft`, `production_recover_tasks`
