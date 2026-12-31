@@ -54,6 +54,7 @@ import {
 } from './taskQueue.mjs';
 import { GraphEventBus } from './events.mjs';
 import { handleStudioRoutes } from './routes/studioRoutes.mjs';
+import { handleOrderRoutes } from './routes/orderRoutes.mjs';
 import { handleProjectRoutes } from './routes/projectRoutes.mjs';
 import { handleAssetLinkRoutes } from './routes/assetLinkRoutes.mjs';
 import { createUsageLedgerService } from './usageLedgerService.mjs';
@@ -842,6 +843,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (await handleOrderRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
   if (await handleStudioRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
   if (await handleProjectRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
   if (await handleAssetLinkRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
