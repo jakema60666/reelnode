@@ -55,6 +55,7 @@ import {
 import { GraphEventBus } from './events.mjs';
 import { handleStudioRoutes } from './routes/studioRoutes.mjs';
 import { handleProjectRoutes } from './routes/projectRoutes.mjs';
+import { handleAssetLinkRoutes } from './routes/assetLinkRoutes.mjs';
 import { createUsageLedgerService } from './usageLedgerService.mjs';
 import { normalizeFallbackPlan } from '../src/core/fallbackPlan.js';
 import { renderFallbackMp4 } from './fallbackRenderer.mjs';
@@ -843,6 +844,7 @@ const server = http.createServer(async (req, res) => {
 
   if (await handleStudioRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
   if (await handleProjectRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
+  if (await handleAssetLinkRoutes({ req, res, url, config, sendJson, readJsonBody, assertSafeSegment })) return;
 
   // Usage ledger (server-persisted event book; subscription never cash-converted)
   if (url.pathname === '/api/usage/record' && req.method === 'POST') {

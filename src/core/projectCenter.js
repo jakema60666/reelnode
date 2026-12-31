@@ -18,7 +18,8 @@ export const REGISTRY_VERSION = 1;
 export const PROJECT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
 export const DEFAULT_PROJECT_ID = 'default';
 export const DEFAULT_PROJECT_NAME = '默认项目';
-export const PROJECT_STATUSES = Object.freeze(['active', 'trashed']);
+export const PROJECT_STATUSES = Object.freeze(['active', 'archived', 'trashed']);
+export const MEMBER_ROLES = Object.freeze(['owner', 'editor', 'viewer']);
 export const ASPECT_RATIOS = Object.freeze(['9:16', '16:9', '1:1', '4:3', '3:4', '21:9']);
 export const SCRIPT_MODES = Object.freeze(['field', 'long']);
 export const DEFAULT_ASPECT_RATIO = '9:16';
@@ -189,6 +190,19 @@ export function normalizeScenes(raw) {
   return dedupeByName((Array.isArray(raw) ? raw : []).map(normalizeSceneEntry)).slice(0, LIMITS.sceneCount);
 }
 
+export function normalizeMembers(raw) {
+  const out = []; const seen = new Set();
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const name = str(typeof item === 'string' ? item : (isObj(item) ? item.name : '')).slice(0, 80);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const role = isObj(item) && MEMBER_ROLES.includes(item.role) ? item.role : 'viewer';
+    out.push({ name, role });
+    if (out.length >= 50) break;
+  }
+  return out;
+}
+
 function normalizeProjectEntry(raw) {
   if (!isObj(raw) || !isValidProjectId(raw.id)) return null;
   const seriesId = isValidProjectId(raw.seriesId) ? raw.seriesId : null;
@@ -200,7 +214,11 @@ function normalizeProjectEntry(raw) {
     cover: cover.ok ? cover.value : '',
     seriesId,
     episodeNumber: seriesId ? posIntOrNull(raw.episodeNumber) : null,
-    status: raw.status === 'trashed' ? 'trashed' : 'active',
+    status: PROJECT_STATUSES.includes(raw.status) ? raw.status : 'active',
+    favorite: raw.favorite === true,
+    archivedAt: raw.status === 'archived' ? isoOrNull(raw.archivedAt) : null,
+    metaRevision: Number.isInteger(raw.metaRevision) && raw.metaRevision >= 1 ? raw.metaRevision : 1,
+    members: normalizeMembers(raw.members),
     createdAt: isoOrNull(raw.createdAt),
     updatedAt: isoOrNull(raw.updatedAt),
     lastOpenedAt: isoOrNull(raw.lastOpenedAt),
@@ -301,8 +319,18 @@ export function validateProjectMeta(input, opts = {}) {
   const errors = [];
   const value = {};
   validateCommonMeta(src, errors, value, partial);
+  if (has(src, 'favorite')) {
+    if (typeof src.favorite !== 'boolean') errors.push({ code: 'FAVORITE_INVALID', message: 'favorite 必须是布尔' });
+    else value.favorite = src.favorite;
+  }
+  if (has(src, 'members')) {
+    if (!Array.isArray(src.members)) errors.push({ code: 'MEMBERS_INVALID', message: 'members 必须是数组' });
+    else if (src.members.some((m) => !isObj(m) || !str(m.name) || (m.role !== undefined && !MEMBER_ROLES.includes(m.role)))) {
+      errors.push({ code: 'MEMBER_INVALID', message: '成员需 name 且 role 为 owner/editor/viewer' });
+    } else value.members = normalizeMembers(src.members);
+  }
   if (partial && errors.length === 0 && Object.keys(value).length === 0) {
-    errors.push({ code: C.PATCH_EMPTY, message: '没有可更新的字段（name/description/cover）' });
+    errors.push({ code: C.PATCH_EMPTY, message: '没有可更新的字段（name/description/cover/favorite/members）' });
   }
   return { ok: errors.length === 0, errors, value };
 }
@@ -626,7 +654,8 @@ export function summarizeProjects(registry, canvasStatsById = {}, opts = {}) {
   const stats = isObj(canvasStatsById) ? canvasStatsById : {};
   const includeTrashed = Boolean(opts.includeTrashed);
   const seriesById = new Map(reg.series.map((s) => [s.id, s]));
-  const visible = reg.projects.filter((p) => includeTrashed || p.status !== 'trashed');
+  const includeArchived = Boolean(opts.includeArchived);
+  const visible = reg.projects.filter((p) => (includeTrashed || p.status !== 'trashed') && (includeArchived || p.status !== 'archived'));
   const projects = visible.map((p) => {
     const st = isObj(stats[p.id]) ? stats[p.id] : {};
     const nodeCount = Number.isInteger(st.nodeCount) ? st.nodeCount : 0;
@@ -640,7 +669,7 @@ export function summarizeProjects(registry, canvasStatsById = {}, opts = {}) {
       updatedAt: p.updatedAt || canvasUpdatedAt,
     };
   });
-  projects.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  projects.sort((a, b) => (Number(b.favorite) - Number(a.favorite)) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   const series = reg.series.map((s) => {
     const eps = reg.projects
       .filter((p) => p.seriesId === s.id && (includeTrashed || p.status !== 'trashed'))
@@ -652,4 +681,58 @@ export function summarizeProjects(registry, canvasStatsById = {}, opts = {}) {
     };
   });
   return { projects, series };
+}
+
+/* ------------------------------------------- picker + cross-project search */
+
+/** 空间/画布项目选择器轻量清单：收藏置顶、最近打开优先，回收站不入选。 */
+export function pickerProjects(registry, opts = {}) {
+  const reg = normalizeRegistry(registry);
+  const includeArchived = Boolean(opts.includeArchived);
+  const seriesById = new Map(reg.series.map((x) => [x.id, x]));
+  return reg.projects
+    .filter((p) => p.status !== 'trashed' && (includeArchived || p.status !== 'archived'))
+    .map((p) => ({
+      id: p.id, name: p.name, cover: p.cover, favorite: p.favorite,
+      archived: p.status === 'archived', seriesId: p.seriesId,
+      seriesName: p.seriesId ? (seriesById.get(p.seriesId)?.name || null) : null,
+      episodeNumber: p.episodeNumber, metaRevision: p.metaRevision,
+      updatedAt: p.updatedAt, lastOpenedAt: p.lastOpenedAt,
+    }))
+    .sort((a, b) => (Number(b.favorite) - Number(a.favorite))
+      || String(b.lastOpenedAt || b.updatedAt || '').localeCompare(String(a.lastOpenedAt || a.updatedAt || '')));
+}
+
+function nodeSearchText(node) {
+  const d = isObj(node?.data) ? node.data : {};
+  const parts = [node?.id, node?.type, d.title, d.name, d.label, d.text, d.prompt, d.description, d.characterName, d.sceneName];
+  return parts.filter((x) => typeof x === 'string' && x).join(' ');
+}
+
+/** 跨项目搜索：项目/系列名 + 各画布节点文本。canvasesById: {projectId: canvas}。 */
+export function searchProjects(registry, canvasesById = {}, query = '', opts = {}) {
+  const q = str(query).toLowerCase();
+  if (!q) return { ok: false, error: 'SEARCH_QUERY_REQUIRED', hits: [] };
+  const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
+  const reg = normalizeRegistry(registry);
+  const seriesById = new Map(reg.series.map((x) => [x.id, x]));
+  const hits = [];
+  for (const p of reg.projects) {
+    if (p.status === 'trashed' && !opts.includeTrashed) continue;
+    const base = { projectId: p.id, projectName: p.name, seriesName: p.seriesId ? (seriesById.get(p.seriesId)?.name || null) : null, episodeNumber: p.episodeNumber, archived: p.status === 'archived', favorite: p.favorite };
+    if (`${p.name} ${p.description} ${base.seriesName || ''}`.toLowerCase().includes(q)) {
+      hits.push({ ...base, kind: 'project', title: p.name, snippet: p.description.slice(0, 120) });
+    }
+    const canvas = isObj(canvasesById[p.id]) ? canvasesById[p.id] : null;
+    for (const node of Array.isArray(canvas?.nodes) ? canvas.nodes : []) {
+      const text = nodeSearchText(node);
+      if (text.toLowerCase().includes(q)) {
+        const d = isObj(node.data) ? node.data : {};
+        hits.push({ ...base, kind: 'node', nodeId: String(node.id), nodeType: node.type || '', title: str(d.title || d.name || d.label) || String(node.id), snippet: text.slice(0, 160) });
+      }
+      if (hits.length >= limit) return { ok: true, query: q, hits };
+    }
+    if (hits.length >= limit) break;
+  }
+  return { ok: true, query: q, hits: hits.slice(0, limit) };
 }

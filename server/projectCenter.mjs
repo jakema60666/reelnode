@@ -16,6 +16,7 @@ import {
   normalizeRegistry, validateProjectMeta, validateSeriesMeta, isValidProjectId,
   nextEpisodeNumber, episodeConflict, parseEpisodeNumber, buildEpisodeSeed,
   mergeTemplateIntoSeed, extractCastFromCanvas, mapSeriesCastToSlots, summarizeProjects,
+  pickerProjects, searchProjects,
 } from '../src/core/projectCenter.js';
 
 export const REGISTRY_FILENAME = 'project-registry.json';
@@ -116,6 +117,10 @@ function newProjectEntry(id, meta = {}) {
     seriesId: meta.seriesId || null,
     episodeNumber: meta.episodeNumber || null,
     status: 'active',
+    favorite: meta.favorite === true,
+    archivedAt: null,
+    metaRevision: 1,
+    members: Array.isArray(meta.members) ? meta.members : [],
     createdAt: ts,
     updatedAt: ts,
     lastOpenedAt: null,
@@ -216,7 +221,7 @@ export function listProjectCenter(dataDir, opts = {}) {
   const registry = loadRegistry(dataDir);
   const stats = {};
   for (const p of registry.projects) stats[p.id] = readCanvasStats(dataDir, p.id);
-  const summary = summarizeProjects(registry, stats, { includeTrashed: Boolean(opts && opts.includeTrashed) });
+  const summary = summarizeProjects(registry, stats, { includeTrashed: Boolean(opts && opts.includeTrashed), includeArchived: Boolean(opts && opts.includeArchived) });
   const projects = summary.projects.map((p) => ({
     ...p,
     ...(stats[p.id]?.corrupt ? { canvasCorrupt: true } : {}),
@@ -250,7 +255,7 @@ export function updateProjectMeta(dataDir, id, patch = {}) {
   if (bad) return bad;
   const src = patch && typeof patch === 'object' ? patch : {};
   const picked = {};
-  for (const key of ['name', 'description', 'cover']) {
+  for (const key of ['name', 'description', 'cover', 'favorite', 'members']) {
     if (Object.prototype.hasOwnProperty.call(src, key)) picked[key] = src[key];
   }
   const check = validateProjectMeta(picked, { partial: true });
@@ -258,7 +263,7 @@ export function updateProjectMeta(dataDir, id, patch = {}) {
   const registry = loadRegistry(dataDir);
   const project = findProject(registry, id);
   if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
-  Object.assign(project, check.value, { updatedAt: nowIso() });
+  Object.assign(project, check.value, { updatedAt: nowIso(), metaRevision: (project.metaRevision || 1) + 1 });
   saveRegistry(dataDir, registry);
   return { ok: true, project };
 }
@@ -315,6 +320,7 @@ export function trashProject(dataDir, id) {
   if (project.status !== 'trashed') {
     project.status = 'trashed';
     project.updatedAt = nowIso();
+    project.metaRevision = (project.metaRevision || 1) + 1;
     saveRegistry(dataDir, registry);
   }
   return { ok: true, project };
@@ -332,7 +338,9 @@ export function restoreProject(dataDir, id) {
         `恢复失败：系列中第 ${project.episodeNumber} 集已被其他项目占用，请先调整集号`);
     }
     project.status = 'active';
+    project.archivedAt = null;
     project.updatedAt = nowIso();
+    project.metaRevision = (project.metaRevision || 1) + 1;
     saveRegistry(dataDir, registry);
   }
   return { ok: true, project };
@@ -485,4 +493,56 @@ export function promoteProjectToSeries(dataDir, projectId, input = {}) {
     throw err;
   }
   return { ok: true, series, project };
+}
+
+/* --------------------------------- favorite / archive / picker / search
+   收藏与归档只动注册表元数据（metaRevision+1），不触碰画布本体与
+   画布 revision —— 元数据版本与内容版本分离。 */
+
+function mutateMeta(dataDir, id, fn) {
+  const bad = checkId(id);
+  if (bad) return bad;
+  const registry = loadRegistry(dataDir);
+  const project = findProject(registry, id);
+  if (!project) return fail(404, C.PROJECT_NOT_FOUND, `项目不存在：${id}`);
+  const err = fn(project, registry);
+  if (err) return err;
+  project.updatedAt = nowIso();
+  project.metaRevision = (project.metaRevision || 1) + 1;
+  saveRegistry(dataDir, registry);
+  return { ok: true, project: findProject(loadRegistry(dataDir), id) };
+}
+
+export function setProjectFavorite(dataDir, id, favorite) {
+  if (typeof favorite !== 'boolean') return fail(422, 'FAVORITE_INVALID', 'favorite 必须是布尔');
+  return mutateMeta(dataDir, id, (p) => { p.favorite = favorite; });
+}
+
+export function archiveProject(dataDir, id) {
+  return mutateMeta(dataDir, id, (p) => {
+    if (p.status === 'trashed') return fail(422, C.PROJECT_TRASHED, '回收站项目不能归档');
+    p.status = 'archived'; p.archivedAt = nowIso();
+  });
+}
+
+export function unarchiveProject(dataDir, id) {
+  return mutateMeta(dataDir, id, (p) => {
+    if (p.status === 'archived') { p.status = 'active'; p.archivedAt = null; }
+  });
+}
+
+export function projectPicker(dataDir, opts = {}) {
+  const registry = loadRegistry(dataDir);
+  return { ok: true, projects: pickerProjects(registry, opts) };
+}
+
+export function searchProjectCenter(dataDir, query, opts = {}) {
+  const registry = loadRegistry(dataDir);
+  const canvases = {};
+  for (const p of registry.projects) {
+    try { canvases[p.id] = readCanvasStrict(dataDir, p.id); } catch { canvases[p.id] = null; }
+  }
+  const result = searchProjects(registry, canvases, query, opts);
+  if (!result.ok) return fail(422, result.error, '搜索词不能为空');
+  return result;
 }

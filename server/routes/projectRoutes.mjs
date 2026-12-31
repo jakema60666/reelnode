@@ -4,7 +4,8 @@
 import {
   listProjectCenter, createProject, updateProjectMeta, duplicateProject,
   trashProject, restoreProject, createSeries, updateSeries,
-  createEpisode, promoteProjectToSeries,
+  createEpisode, promoteProjectToSeries, setProjectFavorite, archiveProject,
+  unarchiveProject, projectPicker, searchProjectCenter,
 } from '../projectCenter.mjs';
 
 export async function handleProjectRoutes(ctx) {
@@ -18,6 +19,16 @@ export async function handleProjectRoutes(ctx) {
     if (p === '/api/project-center' && req.method === 'GET') {
       return reply(listProjectCenter(config.dataDir, {
         includeTrashed: url.searchParams.get('includeTrashed') === '1',
+        includeArchived: url.searchParams.get('includeArchived') === '1',
+      }));
+    }
+    if (p === '/api/project-center/picker' && req.method === 'GET') {
+      return reply(projectPicker(config.dataDir, { includeArchived: url.searchParams.get('includeArchived') === '1' }));
+    }
+    if (p === '/api/project-center/search' && req.method === 'GET') {
+      return reply(searchProjectCenter(config.dataDir, url.searchParams.get('q') || '', {
+        includeTrashed: url.searchParams.get('includeTrashed') === '1',
+        limit: Number(url.searchParams.get('limit')) || 50,
       }));
     }
     if (p === '/api/project-center/projects' && req.method === 'POST') {
@@ -30,10 +41,13 @@ export async function handleProjectRoutes(ctx) {
     if (m && req.method === 'PATCH') {
       return reply(updateProjectMeta(config.dataDir, decodeURIComponent(m[1]), await readJsonBody(req)));
     }
-    m = /^\/api\/project-center\/projects\/([^/]+)\/(duplicate|trash|restore|promote-series)$/.exec(p);
+    m = /^\/api\/project-center\/projects\/([^/]+)\/(duplicate|trash|restore|promote-series|favorite|archive|unarchive)$/.exec(p);
     if (m && req.method === 'POST') {
       const id = decodeURIComponent(m[1]);
       const body = await readJsonBody(req).catch(() => ({}));
+      if (m[2] === 'favorite') return reply(setProjectFavorite(config.dataDir, id, body.favorite));
+      if (m[2] === 'archive') return reply(archiveProject(config.dataDir, id));
+      if (m[2] === 'unarchive') return reply(unarchiveProject(config.dataDir, id));
       if (m[2] === 'duplicate') return reply(duplicateProject(config.dataDir, id, body), 201);
       if (m[2] === 'trash') return reply(trashProject(config.dataDir, id));
       if (m[2] === 'restore') return reply(restoreProject(config.dataDir, id));
