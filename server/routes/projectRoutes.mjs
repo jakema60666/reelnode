@@ -12,6 +12,7 @@ export async function handleProjectRoutes(ctx) {
   const { req, res, url, config, readJsonBody } = ctx;
   const sendJson = (...args) => { ctx.sendJson(...args); return true; };
   const p = url.pathname;
+  const actorOf = (body) => String(req.headers['x-reelnode-actor'] || (body && body.actor) || '').slice(0, 80);
   if (!p.startsWith('/api/project-center')) return false;
   const reply = (result, okStatus = 200) =>
     sendJson(res, result?.ok ? okStatus : (result?.status || 422), result);
@@ -39,19 +40,21 @@ export async function handleProjectRoutes(ctx) {
     }
     let m = /^\/api\/project-center\/projects\/([^/]+)$/.exec(p);
     if (m && req.method === 'PATCH') {
-      return reply(updateProjectMeta(config.dataDir, decodeURIComponent(m[1]), await readJsonBody(req)));
+      const body = await readJsonBody(req);
+      return reply(updateProjectMeta(config.dataDir, decodeURIComponent(m[1]), body, actorOf(body)));
     }
     m = /^\/api\/project-center\/projects\/([^/]+)\/(duplicate|trash|restore|promote-series|favorite|archive|unarchive)$/.exec(p);
     if (m && req.method === 'POST') {
       const id = decodeURIComponent(m[1]);
       const body = await readJsonBody(req).catch(() => ({}));
-      if (m[2] === 'favorite') return reply(setProjectFavorite(config.dataDir, id, body.favorite));
-      if (m[2] === 'archive') return reply(archiveProject(config.dataDir, id));
-      if (m[2] === 'unarchive') return reply(unarchiveProject(config.dataDir, id));
-      if (m[2] === 'duplicate') return reply(duplicateProject(config.dataDir, id, body), 201);
-      if (m[2] === 'trash') return reply(trashProject(config.dataDir, id));
-      if (m[2] === 'restore') return reply(restoreProject(config.dataDir, id));
-      return reply(promoteProjectToSeries(config.dataDir, id, body), 201);
+      const actor = actorOf(body);
+      if (m[2] === 'favorite') return reply(setProjectFavorite(config.dataDir, id, body.favorite, actor));
+      if (m[2] === 'archive') return reply(archiveProject(config.dataDir, id, actor));
+      if (m[2] === 'unarchive') return reply(unarchiveProject(config.dataDir, id, actor));
+      if (m[2] === 'duplicate') return reply(duplicateProject(config.dataDir, id, body, actor), 201);
+      if (m[2] === 'trash') return reply(trashProject(config.dataDir, id, actor));
+      if (m[2] === 'restore') return reply(restoreProject(config.dataDir, id, actor));
+      return reply(promoteProjectToSeries(config.dataDir, id, body, actor), 201);
     }
     m = /^\/api\/project-center\/series\/([^/]+)$/.exec(p);
     if (m && req.method === 'PATCH') {

@@ -319,6 +319,96 @@ function wrapText(text, maxChars) {
   return lines.length ? lines : [''];
 }
 
+
+/* ---- Sketch base layer: shaded mannequin figures + scene backdrop ----
+   Deterministic local rendering (no image model): filled pencil figures
+   with hatch shading, hair/face shadow, tapered limbs and shoes, over a
+   perspective floor and keyword-driven scene props (door/window/table/
+   mountain/path...). Replaces the old stick-figure placeholder. */
+function sketchSeed(text) {
+  let h = 2166136261;
+  for (const ch of String(text || '')) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return (h >>> 0) / 4294967295;
+}
+const n2 = (v) => Math.round(v * 10) / 10;
+function sketchFigure(parts, cx, groundY, h, flip, tone) {
+  const u = h / 100; const f = flip ? -1 : 1;
+  const headR = 11 * u; const headCy = groundY - h + headR;
+  const shoulderY = headCy + headR * 1.55; const hipY = groundY - h * 0.46;
+  const sw = 17 * u; const hw = 11 * u;
+  parts.push(`<g data-sketch-figure="mannequin">`);
+  parts.push(`<ellipse cx="${n2(cx)}" cy="${n2(groundY + 3 * u)}" rx="${n2(24 * u)}" ry="${n2(4.5 * u)}" fill="#8f887a" opacity="0.45"/>`);
+  // legs: tapered trousers + shoes
+  for (const side of [-1, 1]) {
+    const hipX = cx + side * hw * 0.55; const footX = cx + side * 13 * u + f * (side > 0 ? 4 * u : -2 * u);
+    parts.push(`<polygon points="${n2(hipX - 5.5 * u)},${n2(hipY)} ${n2(hipX + 5.5 * u)},${n2(hipY)} ${n2(footX + 4 * u)},${n2(groundY - 3 * u)} ${n2(footX - 4 * u)},${n2(groundY - 3 * u)}" fill="${side < 0 ? '#5c574e' : '#6e685d'}" stroke="#2b2b2b" stroke-width="${n2(1.6 * u)}"/>`);
+    parts.push(`<ellipse cx="${n2(footX + f * 3 * u)}" cy="${n2(groundY - 1.5 * u)}" rx="${n2(7 * u)}" ry="${n2(2.6 * u)}" fill="#33302b"/>`);
+  }
+  // arms: tapered sleeves, one gesturing
+  const arm = (side, lift) => {
+    const sx = cx + side * sw; const hx = cx + side * 26 * u; const hy = hipY - lift;
+    parts.push(`<polygon points="${n2(sx - 4.5 * u)},${n2(shoulderY)} ${n2(sx + 4.5 * u)},${n2(shoulderY + 3 * u)} ${n2(hx + 3.5 * u)},${n2(hy)} ${n2(hx - 3.5 * u)},${n2(hy)}" fill="${tone}" stroke="#2b2b2b" stroke-width="${n2(1.6 * u)}"/>`);
+    parts.push(`<circle cx="${n2(hx)}" cy="${n2(hy + 3 * u)}" r="${n2(4 * u)}" fill="#e6ddcb" stroke="#2b2b2b" stroke-width="${n2(1.2 * u)}"/>`);
+  };
+  arm(-f, 2 * u); arm(f, 16 * u);
+  // torso with hatch shading on the shadow side
+  parts.push(`<polygon points="${n2(cx - sw)},${n2(shoulderY)} ${n2(cx + sw)},${n2(shoulderY)} ${n2(cx + hw)},${n2(hipY + 4 * u)} ${n2(cx - hw)},${n2(hipY + 4 * u)}" fill="${tone}" stroke="#2b2b2b" stroke-width="${n2(1.8 * u)}"/>`);
+  parts.push(`<polygon points="${n2(cx)},${n2(shoulderY)} ${n2(cx + sw)},${n2(shoulderY)} ${n2(cx + hw)},${n2(hipY + 4 * u)} ${n2(cx)},${n2(hipY + 4 * u)}" fill="url(#pencilHatch)"/>`);
+  parts.push(`<line x1="${n2(cx - hw)}" y1="${n2(hipY)}" x2="${n2(cx + hw)}" y2="${n2(hipY)}" stroke="#2b2b2b" stroke-width="${n2(2 * u)}"/>`);
+  // neck + head: face shadow half, hair cap, simple features
+  parts.push(`<rect x="${n2(cx - 4 * u)}" y="${n2(headCy + headR * 0.7)}" width="${n2(8 * u)}" height="${n2(8 * u)}" fill="#ddd2bc"/>`);
+  parts.push(`<circle cx="${n2(cx)}" cy="${n2(headCy)}" r="${n2(headR)}" fill="#efe7d6" stroke="#2b2b2b" stroke-width="${n2(1.8 * u)}"/>`);
+  parts.push(`<path d="M ${n2(cx)} ${n2(headCy - headR)} A ${n2(headR)} ${n2(headR)} 0 0 1 ${n2(cx)} ${n2(headCy + headR)} Z" fill="url(#pencilHatch)"/>`);
+  parts.push(`<path d="M ${n2(cx - headR)} ${n2(headCy - headR * 0.25)} A ${n2(headR)} ${n2(headR)} 0 0 1 ${n2(cx + headR)} ${n2(headCy - headR * 0.25)} L ${n2(cx + headR * 0.82)} ${n2(headCy - headR * 0.62)} Q ${n2(cx)} ${n2(headCy - headR * 1.12)} ${n2(cx - headR * 0.82)} ${n2(headCy - headR * 0.62)} Z" fill="#3a372f"/>`);
+  parts.push(`<circle cx="${n2(cx + f * headR * 0.38)}" cy="${n2(headCy + headR * 0.08)}" r="${n2(1.3 * u)}" fill="#222"/>`);
+  parts.push(`<path d="M ${n2(cx + f * headR * 0.15)} ${n2(headCy + headR * 0.52)} Q ${n2(cx + f * headR * 0.45)} ${n2(headCy + headR * 0.66)} ${n2(cx + f * headR * 0.72)} ${n2(headCy + headR * 0.5)}" stroke="#444" stroke-width="${n2(1.3 * u)}" fill="none"/>`);
+  parts.push('</g>');
+}
+function sketchBackdrop(parts, x, y, w, cellH, text) {
+  const t = String(text || '');
+  const horizon = y + cellH * 0.68; const vx = x + w * 0.5;
+  parts.push('<g data-sketch-scene="backdrop">');
+  parts.push(`<rect x="${n2(x + 8)}" y="${n2(y + 8)}" width="${n2(w - 16)}" height="${n2(horizon - y - 8)}" fill="#e9e4d8"/>`);
+  // perspective floor boards converging to vanishing point
+  for (let i = -4; i <= 4; i += 1) {
+    parts.push(`<line x1="${n2(vx)}" y1="${n2(horizon)}" x2="${n2(x + w / 2 + i * w * 0.16)}" y2="${n2(y + cellH - 118)}" stroke="#b7b0a0" stroke-width="1.6"/>`);
+  }
+  parts.push(`<line x1="${n2(x + 8)}" y1="${n2(horizon)}" x2="${n2(x + w - 8)}" y2="${n2(horizon)}" stroke="#8f887a" stroke-width="2.4"/>`);
+  const prop = (kind) => parts.push(`<g data-sketch-prop="${kind}">`);
+  if (/门|堂屋|屋|房|院/.test(t)) {
+    prop('door');
+    const dx = x + w * 0.06; const dw = w * 0.17; const dh = cellH * 0.46;
+    parts.push(`<rect x="${n2(dx)}" y="${n2(horizon - dh)}" width="${n2(dw)}" height="${n2(dh)}" fill="#cfc6b2" stroke="#4a463d" stroke-width="3"/>`);
+    parts.push(`<line x1="${n2(dx + dw / 2)}" y1="${n2(horizon - dh)}" x2="${n2(dx + dw / 2)}" y2="${n2(horizon)}" stroke="#4a463d" stroke-width="2"/>`);
+    parts.push(`<circle cx="${n2(dx + dw * 0.42)}" cy="${n2(horizon - dh * 0.45)}" r="3.4" fill="#4a463d"/><circle cx="${n2(dx + dw * 0.58)}" cy="${n2(horizon - dh * 0.45)}" r="3.4" fill="#4a463d"/></g>`);
+  }
+  if (/窗|光|亮/.test(t)) {
+    prop('window');
+    const wx = x + w * 0.78; const wy = y + cellH * 0.16; const ww = w * 0.16; const wh = cellH * 0.3;
+    parts.push(`<rect x="${n2(wx)}" y="${n2(wy)}" width="${n2(ww)}" height="${n2(wh)}" fill="#f7f2df" stroke="#4a463d" stroke-width="3"/>`);
+    parts.push(`<line x1="${n2(wx + ww / 2)}" y1="${n2(wy)}" x2="${n2(wx + ww / 2)}" y2="${n2(wy + wh)}" stroke="#4a463d" stroke-width="2"/><line x1="${n2(wx)}" y1="${n2(wy + wh / 2)}" x2="${n2(wx + ww)}" y2="${n2(wy + wh / 2)}" stroke="#4a463d" stroke-width="2"/></g>`);
+  }
+  if (/桌|案|柜台|台/.test(t)) {
+    prop('table');
+    const tx = x + w * 0.4; const tw = w * 0.34; const ty = horizon - cellH * 0.13;
+    parts.push(`<polygon points="${n2(tx)},${n2(ty)} ${n2(tx + tw)},${n2(ty)} ${n2(tx + tw - 14)},${n2(ty + 12)} ${n2(tx + 14)},${n2(ty + 12)}" fill="#a99f88" stroke="#4a463d" stroke-width="2.6"/>`);
+    parts.push(`<rect x="${n2(tx + 12)}" y="${n2(ty + 12)}" width="${n2(tw - 24)}" height="${n2(horizon - ty - 12)}" fill="url(#pencilHatch)" stroke="#4a463d" stroke-width="2"/></g>`);
+  }
+  if (/山|林|路|田|河|野|乡/.test(t)) {
+    prop('landscape');
+    parts.push(`<path d="M ${n2(x + 8)} ${n2(horizon)} L ${n2(x + w * 0.24)} ${n2(y + cellH * 0.3)} L ${n2(x + w * 0.42)} ${n2(horizon)} L ${n2(x + w * 0.62)} ${n2(y + cellH * 0.22)} L ${n2(x + w * 0.86)} ${n2(horizon)}" fill="none" stroke="#7d7666" stroke-width="3"/>`);
+    parts.push(`<path d="M ${n2(x + w * 0.24)} ${n2(y + cellH * 0.3)} l ${n2(w * 0.05)} ${n2(cellH * 0.09)} M ${n2(x + w * 0.62)} ${n2(y + cellH * 0.22)} l ${n2(w * 0.05)} ${n2(cellH * 0.1)}" stroke="#a39a86" stroke-width="2"/></g>`);
+  }
+  if (!/门|堂屋|屋|房|院|窗|光|亮|桌|案|柜台|台|山|林|路|田|河|野|乡/.test(t)) {
+    prop('panels');
+    for (let i = 0; i < 4; i += 1) {
+      parts.push(`<rect x="${n2(x + 18 + i * w * 0.23)}" y="${n2(y + cellH * 0.18)}" width="${n2(w * 0.17)}" height="${n2(cellH * 0.4)}" fill="none" stroke="#b0a892" stroke-width="2"/>`);
+    }
+    parts.push('</g>');
+  }
+  parts.push('</g>');
+}
+
 /**
  * Deterministic SVG rendering of one sketch page: pencil panels,
  * numbered cells, five-colour annotations with an action arrow,
@@ -355,19 +445,16 @@ export function renderSketchStoryboardSvg(page, { width = 1600, height = 900, ti
     const a = cell.annotations || sketchAnnotations(null, cell);
     parts.push(`<g>`);
     parts.push(`<rect x="${x + 4}" y="${y + 4}" width="${w - 8}" height="${cellH - 8}" fill="#fdfcf8" stroke="#111" stroke-width="5"/>`);
-    // Pencil hatch backdrop + simple figure(s): sketch layer, monochrome.
-    for (let hx = 0; hx < 6; hx += 1) {
-      const lx = x + 24 + hx * ((w - 48) / 6);
-      parts.push(`<line x1="${lx}" y1="${y + cellH - 90}" x2="${lx + 26}" y2="${y + 70}" stroke="#c9c4b8" stroke-width="2"/>`);
-    }
-    const figX = x + w * 0.38;
-    const figY = y + cellH * 0.52;
-    const figR = Math.min(34, cellH * 0.11);
-    parts.push(`<circle cx="${figX}" cy="${figY - figR * 2.1}" r="${figR}" fill="none" stroke="#333" stroke-width="4"/>`);
-    parts.push(`<path d="M ${figX} ${figY - figR * 1.1} L ${figX - 8} ${figY + figR * 1.6} M ${figX} ${figY - figR * 0.4} L ${figX - figR * 1.7} ${figY + figR * 0.5} M ${figX} ${figY - figR * 0.4} L ${figX + figR * 1.9} ${figY - figR * 0.2} M ${figX - 8} ${figY + figR * 1.6} L ${figX - figR * 1.2} ${figY + figR * 3.1} M ${figX - 8} ${figY + figR * 1.6} L ${figX + figR * 1.1} ${figY + figR * 3.1}" stroke="#333" stroke-width="4" fill="none" stroke-linecap="round"/>`);
-    const fig2X = x + w * 0.68;
-    parts.push(`<circle cx="${fig2X}" cy="${figY - figR * 1.7}" r="${figR * 0.85}" fill="none" stroke="#555" stroke-width="4"/>`);
-    parts.push(`<path d="M ${fig2X} ${figY - figR * 0.85} L ${fig2X + 6} ${figY + figR * 1.8} M ${fig2X} ${figY - figR * 0.2} L ${fig2X - figR * 1.5} ${figY + figR * 0.6} M ${fig2X + 6} ${figY + figR * 1.8} L ${fig2X - figR} ${figY + figR * 3.1} M ${fig2X + 6} ${figY + figR * 1.8} L ${fig2X + figR * 1.2} ${figY + figR * 3.1}" stroke="#555" stroke-width="4" fill="none" stroke-linecap="round"/>`);
+    // Sketch base layer: scene backdrop + shaded mannequin figures.
+    sketchBackdrop(parts, x, y, w, cellH, `${cell.text || ''} ${a.composition || ''}`);
+    const seed = sketchSeed(`${cell.text || ''}#${i}`);
+    const groundY = y + cellH * 0.68 + cellH * 0.1;
+    const figH = Math.min(cellH * 0.52, 300);
+    const figX = x + w * (0.34 + seed * 0.08);
+    sketchFigure(parts, figX, groundY, figH, false, '#8d8474');
+    sketchFigure(parts, x + w * 0.7, groundY, figH * 0.94, true, '#6f6a5e');
+    const figR = figH * 0.11;
+    const figY = groundY - figH * 0.52;
     // Red action arrow toward the subject.
     parts.push(`<path d="M ${x + w * 0.16} ${y + cellH * 0.34} Q ${x + w * 0.26} ${y + cellH * 0.2} ${figX - figR * 1.4} ${figY - figR * 1.2}" stroke="${colorOf.action}" stroke-width="4" fill="none" marker-end="url(#arrowRed)"/>`);
     // Cell number, bold black top-left.
@@ -402,7 +489,7 @@ export function renderSketchStoryboardSvg(page, { width = 1600, height = 900, ti
     });
     parts.push('</g>');
   });
-  parts.push(`<defs><marker id="arrowRed" markerWidth="10" markerHeight="10" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="${colorOf.action}"/></marker></defs>`);
+  parts.push(`<defs><pattern id="pencilHatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="rgba(60,56,48,0.16)"/><line x1="0" y1="0" x2="0" y2="7" stroke="rgba(50,47,40,0.55)" stroke-width="2"/></pattern><marker id="arrowRed" markerWidth="10" markerHeight="10" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="${colorOf.action}"/></marker></defs>`);
   // Footer legend strip.
   const ly = height - legendH;
   parts.push(`<rect x="0" y="${ly}" width="${width}" height="${legendH}" fill="#171717"/>`);
