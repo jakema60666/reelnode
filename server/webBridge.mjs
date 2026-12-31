@@ -41,6 +41,11 @@ import {
   hasStoryboardSheetBinding,
   buildStoryboardDispatchBinding,
 } from '../src/core/storyboardSheet.js';
+import {
+  resolveScriptMode,
+  compileHuobaoVideoPrompt,
+  validateAtMentionBindings,
+} from '../src/core/scriptMode.js';
 
 export const ALLOWED_INBOX_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav',
@@ -1080,6 +1085,60 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     };
   }
 
+  // Dual script modes: project scriptMode (laoli default) with segment
+  // override. huobao video dispatch compiles the segment into a 3s-line
+  // video_prompt (6 slots/line, @名 from ID bindings verbatim) and the
+  // @名一致性锁 blocks dispatch on any unbound/mismatched @名字.
+  const scriptMode = resolveScriptMode(payload.projectScriptMode, payload.scriptMode);
+  let huobaoVideoPromptMeta = null;
+  let effectiveVideoPrompt = videoPromptField;
+  if (scriptMode === 'huobao' && inferredKind === 'video') {
+    const segmentShots = [payload.huobaoShots, payload.segmentShots, payload.shots, payload.storyboardShots]
+      .find((x) => Array.isArray(x) && x.length > 0) || null;
+    const bindings = {
+      characters: payload.characters || payload.characterBindings || [],
+      scenes: payload.sceneBindings || (payload.scene ? [payload.scene] : []),
+      props: payload.propBindings || (Array.isArray(payload.props) ? payload.props : []),
+    };
+    if (segmentShots) {
+      const compiled = compileHuobaoVideoPrompt({
+        shots: segmentShots,
+        characters: bindings.characters,
+        scenes: bindings.scenes,
+        sceneName: payload.sceneName || '',
+        props: bindings.props,
+        atmosphere: payload.atmosphere || '',
+        durationSec: Number(payload.segmentDurationSec) > 0 ? Number(payload.segmentDurationSec) : undefined,
+      });
+      huobaoVideoPromptMeta = compiled;
+      effectiveVideoPrompt = compiled.video_prompt;
+      if (!rawPrompt || payload.useCompiledPrompt !== false) {
+        basePrompt = compiled.video_prompt;
+      }
+    }
+    const atCheck = validateAtMentionBindings({
+      texts: [effectiveVideoPrompt, basePrompt].filter(Boolean),
+      bindings,
+      boundIds: [
+        ...(Array.isArray(payload.characterIds) ? payload.characterIds : []),
+        ...(Array.isArray(payload.propIds) ? payload.propIds : []),
+        ...(segmentShots || []).flatMap((s) => [...(s?.characterIds || []), ...(s?.propIds || [])]),
+      ],
+    });
+    if (!atCheck.ok) {
+      return {
+        ok: false,
+        status: 422,
+        error: 'HUOBAO_AT_MENTION_MISMATCH',
+        code: 'HUOBAO_AT_MENTION_MISMATCH',
+        message: atCheck.mismatches.map((m) => m.message).join('；'),
+        mismatches: atCheck.mismatches,
+        scriptMode,
+      };
+    }
+    if (huobaoVideoPromptMeta) huobaoVideoPromptMeta = { ...huobaoVideoPromptMeta, atMentionCheck: atCheck };
+  }
+
   const contractMeta = applyBridgePromptContracts({
     prompt: basePrompt,
     entityTags,
@@ -1352,7 +1411,9 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     inferredKind,
     lastFramePrompt: lastFramePrompt || null,
     image_prompt: imagePromptField || null,
-    video_prompt: videoPromptField || null,
+    video_prompt: effectiveVideoPrompt || null,
+    scriptMode,
+    huobaoVideoPrompt: huobaoVideoPromptMeta,
     compiledProtocol,
     compiledValidation,
     huobaoMeta,
@@ -1587,6 +1648,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     tailFrameRelay,
     storyboardMode,
     storyboardSheet,
+    scriptMode,
+    huobaoVideoPrompt,
   } = prepared;
 
   const params = buildBridgeDispatchParams({ ext, cameraSpecs, params: payload.params });
@@ -1728,6 +1791,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ...(huobaoMeta ? { huobaoMeta } : {}),
     ...(tailFrameRelay ? { tailFrameRelay } : {}),
     ...(storyboardSheet ? { storyboardMode, storyboardSheet, firstFrame: null } : {}),
+    scriptMode: scriptMode || 'laoli',
+    ...(huobaoVideoPrompt ? { huobaoVideoPrompt } : {}),
     ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
     ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
     ...(payload.externalTaskId ? { externalTaskId: maskSecrets(String(payload.externalTaskId)) } : {}),
@@ -1790,6 +1855,9 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     tailFrameRelay,
     storyboardMode,
     storyboardSheet,
+    scriptMode: scriptMode || 'laoli',
+    huobaoVideoPrompt: huobaoVideoPrompt || null,
+    video_prompt: videoPromptField || null,
     receipt: rcpt,
     job,
     targetUrl: job.targetUrl,

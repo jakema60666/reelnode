@@ -156,12 +156,20 @@ export function createMcpHandlers(store) {
       const shots = Array.isArray(params?.shots) ? params.shots : [];
       // Production gate (P0): full-episode storyboard upserts must pass
       // Gate B before persisting; errors block the write.
-      if (params?.production === true || Number(params?.targetSeconds) > 0 || Array.isArray(params?.segments)) {
+      if (params?.production === true || Number(params?.targetSeconds) > 0 || Array.isArray(params?.segments)
+        || params?.scriptMode === 'huobao' || params?.projectScriptMode === 'huobao') {
         const gate = validateScriptToStoryboard(
           Array.isArray(params?.scenes) ? params.scenes : [],
           { shots, ...(Array.isArray(params?.segments) ? { segments: params.segments } : {}),
             ...(Number(params?.targetSeconds) > 0 ? { targetSeconds: Number(params.targetSeconds) } : {}) },
-          { production: true },
+          {
+            production: true,
+            scriptMode: params?.scriptMode,
+            projectScriptMode: params?.projectScriptMode,
+            ...(Number(params?.scriptChars) > 0 ? { scriptChars: Number(params.scriptChars) } : {}),
+            characters: Array.isArray(params?.characters) ? params.characters : [],
+            props: Array.isArray(params?.props) ? params.props : [],
+          },
         );
         if (gate.blocked) {
           return { ok: false, status: 422, code: 'STORYBOARD_GATE_BLOCKED', error: gate.summary, storyboardGate: gate };

@@ -64,15 +64,53 @@ export const SEGMENT_PLAN_MAX_SEC = BLOCK_DURATION_MAX_SEC;
 export const SEGMENT_SUBSHOT_MIN = 2;
 export const SEGMENT_SUBSHOT_MAX = 4;
 
+// Dual script modes: laoli (default, 60-180s/default 90s episode) vs
+// huobao (optional, one chapter = one long episode 300-390s).
+// huobao口径 (huobao-drama storyboard-breaker SKILL): target =
+// script chars / 500 chars-per-minute, segments ~= target / 12s ±20%,
+// segment 8-15s holding 2-4 sub-shots of 2-6s each.
+export const SCRIPT_MODES = Object.freeze(['laoli', 'huobao']);
+export const SCRIPT_MODE_DEFAULT = 'laoli';
+export const HUOBAO_EPISODE_MIN_SEC = 300;
+export const HUOBAO_EPISODE_MAX_SEC = 390;
+export const HUOBAO_SCRIPT_CHARS_PER_MINUTE = 500;
+export const HUOBAO_SEGMENT_AVG_SEC = 12;
+export const HUOBAO_SEGMENT_COUNT_TOLERANCE = 0.20;
+export const HUOBAO_SUBSHOT_MIN_SEC = 2;
+export const HUOBAO_SUBSHOT_MAX_SEC = 6;
+
+export function normalizeScriptMode(value) {
+  const mode = String(value ?? '').trim().toLowerCase();
+  return SCRIPT_MODES.includes(mode) ? mode : SCRIPT_MODE_DEFAULT;
+}
+
+/** Segment-level scriptMode wins over project-level; unknown -> laoli. */
+export function resolveScriptMode(projectMode, segmentMode) {
+  const segment = String(segmentMode ?? '').trim().toLowerCase();
+  if (SCRIPT_MODES.includes(segment)) return segment;
+  return normalizeScriptMode(projectMode);
+}
+
 /**
  * Derive an episode target when targetSeconds is not declared:
  * dialogue chars / 4.5 chars-per-sec + 55% performance margin
  * (pauses, reactions, action beats) + 0.5s buffer per shot,
  * floored at EPISODE_MIN_SEC. ~240 effective chars / 12 shots -> ~84s.
  */
-export function deriveTargetSeconds({ dialogueChars = 0, shotCount = 0, explicit = null } = {}) {
+export function deriveTargetSeconds({ dialogueChars = 0, shotCount = 0, explicit = null, scriptMode = null, scriptChars = 0 } = {}) {
   const exp = Number(explicit);
   if (Number.isFinite(exp) && exp > 0) return { targetSeconds: exp, targetSource: 'explicit' };
+  if (normalizeScriptMode(scriptMode) === 'huobao') {
+    // huobao: 目标总时长 = 剧本字数 ÷ 500字/分钟, clamped to the
+    // 300-390s long-episode band. No script chars -> band floor.
+    const chars = Math.max(0, Number(scriptChars) || 0);
+    if (chars <= 0) return { targetSeconds: HUOBAO_EPISODE_MIN_SEC, targetSource: 'huobao-default' };
+    const derived = Math.round((chars / HUOBAO_SCRIPT_CHARS_PER_MINUTE) * 60);
+    return {
+      targetSeconds: Math.min(HUOBAO_EPISODE_MAX_SEC, Math.max(HUOBAO_EPISODE_MIN_SEC, derived)),
+      targetSource: 'huobao-derived',
+    };
+  }
   const chars = Math.max(0, Number(dialogueChars) || 0);
   const shots = Math.max(0, Number(shotCount) || 0);
   if (chars <= 0 && shots <= 0) return { targetSeconds: EPISODE_DEFAULT_SEC, targetSource: 'default' };
