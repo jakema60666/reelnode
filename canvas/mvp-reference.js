@@ -93,6 +93,50 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   });
 }
 
+/* Script mode (转剧本/分镜双模式): project-level toggle, field default /
+ * long optional. Stored under a reelnode_* key so the project envelope
+ * mirrors it. Segment/node data.scriptMode overrides the project setting;
+ * unknown values fall back to field. */
+const SCRIPT_MODE_KEY = 'reelnode_script_mode_v1';
+function getProjectScriptMode() {
+  try {
+    const saved = localStorage.getItem(SCRIPT_MODE_KEY);
+    return (saved === 'long' || saved === 'huobao') ? 'long' : 'field'; // legacy value migrates on next write
+  } catch (_e) { return 'field'; }
+}
+function setProjectScriptMode(mode) {
+  const next = mode === 'long' ? 'long' : 'field';
+  try { localStorage.setItem(SCRIPT_MODE_KEY, next); } catch (_e) { /* storage unavailable */ }
+  renderScriptModePill();
+  return next;
+}
+function renderScriptModePill() {
+  if (typeof document === 'undefined') return;
+  const pill = document.getElementById('scriptModePill');
+  if (!pill) return;
+  const long = getProjectScriptMode() === 'long';
+  pill.textContent = long ? '剧本：长集' : '剧本：短集';
+  pill.style.borderColor = long ? 'rgba(56,189,248,0.6)' : '';
+  pill.style.color = long ? '#7dd3fc' : '';
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('DOMContentLoaded', () => {
+    renderScriptModePill();
+    const pill = document.getElementById('scriptModePill');
+    if (pill && pill.dataset.boundClick !== '1') {
+      pill.dataset.boundClick = '1';
+      pill.addEventListener('click', () => {
+        const next = setProjectScriptMode(getProjectScriptMode() === 'long' ? 'field' : 'long');
+        if (typeof toast === 'function') {
+          toast(next === 'long'
+            ? '长集模式：一章一集 300-390s，段 8-15s 装 2-4 子镜，3s 一行 video_prompt，@名一致性锁'
+            : '短集模式（默认）：单集 60-180s 默认 90s，保留率 90% 告警/75% 阻断');
+        }
+      });
+    }
+  });
+}
+
 const REFERENCE_NODE_TYPES = ['character_card', 'scene_card', 'prop_card', 'turnaround_4', 'anchor_grid'];
 
 const DEFAULT_SLOT_TAGS = {
