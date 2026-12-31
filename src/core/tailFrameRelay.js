@@ -1842,6 +1842,8 @@ export const REFERENCE_ORDER_TYPES = Object.freeze([
   'style',
   'motion_video',
   'blocking_map',
+  'framing_shot',
+  'previs_video',
 ]);
 
 const REF_ORDER_TYPE_SET = new Set(REFERENCE_ORDER_TYPES);
