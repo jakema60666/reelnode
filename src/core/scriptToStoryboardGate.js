@@ -21,8 +21,10 @@
 import { FLOW_CLIP_SEC, getSegmentCapSec, CUT_DURATION_MIN_SEC, CUT_DURATION_MAX_SEC, CUT_DURATION_HARD_MAX_SEC, estimateDialogueDuration, countDialogueUnits, deriveTargetSeconds, EPISODE_MIN_SEC, SEGMENT_PLAN_MIN_SEC, SEGMENT_PLAN_MAX_SEC, SEGMENT_SUBSHOT_MIN, SEGMENT_SUBSHOT_MAX, normalizeScriptMode, resolveScriptMode, LONG_EPISODE_MIN_SEC, LONG_EPISODE_MAX_SEC, LONG_SEGMENT_AVG_SEC, LONG_SEGMENT_COUNT_TOLERANCE, LONG_SUBSHOT_MIN_SEC, LONG_SUBSHOT_MAX_SEC } from './segmentRules.js';
 import { countScriptChars, countNarrationQuota, validateAtMentionBindings, compileLongVideoPrompt } from './scriptMode.js';
 import { validateBlocking } from './blockingStage.js';
+import { validateStoryboardDetails } from './storyboardDetailGate.js';
 
 export { validateBlocking, compileBlockingDeclaration, buildTopDownBlockingSvg, blockingMapReference, deriveHandoverCards, findAxisCrossings, mirrorAcrossAxis, stageSceneToBlockingTable, blockingTableToStageScene } from './blockingStage.js';
+export { validateStoryboardDetails, FOCAL_RANGES, TRANSITIONS } from './storyboardDetailGate.js';
 
 export { deriveTargetSeconds, normalizeScriptMode, resolveScriptMode, compileLongVideoPrompt };
 
@@ -694,6 +696,15 @@ export function validateScriptToStoryboard(scriptInput = [], storyboardInput = [
   for (const iss of blockingCheck.issues) {
     pushIssue({ category: iss.category, severity: iss.severity,
       message: iss.message, suggestion: iss.suggestion });
+  }
+
+  // Long-tail storyboard detail checks (missing fields warn; invalid values error)
+  const detailIssues = validateStoryboardDetails(shots, {
+    propLedger: opts.propLedger ?? storyboardInput?.propLedger,
+    styleRanges: opts.styleRanges ?? storyboardInput?.styleRanges ?? opts.stylePack?.colorGradeRanges,
+  });
+  for (const iss of detailIssues) {
+    pushIssue(iss);
   }
 
   // Narration quota: field OS/VO caps warn; long only qualitatively

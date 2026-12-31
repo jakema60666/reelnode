@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: reelnode-media: http://localhost:*; media-src 'self' data: blob: reelnode-media: http://localhost:*; connect-src 'self' http://localhost:* ws://localhost:* https://generativelanguage.googleapis.com https://api.openai.com; font-src 'self' data:; object-src 'none'; base-uri 'self';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-W+ceAknzbFVp/92UQlotWOgVoWlVWUNfQ/5WZRBK8pE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: reelnode-media: http://localhost:*; media-src 'self' data: blob: reelnode-media: http://localhost:*; connect-src 'self' http://localhost:* ws://localhost:* https://generativelanguage.googleapis.com https://api.openai.com; font-src 'self' data:; object-src 'none'; base-uri 'self';" />
 <title>ReelNode · 无限画布 AI 视频创作台</title>
   <link rel="stylesheet" href="./canvas/mvp-styles.css" />
   <link rel="stylesheet" href="./canvas/studio-r18.css" />
@@ -24,7 +24,9 @@
   <link rel="stylesheet" href="./canvas/mvp-sensitive-rewrite.css" />
   <link rel="stylesheet" href="./canvas/mvp-flow-planner.css" />
   <link rel="stylesheet" href="./canvas/mvp-quality-gates.css" />
+  <link rel="stylesheet" href="./canvas/mvp-shortcuts.css" />
   <link rel="stylesheet" href="./canvas/mvp-mobile-tabs.css" />
+  <script type="importmap">{"imports":{"three":"/vendor/three.module.js","three/addons/":"/vendor/three/addons/"}}</script>
 </head>
 <body>
 <div id="app">
@@ -40,6 +42,7 @@
       <span id="scriptModePill" class="cost-pill" style="cursor:pointer;" title="转剧本/分镜模式：短集（默认，单集60-180s默认90s）/ 长集（一章一集300-390s，段8-15s装2-4子镜，3s一行video_prompt，@名一致性锁）">剧本：短集</span>
       <span id="stylePackPill" class="cost-pill" style="cursor:pointer;border-color:rgba(232,179,75,0.55);color:#f5c86b;" title="画风：项目级风格包，派发角色卡/场景卡/首帧/视频时实时注入；未选走默认漫剧包兜底">画风：国漫3D默认（默认）</span>
       <span id="previsPill" class="cost-pill" style="cursor:pointer;border-color:rgba(56,189,248,0.55);color:#7dd3fc;" title="预演通道：取景截图构图基准（派发恒[图1]）+预演MP4走位运镜参考，人偶不入画">预演：关</span>
+      <span id="shortcutsPill" class="cost-pill" style="cursor:pointer" title="可配置快捷键：点击改键，冲突检测，恢复默认">快捷键</span>
       <span id="studioExtrasPill" class="cost-pill" style="cursor:pointer;border-color:rgba(167,139,250,0.55);color:#c4b5fd;" title="模板实例化 / 素描故事板 / 多语种配音 SRT">模板·配音</span>
       <span id="saveIndicator" class="save-pill hide-sm">已自动保存</span>
       <span id="costPill" class="cost-pill" title="点击查看成本明细与预算">预估 $0.00</span>
@@ -612,6 +615,7 @@
   <script src="./canvas/mvp-previs.js"></script>
   <script src="./canvas/mvp-stage3d.js"></script>
   <script src="./canvas/mvp-studio-extras.js"></script>
+  <script src="./canvas/mvp-shortcuts.js"></script>
   <script src="./canvas/mvp-mobile-tabs.js"></script>
 </body>
 </html>
