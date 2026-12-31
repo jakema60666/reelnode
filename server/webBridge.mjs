@@ -46,6 +46,22 @@ import {
   compileHuobaoVideoPrompt,
   validateAtMentionBindings,
 } from '../src/core/scriptMode.js';
+import {
+  resolveDispatchStylePack,
+  injectStyleIntoPrompt,
+  validateStylePackRanges,
+  checkShotLightingAgainstPack,
+  annotateStyleStaleness,
+} from '../src/core/stylePacksAndViews.js';
+import { loadStylePacksState } from './stylePacks.mjs';
+
+function loadStyleStateSafe(dataDir, projectId) {
+  try {
+    return loadStylePacksState(dataDir, projectId);
+  } catch {
+    return null;
+  }
+}
 
 export const ALLOWED_INBOX_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm', '.wav',
@@ -1184,6 +1200,60 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     ambiguous: sanitizeAmbiguous,
   };
 
+  // 画风注入（发送时拼，不污染保存正文）：真实派发由 dispatchBridgeJob 传入
+  // styleState 恒注入；未选风格走默认漫剧包兜底 + warning。纯函数直调且未给
+  // 风格上下文时保持旧行为（无注入），避免离线编译预览被默认包改写。
+  const styleState = opts.styleState || payload.styleState || null;
+  const explicitPackId = String(payload.stylePackId || payload.packId || '').trim();
+  let styleMeta = null;
+  if (styleState || explicitPackId || opts.injectStyle === true) {
+    const resolvedStyle = resolveDispatchStylePack(styleState || {}, {
+      shotId: String(payload.shotId || payload.targetShotId || ''),
+      explicitPackId,
+    });
+    const rangeCheck = validateStylePackRanges(resolvedStyle.pack);
+    if (!rangeCheck.ok) {
+      return {
+        ok: false,
+        status: 422,
+        error: 'INVALID_STYLE_RANGE',
+        code: 'INVALID_STYLE_RANGE',
+        message: rangeCheck.errors.map((e) => e.message).join('；'),
+        errors: rangeCheck.errors,
+        finalPrompt,
+        rawPrompt,
+        sanitizeReport,
+      };
+    }
+    const hasReferences = references.length > 0
+      || (Array.isArray(payload.referenceOrder) && payload.referenceOrder.length > 0)
+      || (Array.isArray(payload.referenceImages) && payload.referenceImages.length > 0);
+    const injected = injectStyleIntoPrompt(finalPrompt, resolvedStyle.pack, {
+      kind: inferredKind,
+      hasReferences,
+    });
+    finalPrompt = injected.prompt;
+    const shotLighting = payload.shotLighting || payload.lightingValues
+      || (payload.cut && typeof payload.cut === 'object' ? payload.cut.lightingValues : null);
+    styleMeta = {
+      stylePackId: injected.stylePackId,
+      stylePackVersion: injected.stylePackVersion,
+      stylePackName: resolvedStyle.pack.name,
+      styleSource: resolvedStyle.source,
+      injectionMode: injected.mode,
+      head: injected.head,
+      tail: injected.tail,
+      negativePrompt: injected.negativePrompt,
+      avoid: injected.negativePrompt,
+      assetKind: String(payload.assetKind || payload.targetKind || inferredKind),
+      warnings: [
+        ...resolvedStyle.warnings,
+        ...checkShotLightingAgainstPack(resolvedStyle.pack, shotLighting || {}),
+      ],
+    };
+  }
+  const styleWarnings = styleMeta ? styleMeta.warnings : [];
+
   // P1-8: Tail-frame relay gate (user-only confirmation + real tail frame binding; never fabricate)
   const relayInput = payload.tailFrameRelay && typeof payload.tailFrameRelay === 'object'
     ? payload.tailFrameRelay
@@ -1422,6 +1492,11 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     tailFrameRelay: tailFrameRelayMeta,
     storyboardMode,
     storyboardSheet: storyboardSheetMeta,
+    style: styleMeta,
+    stylePackId: styleMeta ? styleMeta.stylePackId : null,
+    stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
+    negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
+    warnings: [...contractMeta.warnings, ...styleWarnings],
   };
 }
 
@@ -1625,7 +1700,10 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   const targetId = String(payload.targetId || nodeCheck.value).trim();
   const basisHash = String(payload.basisHash ?? payload.preview?.basisHash ?? '').trim();
 
-  const prepared = prepareBridgeDispatchPrompt(payload, resolved.providerId, ext, opts);
+  const prepared = prepareBridgeDispatchPrompt(payload, resolved.providerId, ext, {
+    ...opts,
+    styleState: opts.styleState || loadStyleStateSafe(dataDir, dirs.projectId) || {},
+  });
   if (!prepared.ok) {
     return prepared;
   }
@@ -1650,7 +1728,10 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     storyboardSheet,
     scriptMode,
     huobaoVideoPrompt,
+    style: styleMeta,
+    warnings: preparedWarnings,
   } = prepared;
+  const allWarnings = Array.isArray(preparedWarnings) ? preparedWarnings : contractMeta.warnings;
 
   const params = buildBridgeDispatchParams({ ext, cameraSpecs, params: payload.params });
   const inputHash = payload.inputHash
@@ -1684,7 +1765,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
         params,
         preview: {
           ...(payload.preview && typeof payload.preview === 'object' ? payload.preview : {}),
-          warnings: contractMeta.warnings,
+          warnings: allWarnings,
           contractValidation: contractMeta.contractValidation,
           negativePromptApplied: contractMeta.negativePromptApplied,
         },
@@ -1729,7 +1810,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       targetUrl: originalJob?.targetUrl || routedUrl,
       expectedFilename: originalJob?.expectedFilename || null,
       inboxDir: dirs.inboxDir,
-      warnings: contractMeta.warnings,
+      warnings: allWarnings,
       contractValidation: contractMeta.contractValidation,
       negativePromptApplied: contractMeta.negativePromptApplied,
       antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt,
@@ -1752,7 +1833,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       sanitizeReport,
       receipt: rcpt,
       diagnostics: rcpt.diagnostics,
-      warnings: contractMeta.warnings,
+      warnings: allWarnings,
       contractValidation: contractMeta.contractValidation,
     };
   }
@@ -1798,10 +1879,21 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ...(payload.externalTaskId ? { externalTaskId: maskSecrets(String(payload.externalTaskId)) } : {}),
     ...(payload.expectedSha256 ? { expectedSha256: String(payload.expectedSha256).trim().toLowerCase() } : {}),
     sanitizeReport,
+    savedPrompt: rawPrompt,
+    shotId: payload.shotId ? String(payload.shotId) : null,
+    assetKind: styleMeta ? styleMeta.assetKind : String(payload.assetKind || payload.targetKind || ''),
+    stylePackId: styleMeta ? styleMeta.stylePackId : null,
+    stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
+    stylePackName: styleMeta ? styleMeta.stylePackName : null,
+    styleSource: styleMeta ? styleMeta.styleSource : null,
+    styleInjectionMode: styleMeta ? styleMeta.injectionMode : null,
+    negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
+    avoid: styleMeta ? styleMeta.avoid : '',
+    style_changed: false,
     negativePromptApplied: contractMeta.negativePromptApplied,
     antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt || null,
     contractValidation: contractMeta.contractValidation,
-    warnings: contractMeta.warnings,
+    warnings: allWarnings,
     createdAt: new Date().toISOString(),
   };
 
@@ -1835,7 +1927,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     entityTags,
     cameraSpecs,
     expectedFilename,
-    warnings: contractMeta.warnings,
+    warnings: allWarnings,
   });
 
   return {
@@ -1867,7 +1959,11 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     negativePromptApplied: contractMeta.negativePromptApplied,
     antiSplitNegativePrompt: contractMeta.antiSplitNegativePrompt,
     contractValidation: contractMeta.contractValidation,
-    warnings: contractMeta.warnings,
+    warnings: allWarnings,
+    style: styleMeta,
+    stylePackId: styleMeta ? styleMeta.stylePackId : null,
+    stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
+    negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
   };
 }
 
@@ -1888,8 +1984,19 @@ export function listBridgeJobs(dataDir, projectId) {
     }
   }
   jobs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  // ArcReel 过期标记：与当前生效画风比对，不自动重生
+  const styleState = loadStyleStateSafe(dataDir, dirs.projectId);
+  const annotatedJobs = jobs.map((job) => {
+    const current = resolveDispatchStylePack(styleState || {}, { shotId: job.shotId || '' }).pack;
+    return annotateStyleStaleness(job, current);
+  });
+  const staleCount = annotatedJobs.filter((j) => j.style_changed).length;
   const inboxFiles = fs.readdirSync(dirs.inboxDir).filter((f) => ALLOWED_INBOX_EXTS.has(path.extname(f).toLowerCase()));
-  return { ok: true, projectId: dirs.projectId, jobs, inboxFiles };
+  return {
+    ok: true, projectId: dirs.projectId, jobs: annotatedJobs, inboxFiles,
+    staleStyleCount: staleCount,
+    currentStylePackId: resolveDispatchStylePack(styleState || {}).pack.id,
+  };
 }
 
 export function scanBridgeInbox(dataDir, store, projectId, options = {}) {
@@ -2178,6 +2285,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         const ext = String(j.expectedExt || resolved.meta.defaultExt || 'png').replace(/^\./, '').toLowerCase();
         const prepared = prepareBridgeDispatchPrompt(j, resolved.providerId, ext, {
           humanConfirmationVerified: options.humanConfirmationVerified === true,
+          styleState: loadStyleStateSafe(dataDir, projectId) || {},
         });
         if (!prepared.ok) {
           return {

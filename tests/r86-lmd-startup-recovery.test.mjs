@@ -18,6 +18,7 @@ import {
 import {
   dispatchBridgeJob,
   dispatchBridgeBatch,
+  prepareBridgeDispatchPrompt,
   scanBridgeInbox,
   loadReceiptsLedger,
   listBridgeAccounts,
@@ -327,7 +328,7 @@ test('R86 P0-3.3: webBridge deduplicates (targetId, inputHash) dispatches withou
         targetId: j.nodeId,
         inputHash: computeInputHash({
           targetId: j.nodeId,
-          prompt: j.prompt,
+          prompt: prepareBridgeDispatchPrompt(j, j.providerId, 'mp4', { styleState: {} }).finalPrompt,
           model: j.providerId,
           protocol: 'web_bridge',
           basisHash: j.basisHash,
@@ -338,7 +339,7 @@ test('R86 P0-3.3: webBridge deduplicates (targetId, inputHash) dispatches withou
         basisHash: j.basisHash,
         model: j.providerId,
         protocol: 'web_bridge',
-        prompt: j.prompt,
+        prompt: prepareBridgeDispatchPrompt(j, j.providerId, 'mp4', { styleState: {} }).finalPrompt,
       })),
     };
     const confirm = createBatchConfirmCode(spec);

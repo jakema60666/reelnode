@@ -165,7 +165,9 @@ test('C1: webBridge formatClipboardPrompt + dispatch + dispatch-batch attach ANT
     });
     assert.equal(dispSingle.ok, true);
     assert.equal(dispSingle.negativePromptApplied, false);
-    assert.equal(dispSingle.clipboardText.includes('Negative prompt:'), false);
+    // 画风负向进负向通道（单参考也带），但 anti-split 负向不带
+    assert.equal(dispSingle.clipboardText.includes('Negative prompt:'), true);
+    assert.equal(dispSingle.clipboardText.includes(ANTI_SPLIT_NEGATIVE_PROMPT), false);
 
     const batch = dispatchBridgeBatch(tmpDir, 'proj_c1', [
       {

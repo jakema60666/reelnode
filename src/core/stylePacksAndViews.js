@@ -12,14 +12,30 @@
  *      edges, and edits across view switches and shot reordering.
  */
 
-export const STYLE_PACK_CATALOG_VERSION = 1;
+export const STYLE_PACK_CATALOG_VERSION = 2;
+export const DEFAULT_STYLE_PACK_ID = 'guoman_3d_default';
+export const STYLE_TRACKS = Object.freeze([
+  Object.freeze({ id: 'manju', name: '漫剧' }),
+  Object.freeze({ id: 'live_action', name: '真人短剧' }),
+  Object.freeze({ id: 'anime', name: '日漫动画' }),
+  Object.freeze({ id: 'guofeng', name: '国风东方' }),
+  Object.freeze({ id: 'cinema', name: '电影写实' }),
+  Object.freeze({ id: 'storybook', name: '绘本插画' }),
+]);
+export const STYLE_SLOT_KEYS = Object.freeze([
+  'imagingBase', 'physique', 'tonalRange', 'colorRange', 'atmosphere', 'materialResponse', 'effectsLanguage',
+]);
+export const STYLE_SLOT_LABELS = Object.freeze({
+  imagingBase: '成像底层', physique: '形体骨相', tonalRange: '影调区间', colorRange: '色彩区间',
+  atmosphere: '空气介质', materialResponse: '材质响应', effectsLanguage: '特效语言',
+});
 export const STYLE_PACK_MARKER_PREFIX = '[[STYLE_PACK:';
 export const STYLE_PACK_MARKER_SUFFIX = ']]';
 export const STYLE_PACK_BLOCK_REGEX = /\s*\[\[STYLE_PACK:[\s\S]*?\]\]\s*/gi;
 
 const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
-export const BUILTIN_STYLE_PACKS = Object.freeze([
+const RAW_BUILTIN_STYLE_PACKS = [
   Object.freeze({
     id: 'neon_cyber_dark',
     name: '霓虹赛博暗调',
@@ -132,7 +148,124 @@ export const BUILTIN_STYLE_PACKS = Object.freeze([
     promptDesc: 'warm golden hour storybook illustration, soft watercolor wash blended with colored pencil strokes, cold-press cotton paper texture, cozy sunlit ambience, gentle nostalgic palette',
     isBuiltin: true,
   }),
-]);
+];
+
+const EXTRA_BUILTIN_STYLE_PACKS = [
+  {
+    id: 'guoman_3d_default', name: '国漫3D默认', nameEn: 'Guoman 3D Default',
+    artStyle: '国漫3D漫剧渲染', colorPalette: ['#1b2a4a', '#3e6fb0', '#e8b34b', '#c94f3d', '#f5efe4'],
+    lightingMood: '电影级三点布光 + 暖金轮廓光', texture: '细腻PBR材质、柔和景深、干净描边',
+    aspectHint: '9:16 / 16:9',
+    negativePrompt: 'flat 2D sketch, western comic ink, uncanny valley, muddy colors, extra fingers, watermark text',
+    promptTag: 'guoman-3d-default',
+    promptDesc: 'Chinese 3D animated drama (guoman) render, cinematic three-point lighting, warm golden rim light, clean stylized characters with refined facial features, rich PBR materials, soft depth of field',
+    isBuiltin: true,
+  },
+  {
+    id: 'guoman_2d_handdrawn', name: '国漫2D手绘', nameEn: 'Guoman 2D Hand-drawn',
+    artStyle: '国漫2D手绘动画', colorPalette: ['#243447', '#5b8e7d', '#f2c14e', '#d96c47', '#faf3e3'],
+    lightingMood: '清透天光 + 柔和赛璐璐阴影', texture: '手绘线条、平涂加渐变、纸感颗粒',
+    aspectHint: '9:16 / 16:9',
+    negativePrompt: '3D CGI plastic, photoreal skin, western comic ink, oversaturated neon, watermark text',
+    promptTag: 'guoman-2d-handdrawn',
+    promptDesc: 'Chinese 2D hand-drawn animated drama, clean line art, cel shading with soft gradients, luminous daylight, delicate paper grain',
+    isBuiltin: true,
+  },
+  {
+    id: 'hanman_polished', name: '韩漫精修厚涂', nameEn: 'Hanman Polished Painting',
+    artStyle: '韩漫精修厚涂', colorPalette: ['#2a2135', '#7a5c9e', '#e8a2bf', '#f6d8c3', '#fdf6ec'],
+    lightingMood: '柔焦逆光 + 珍珠高光', texture: '厚涂笔触、精修面部、发丝高光',
+    aspectHint: '9:16',
+    negativePrompt: 'rough sketch, flat colors, distorted hands, dull skin, watermark text',
+    promptTag: 'hanman-polished',
+    promptDesc: 'Korean webtoon polished thick-painting style, refined beautiful faces, glossy hair highlights, soft backlight with pearl glow, romantic vertical composition',
+    isBuiltin: true,
+  },
+  {
+    id: 'manju_3d_dark_cinematic', name: '漫剧3D暗黑电影', nameEn: 'Manju 3D Dark Cinematic',
+    artStyle: '暗黑系3D漫剧电影渲染', colorPalette: ['#0d1117', '#27364a', '#8a3324', '#c9a227', '#e6e1d3'],
+    lightingMood: '低调硬光 + 血色点缀光', texture: '体积雾、粗粝金属、深邃暗部',
+    aspectHint: '9:16 / 2.39:1',
+    negativePrompt: 'bright pastel, cute chibi, flat lighting, cheerful colors, watermark text',
+    promptTag: 'manju-3d-dark',
+    promptDesc: 'dark cinematic 3D animated drama, low-key hard lighting, volumetric fog, deep shadows with crimson accent light, gritty metal textures',
+    isBuiltin: true,
+  },
+  {
+    id: 'zhenren_short_drama', name: '真人短剧写实', nameEn: 'Live-action Short Drama',
+    artStyle: '真人短剧影视写实', colorPalette: ['#232323', '#5a4a3a', '#b08968', '#d9c7a7', '#f4efe6'],
+    lightingMood: '自然窗光 + 影视柔光箱', texture: '真实肤质、浅景深、轻微胶片感',
+    aspectHint: '9:16',
+    negativePrompt: 'anime, cartoon, CGI render, beauty filter plastic skin, watermark text',
+    promptTag: 'live-action-short-drama',
+    promptDesc: 'photorealistic live-action vertical short drama, natural window light with softbox fill, real skin texture, shallow depth of field, subtle film feel',
+    isBuiltin: true,
+  },
+  {
+    id: 'guofeng_25d', name: '国风2.5D', nameEn: 'Guofeng 2.5D',
+    artStyle: '国风2.5D动画', colorPalette: ['#1f2a2e', '#3f6b5c', '#c8a24a', '#a63d40', '#efe6d0'],
+    lightingMood: '云雾天光 + 金箔点光', texture: '工笔勾线叠2.5D体积、矿物颜料',
+    aspectHint: '9:16 / 16:9',
+    negativePrompt: 'western fantasy armor, neon cyber, photoreal, flat vector, watermark text',
+    promptTag: 'guofeng-25d',
+    promptDesc: 'Chinese guofeng 2.5D animation, gongbi line work over soft volumetric shading, mineral pigment palette, misty skylight with gold-leaf accents',
+    isBuiltin: true,
+  },
+];
+
+// laoli 影调卡结构: 六赛道 + 7 槽位 + 可解析区间
+// ranges: lightRatio 为 1:N 的 N 区间; colorTempK 开尔文; saturation 0..1
+const STYLE_CARD_ENRICHMENT = {
+  guoman_3d_default: ['manju', ['国漫3D引擎渲染，电影级布光', '修长比例，精致五官，清晰骨相', '中高调，暗部保留细节', '暖金主调，青蓝环境色', '轻薄体积光，尘埃微粒', 'PBR织物与金属，次表面散射肤感', '金色粒子与光晕点缀'], [3, 5, 4200, 6000, 0.45, 0.75]],
+  guoman_2d_handdrawn: ['manju', ['2D手绘赛璐璐', '清秀比例，线条干净', '高调明亮', '清透自然色', '通透空气，云影流动', '平涂加纸感颗粒', '手绘速度线与花瓣'], [2, 4, 5000, 6500, 0.4, 0.7]],
+  hanman_polished: ['manju', ['韩漫厚涂精修', '精致小脸，长睫高光眼', '柔高中调', '粉紫珍珠色', '柔焦光晕', '厚涂笔触与发丝高光', '星芒与花瓣粒子'], [2, 3.5, 4500, 5800, 0.35, 0.65]],
+  manju_3d_dark_cinematic: ['manju', ['暗黑3D电影渲染', '锋利骨相，压迫感体态', '低调深暗', '冷灰加血色点缀', '浓雾体积光', '粗粝金属与湿石', '火星与血雾'], [5, 9, 3200, 4800, 0.25, 0.55]],
+  pixar_3d_render: ['manju', ['风格化3D动画渲染', '圆润可爱比例', '明亮高调', '糖果色高饱和', '清澈柔光空气', '绒毛织物与圆润材质', '柔和光斑'], [2, 3.5, 4800, 6200, 0.55, 0.85]],
+  zhenren_short_drama: ['live_action', ['真人影视摄影', '真实人体比例与肤质', '自然中调', '肤色优先的自然色', '真实空气透视', '真实织物与皮肤', '无特效，实景光影'], [2, 4, 4000, 5600, 0.3, 0.6]],
+  gritty_realism_noir: ['live_action', ['写实犯罪摄影', '真实骨相，疲惫感', '低调阴沉', '去饱和灰蓝', '阴天压抑空气', '自然肤质与粗糙表面', '无特效'], [4, 8, 3800, 5200, 0.15, 0.4]],
+  shinkai_clear_anime: ['anime', ['日系剧场版动画', '清秀少年比例', '通透高调', '天蓝到琥珀渐变', '积雨云与光尘', '锐利赛璐璐边缘', '丁达尔光束'], [2, 4, 5200, 6800, 0.5, 0.8]],
+  ink_gongbi_china: ['guofeng', ['工笔重彩水墨动画', '宋代人物比例，含蓄骨相', '留白中调', '矿物颜料低饱和', '薄雾散射', '宣纸纤维与墨色干湿', '墨晕与飞白'], [1.5, 3, 4500, 6000, 0.2, 0.45]],
+  guofeng_25d: ['guofeng', ['国风2.5D动画', '东方骨相，衣纹飘逸', '中调云雾', '青绿金朱矿物色', '云雾天光', '工笔勾线叠体积', '金箔与云纹粒子'], [2.5, 4.5, 4400, 5800, 0.35, 0.65]],
+  neon_cyber_dark: ['cinema', ['赛博朋克写实电影', '硬朗骨相，义体线条', '暗夜低调高反差', '青品霓虹', '雨雾颗粒', '湿沥青与金属反光', '霓虹光晕与雨丝'], [5, 10, 3000, 6500, 0.55, 0.9]],
+  retro_hk_film: ['cinema', ['35mm胶片摄影', '年代感真实比例', '暖暗中低调', '琥珀加墨绿', '烟雾与光晕', '柯达粗颗粒', '慢门拖影'], [3, 6, 2800, 4200, 0.35, 0.65]],
+  bw_noir_detective: ['cinema', ['黑白银盐摄影', '雕塑感骨相', '极端高反差', '纯黑白灰阶', '烟雾光束', '银盐颗粒', '百叶窗条纹影'], [6, 12, 3200, 5600, 0, 0.05]],
+  warm_gold_storybook: ['storybook', ['水彩彩铅插画', '柔和圆润比例', '黄金时刻高调', '暖金奶油色', '午后暖阳漫射', '水彩纸纹与铅笔触', '光尘与花瓣'], [1.5, 3, 3500, 5000, 0.4, 0.7]],
+};
+
+function enrichStylePack(pack) {
+  const meta = STYLE_CARD_ENRICHMENT[pack.id];
+  const track = meta ? meta[0] : (pack.track || 'manju');
+  const slotValues = meta ? meta[1] : STYLE_SLOT_KEYS.map(() => '');
+  const r = meta ? meta[2] : [2, 5, 4000, 6000, 0.3, 0.7];
+  const slots = {};
+  STYLE_SLOT_KEYS.forEach((key, i) => {
+    slots[key] = (pack.slots && pack.slots[key]) || slotValues[i] || '';
+  });
+  const ranges = pack.ranges && typeof pack.ranges === 'object' ? pack.ranges : {
+    lightRatio: [r[0], r[1]], colorTempK: [r[2], r[3]], saturation: [r[4], r[5]],
+  };
+  return Object.freeze({
+    ...pack,
+    track,
+    version: Number(pack.version) > 0 ? Number(pack.version) : 1,
+    slots: Object.freeze(slots),
+    ranges: Object.freeze({
+      lightRatio: Object.freeze([...ranges.lightRatio]),
+      colorTempK: Object.freeze([...ranges.colorTempK]),
+      saturation: Object.freeze([...ranges.saturation]),
+    }),
+    thumbnail: pack.thumbnail || null,
+    palettePreview: Object.freeze([...(pack.colorPalette || [])]),
+  });
+}
+
+export const BUILTIN_STYLE_PACKS = Object.freeze(
+  [...RAW_BUILTIN_STYLE_PACKS, ...EXTRA_BUILTIN_STYLE_PACKS].map(enrichStylePack),
+);
+
+export function getDefaultStylePack(customPacks = []) {
+  return getStylePackById(DEFAULT_STYLE_PACK_ID, customPacks) || BUILTIN_STYLE_PACKS[0];
+}
 
 export function sanitizeId(raw, fallback = 'item') {
   const s = String(raw || '')
@@ -221,6 +354,20 @@ export function validateStylePackInput(input = {}, existingCustomPacks = []) {
   const promptDesc = String(input.promptDesc || '').trim()
     || `${artStyle}, palette ${colorPalette.join('/')}, lighting: ${lightingMood}, texture: ${texture}`;
 
+  const track = STYLE_TRACKS.some((t) => t.id === input.track) ? input.track : 'manju';
+  const slots = {};
+  for (const key of STYLE_SLOT_KEYS) {
+    slots[key] = String((input.slots && input.slots[key]) || '').trim();
+  }
+  if (!slots.imagingBase) slots.imagingBase = artStyle;
+  if (!slots.tonalRange) slots.tonalRange = lightingMood;
+  if (!slots.materialResponse) slots.materialResponse = texture;
+  const ranges = normalizeStyleRanges(input.ranges);
+  const rangeCheck = validateStylePackRanges({ ranges });
+  if (!rangeCheck.ok) {
+    return { ok: false, error: rangeCheck.errors[0].message, code: 'INVALID_STYLE_RANGE', errors: rangeCheck.errors };
+  }
+  const prevSame = (Array.isArray(existingCustomPacks) ? existingCustomPacks : []).find((x) => x.id === id);
   const pack = {
     id,
     name,
@@ -233,6 +380,12 @@ export function validateStylePackInput(input = {}, existingCustomPacks = []) {
     negativePrompt,
     promptTag,
     promptDesc,
+    track,
+    slots,
+    ranges,
+    version: prevSame ? (Number(prevSame.version) || 1) + 1 : (Number(input.version) > 0 ? Number(input.version) : 1),
+    thumbnail: typeof input.thumbnail === 'string' && input.thumbnail ? input.thumbnail : null,
+    palettePreview: [...colorPalette],
     isBuiltin: false,
     createdAt: input.createdAt || new Date().toISOString(),
   };
@@ -333,6 +486,12 @@ export function normalizeStylePacksState(raw = {}, projectId = 'default') {
           negativePrompt: String(p.negativePrompt || ''),
           promptTag: String(p.promptTag || p.id),
           promptDesc: String(p.promptDesc || ''),
+          track: STYLE_TRACKS.some((t) => t.id === p.track) ? p.track : 'manju',
+          slots: Object.fromEntries(STYLE_SLOT_KEYS.map((k) => [k, String((p.slots && p.slots[k]) || '')])),
+          ranges: normalizeStyleRanges(p.ranges),
+          version: Number(p.version) > 0 ? Number(p.version) : 1,
+          thumbnail: typeof p.thumbnail === 'string' && p.thumbnail ? p.thumbnail : null,
+          palettePreview: Array.isArray(p.colorPalette) ? p.colorPalette.map(String) : [],
           isBuiltin: false,
           createdAt: p.createdAt || null,
         }))
@@ -346,9 +505,9 @@ export function normalizeStylePacksState(raw = {}, projectId = 'default') {
         shotId: String(v.shotId || k),
         stylePackId: v.stylePackId ? String(v.stylePackId) : null,
         stylePackName: v.stylePackName ? String(v.stylePackName) : null,
-        basePrompt: String(v.basePrompt || ''),
-        fragment: String(v.fragment || ''),
-        composedPrompt: String(v.composedPrompt || ''),
+        basePrompt: stripStyleInjection(String(v.basePrompt || '')),
+        fragment: '',
+        composedPrompt: stripStyleInjection(String(v.basePrompt || v.composedPrompt || '')),
         updatedAt: v.updatedAt || null,
       };
     }
@@ -363,7 +522,7 @@ export function normalizeStylePacksState(raw = {}, projectId = 'default') {
     projectId: base.projectId,
     customPacks,
     projectStylePackId: raw.projectStylePackId ? String(raw.projectStylePackId) : null,
-    projectComposedPrompt: String(raw.projectComposedPrompt || ''),
+    projectComposedPrompt: stripStyleInjection(String(raw.projectComposedPrompt || '')),
     shotOverrides,
     viewOrder,
     updatedAt: raw.updatedAt || null,
@@ -394,7 +553,8 @@ export function applyStylePackToProject(state, packId, basePrompt = '') {
   const next = {
     ...cur,
     projectStylePackId: pack.id,
-    projectComposedPrompt: composed.composedPrompt,
+    // 发送时拼（ArcReel 口径）：保存正文只留干净 base，注入块只进派发 payload
+    projectComposedPrompt: composed.basePrompt,
     updatedAt: now,
   };
   return {
@@ -426,9 +586,10 @@ export function applyStylePackToShot(state, shotId, packId, basePrompt = '') {
     shotId: sid,
     stylePackId: pack.id,
     stylePackName: pack.name,
+    stylePackVersion: pack.version || 1,
     basePrompt: composed.basePrompt,
-    fragment: composed.fragment,
-    composedPrompt: composed.composedPrompt,
+    fragment: '',
+    composedPrompt: composed.basePrompt,
     updatedAt: now,
   };
   const next = {
@@ -699,4 +860,243 @@ export function applyStoryboardEditToProject(project = {}, shotId, patch = {}) {
   const nextProject = { ...project, nodes, edges };
   if (shots) nextProject.shots = shots;
   return { ok: true, project: nextProject };
+}
+
+/* ------------------------------------------------------------------ */
+/* laoli 影调卡区间 gate + LMD 注入 + ArcReel 过期标记                  */
+/* 口径：包区间非法 = error（建包/派发前拦）；镜级光影越界 = warning。 */
+/* ------------------------------------------------------------------ */
+
+export const DEFAULT_STYLE_RANGES = Object.freeze({
+  lightRatio: Object.freeze([2, 5]),
+  colorTempK: Object.freeze([4000, 6000]),
+  saturation: Object.freeze([0.3, 0.7]),
+});
+
+function toRangePair(value, fallback) {
+  if (Array.isArray(value) && value.length >= 2) {
+    const a = Number(value[0]);
+    const b = Number(value[1]);
+    if (Number.isFinite(a) && Number.isFinite(b)) return [a, b];
+    return [NaN, NaN];
+  }
+  if (value && typeof value === 'object') {
+    const a = Number(value.min);
+    const b = Number(value.max);
+    if (Number.isFinite(a) && Number.isFinite(b)) return [a, b];
+    return [NaN, NaN];
+  }
+  if (value === undefined || value === null) return [...fallback];
+  return [NaN, NaN];
+}
+
+export function normalizeStyleRanges(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    lightRatio: toRangePair(src.lightRatio, DEFAULT_STYLE_RANGES.lightRatio),
+    colorTempK: toRangePair(src.colorTempK, DEFAULT_STYLE_RANGES.colorTempK),
+    saturation: toRangePair(src.saturation, DEFAULT_STYLE_RANGES.saturation),
+  };
+}
+
+export function validateStylePackRanges(pack) {
+  const ranges = normalizeStyleRanges(pack && pack.ranges);
+  const errors = [];
+  const check = (key, label, lo, hi) => {
+    const [min, max] = ranges[key];
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      errors.push({ code: 'INVALID_STYLE_RANGE', field: key, message: `${label}区间不可解析: ${JSON.stringify(ranges[key])}` });
+    } else if (min > max) {
+      errors.push({ code: 'INVALID_STYLE_RANGE', field: key, message: `${label}区间下限大于上限: [${min}, ${max}]` });
+    } else if (min < lo || max > hi) {
+      errors.push({ code: 'INVALID_STYLE_RANGE', field: key, message: `${label}区间超出合法域 [${lo}, ${hi}]: [${min}, ${max}]` });
+    }
+  };
+  check('lightRatio', '光比(1:N)', 1, 32);
+  check('colorTempK', '色温(K)', 1000, 12000);
+  check('saturation', '饱和度', 0, 1);
+  return { ok: errors.length === 0, errors, ranges };
+}
+
+/** 解析镜级光影值："1:4" / 4 / "5500K" / "60%" / 0.6 */
+export function parseLightingValue(field, value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const text = String(value).trim();
+  if (field === 'lightRatio') {
+    const m = text.match(/^1\s*[:：]\s*([\d.]+)$/);
+    if (m) return Number(m[1]);
+  }
+  if (field === 'saturation' && text.endsWith('%')) {
+    const n = Number(text.slice(0, -1));
+    return Number.isFinite(n) ? n / 100 : null;
+  }
+  const n = Number(text.replace(/[kK]$/, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 镜级光影 vs 包区间：越界 warning（不阻断派发，提示调回区间内） */
+export function checkShotLightingAgainstPack(pack, shotLighting = {}) {
+  const warnings = [];
+  if (!pack || !shotLighting || typeof shotLighting !== 'object') return warnings;
+  const ranges = normalizeStyleRanges(pack.ranges);
+  const labels = { lightRatio: '光比', colorTempK: '色温', saturation: '饱和度' };
+  const fmt = (field, v) => (field === 'lightRatio' ? `1:${v}` : field === 'colorTempK' ? `${v}K` : String(v));
+  for (const field of Object.keys(labels)) {
+    const raw = shotLighting[field];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const value = parseLightingValue(field, raw);
+    if (value === null) {
+      warnings.push({
+        code: 'STYLE_LIGHTING_UNPARSEABLE', level: 'warning', field,
+        message: `镜级${labels[field]}不可解析（${String(raw)}），无法与画风包「${pack.name}」区间校验`,
+      });
+      continue;
+    }
+    const [min, max] = ranges[field];
+    if (value < min || value > max) {
+      warnings.push({
+        code: 'STYLE_LIGHTING_OUT_OF_RANGE', level: 'warning', field, value, range: [min, max],
+        message: `镜级${labels[field]} ${fmt(field, value)} 超出画风包「${pack.name}」区间 [${fmt(field, min)}, ${fmt(field, max)}]`,
+      });
+    }
+  }
+  return warnings;
+}
+
+/**
+ * 派发用风格解析：显式 > 单镜覆盖 > 项目 > 默认漫剧包兜底。
+ * 未选时不裸奔：默认包注入 + STYLE_PACK_NOT_SELECTED warning 注明兜底。
+ */
+export function resolveDispatchStylePack(state, { shotId = '', explicitPackId = '' } = {}) {
+  const cur = normalizeStylePacksState(state || {}, state?.projectId);
+  const warnings = [];
+  if (explicitPackId) {
+    const pack = getStylePackById(explicitPackId, cur.customPacks);
+    if (pack) return { pack, source: 'explicit', warnings };
+    warnings.push({
+      code: 'STYLE_PACK_NOT_FOUND', level: 'warning',
+      message: `指定的画风包不存在（${explicitPackId}），已回退项目/默认画风`,
+    });
+  }
+  const effective = resolveEffectiveStylePack(cur, shotId);
+  if (effective.pack) return { pack: effective.pack, source: effective.source, warnings };
+  const fallback = getDefaultStylePack(cur.customPacks);
+  warnings.push({
+    code: 'STYLE_PACK_NOT_SELECTED', level: 'warning',
+    message: `未选择画风包，已用默认漫剧包「${fallback.name}」兜底注入；请在顶栏「画风」选择`,
+    fallbackPackId: fallback.id,
+  });
+  return { pack: fallback, source: 'default', warnings };
+}
+
+function formatRangesText(pack) {
+  const r = normalizeStyleRanges(pack.ranges);
+  return `光比1:${r.lightRatio[0]}–1:${r.lightRatio[1]}，色温${r.colorTempK[0]}–${r.colorTempK[1]}K，饱和度${r.saturation[0]}–${r.saturation[1]}`;
+}
+
+/**
+ * LMD 式自然语言画风块。视频带参考图只带短锚（Toonflow 口径），
+ * 无参考/图片类（角色卡/场景卡/首帧）带全文。negativePrompt 独立通道返回。
+ */
+export function buildStyleInjection(pack, { kind = 'image', hasReferences = false } = {}) {
+  if (!pack) return { head: '', tail: '', anchor: '', negativePrompt: '', mode: 'none' };
+  const palette = (pack.colorPalette || []).join('/');
+  const anchor = `【画风锚】${pack.name} · ${pack.artStyle}${palette ? ` · 色板${palette}` : ''}`;
+  const negativePrompt = String(pack.negativePrompt || '').trim();
+  if (kind === 'video' && hasReferences) {
+    return {
+      head: `${anchor}（参考图已带画风，文字只作短锚）`,
+      tail: `【画风重申】保持「${pack.name}」画风与参考图一致，不漂移。`,
+      anchor, negativePrompt, mode: 'short_anchor',
+    };
+  }
+  const slotText = STYLE_SLOT_KEYS
+    .map((key) => (pack.slots && pack.slots[key] ? `${STYLE_SLOT_LABELS[key]}：${pack.slots[key]}` : ''))
+    .filter(Boolean)
+    .join('；');
+  const head = `【画风·最高优先级】${pack.name}：${pack.promptDesc || pack.artStyle}。`
+    + (slotText ? `${slotText}。` : '')
+    + `区间：${formatRangesText(pack)}${palette ? `；色板${palette}` : ''}。`;
+  const tail = `【画风重申】全程保持「${pack.name}」画风（${pack.artStyle}），色板、光影与材质不漂移。`;
+  return { head, tail, anchor, negativePrompt, mode: 'full' };
+}
+
+/** 剥掉已注入的画风块/标记，恢复干净保存正文（幂等重注入与落盘清洗共用） */
+export function stripStyleInjection(prompt = '') {
+  const raw = String(prompt ?? '');
+  const hadInjection = /【画风·最高优先级】|【画风锚】|【画风重申】/.test(raw);
+  let text = stripStylePackBlock(raw);
+  text = text
+    .replace(/【画风·最高优先级】[^\n]*\n?/g, '')
+    .replace(/【画风锚】[^\n]*\n?/g, '')
+    .replace(/\n?【画风重申】[^\n]*/g, '');
+  if (hadInjection) {
+    text = text.replace(/\nNegative prompt:[^\n]*$/m, '');
+  }
+  return text.trim();
+}
+
+/**
+ * 发送时拼：head 置顶 + 正文 + tail 重申 + negativePrompt 进负向通道。
+ * 返回的 prompt 只进派发 payload；调用方保存的正文保持 strip 后的干净版。
+ */
+export function injectStyleIntoPrompt(prompt = '', pack, opts = {}) {
+  const body = stripStyleInjection(prompt);
+  const injection = buildStyleInjection(pack, opts);
+  if (!pack) {
+    return { prompt: body, body, ...injection, stylePackId: null, stylePackVersion: null };
+  }
+  let composed = [injection.head, body, injection.tail].filter(Boolean).join('\n');
+  if (injection.negativePrompt && !composed.includes(injection.negativePrompt)) {
+    if (/^Negative prompt:/m.test(composed)) {
+      composed = composed.replace(/^Negative prompt:.*$/m, (line) => `${line}, ${injection.negativePrompt}`);
+    } else {
+      composed = `${composed}\nNegative prompt: ${injection.negativePrompt}`;
+    }
+  }
+  return {
+    prompt: composed,
+    body,
+    ...injection,
+    stylePackId: pack.id,
+    stylePackVersion: pack.version || 1,
+  };
+}
+
+/**
+ * ArcReel 式过期标记：产物/派发记录带 stylePackId+版本，与当前生效包比对，
+ * 不一致标 style_changed 提示重生；不自动重生、不静默复用。
+ */
+export function annotateStyleStaleness(artifact, currentPack) {
+  const recordedId = artifact && artifact.stylePackId ? String(artifact.stylePackId) : null;
+  const recordedVersion = artifact && Number(artifact.stylePackVersion) > 0
+    ? Number(artifact.stylePackVersion) : null;
+  const currentId = currentPack ? currentPack.id : null;
+  const currentVersion = currentPack ? (currentPack.version || 1) : null;
+  let styleChanged = false;
+  let reason = null;
+  if (!recordedId) {
+    styleChanged = true;
+    reason = '产物未记录生成时画风（旧产物），无法确认与当前画风一致';
+  } else if (recordedId !== currentId) {
+    styleChanged = true;
+    reason = `生成时画风 ${recordedId} 与当前画风 ${currentId} 不一致`;
+  } else if (recordedVersion !== null && currentVersion !== null && recordedVersion !== currentVersion) {
+    styleChanged = true;
+    reason = `画风包版本已更新（v${recordedVersion} → v${currentVersion}）`;
+  }
+  return {
+    ...artifact,
+    style_changed: styleChanged,
+    styleStaleReason: reason,
+    needsRegeneration: styleChanged,
+    autoRegenerate: false,
+    currentStylePackId: currentId,
+    currentStylePackVersion: currentVersion,
+  };
+}
+
+export function annotateStyleStalenessList(artifacts = [], currentPack) {
+  return (Array.isArray(artifacts) ? artifacts : []).map((a) => annotateStyleStaleness(a, currentPack));
 }

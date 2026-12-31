@@ -8,7 +8,7 @@
   const LS_KEY = 'reelnode_q5_style_packs_v1';
   const STYLE_PACK_BLOCK_REGEX = /\s*\[\[STYLE_PACK:[\s\S]*?\]\]\s*/gi;
 
-  const BUILTIN_STYLE_PACKS = [
+  let BUILTIN_STYLE_PACKS = [
     {
       id: 'neon_cyber_dark',
       name: '霓虹赛博暗调',
@@ -138,7 +138,30 @@
       '雨夜高架桥下霓虹倒映, [[IDENTITY_LOCK: 左眼泪痣; 利落短发]], [[OUTFIT: 黑色风衣 v1]], [[LIGHTING: key=rembrandt_left; rim=cyan_back]]',
     statusMsg: '',
     statusIsError: false,
+    staleStyleCount: 0,
+    defaultStylePackId: 'guoman_3d_default',
   };
+
+  function updateStylePill() {
+    const pill = document.getElementById('stylePackPill');
+    if (!pill) return;
+    const pack = getPackById(q5.projectStylePackId) || getPackById(q5.defaultStylePackId);
+    const isDefault = !q5.projectStylePackId;
+    let label = `画风：${pack ? pack.name : '国漫3D默认'}${isDefault ? '（默认）' : ''}`;
+    if (q5.staleStyleCount > 0) label += ` · ⚠${q5.staleStyleCount}个产物画风已过期`;
+    pill.textContent = label;
+    pill.title = q5.staleStyleCount > 0
+      ? '换画风后旧产物已标 style_changed 过期，点开选择是否重生（不自动重生）'
+      : '画风：项目级风格包，派发时实时注入；未选走默认漫剧包兜底';
+  }
+
+  async function refreshStaleStyleCount() {
+    try {
+      const data = await apiJson(`/api/bridge/jobs?projectId=${encodeURIComponent(q5.projectId)}`);
+      if (data && data.ok) q5.staleStyleCount = Number(data.staleStyleCount) || 0;
+    } catch (_) {}
+    updateStylePill();
+  }
 
   function esc(str) {
     return String(str ?? '')
@@ -418,16 +441,21 @@
       const data = await apiJson(`/api/style-packs/state?projectId=${encodeURIComponent(q5.projectId)}`);
       if (data && data.ok) {
         q5.offlineMode = false;
+        if (Array.isArray(data.builtinPacks) && data.builtinPacks.length) BUILTIN_STYLE_PACKS = data.builtinPacks;
+        if (data.defaultStylePackId) q5.defaultStylePackId = data.defaultStylePackId;
         if (Array.isArray(data.customPacks)) q5.customPacks = data.customPacks;
         q5.projectStylePackId = data.projectStylePackId || null;
         if (data.shotOverrides && typeof data.shotOverrides === 'object') q5.shotOverrides = data.shotOverrides;
         if (Array.isArray(data.viewOrder)) q5.viewOrder = data.viewOrder;
         saveLocalStore();
+        updateStylePill();
+        refreshStaleStyleCount();
         return;
       }
     } catch (_) {
       q5.offlineMode = true;
       loadLocalStore();
+      updateStylePill();
     }
   }
 
@@ -610,7 +638,9 @@
         q5.offlineMode = true;
       }
     }
-    setStatus(`已将「${pack.name}」应用到整个项目`);
+    setStatus(`已将「${pack.name}」应用到整个项目，旧产物将标画风过期（不自动重生）`);
+    updateStylePill();
+    refreshStaleStyleCount();
     if (q5.viewMode === 'storyboard') renderStoryboardView();
     renderStylePacksModal();
   }
@@ -687,7 +717,9 @@
           q5.offlineMode = true;
         }
       }
-      setStatus('已清除项目级风格预设包');
+      setStatus('已清除项目级风格预设包，派发将用默认漫剧包兜底');
+      updateStylePill();
+      refreshStaleStyleCount();
     }
     if (q5.viewMode === 'storyboard') renderStoryboardView();
     renderStylePacksModal();
@@ -780,19 +812,30 @@
         const isProj = q5.projectStylePackId === p.id;
         const isShot = q5.selectedShotId && q5.shotOverrides[q5.selectedShotId]?.stylePackId === p.id;
         const swatch = (p.colorPalette || []).map((c) => `<span style="background:${esc(c)}"></span>`).join('');
+        const pal = p.colorPalette || ['#1e293b', '#334155', '#38bdf8'];
+        const thumbBg = p.thumbnail
+          ? `background-image:url(${esc(p.thumbnail)})`
+          : `background:linear-gradient(135deg, ${esc(pal[0])} 0%, ${esc(pal[1] || pal[0])} 55%, ${esc(pal[2] || pal[0])} 100%)`;
+        const rangeText = p.ranges
+          ? `光比1:${p.ranges.lightRatio[0]}–1:${p.ranges.lightRatio[1]} · 色温${p.ranges.colorTempK[0]}–${p.ranges.colorTempK[1]}K · 饱和${p.ranges.saturation[0]}–${p.ranges.saturation[1]}`
+          : '';
         return `
           <div class="sp-pack-card${isProj ? ' is-project-active' : ''}${isShot ? ' is-shot-active' : ''}" data-pack-id="${esc(p.id)}">
+            <div class="sp-pack-thumb" style="${thumbBg}" aria-hidden="true"><span>${esc(p.name)}</span></div>
             <div class="sp-swatch-strip">${swatch}</div>
             <div class="sp-pack-content">
               <div class="sp-pack-name-row">
                 <span class="sp-pack-name">${esc(p.name)}</span>
                 <span class="sp-pack-tag${p.isBuiltin ? '' : ' is-custom'}">${p.isBuiltin ? '内置' : '自定义'}</span>
+                ${p.track ? `<span class="sp-pack-tag">${esc(p.track)}</span>` : ''}
+                ${p.id === q5.defaultStylePackId ? '<span class="sp-pack-tag is-active">默认兜底</span>' : ''}
               </div>
               <div class="sp-pack-meta">
                 <div><strong>画风：</strong>${esc(p.artStyle)}</div>
                 <div><strong>光影：</strong>${esc(p.lightingMood)}</div>
                 <div><strong>质感：</strong>${esc(p.texture)}</div>
                 <div><strong>画幅：</strong>${esc(p.aspectHint)}</div>
+                ${rangeText ? `<div><strong>区间：</strong>${esc(rangeText)}</div>` : ''}
               </div>
               ${isProj ? '<span class="sp-pack-tag is-active">项目当前生效</span>' : ''}
               ${isShot ? '<span class="sp-pack-tag is-active">当前分镜覆盖</span>' : ''}
@@ -819,6 +862,7 @@
             <button type="button" class="node-icon-btn" id="btnCloseStylePacks" aria-label="关闭">✕</button>
           </div>
         </div>
+        ${q5.staleStyleCount > 0 ? `<div class="sp-stale-banner">⚠ ${q5.staleStyleCount} 个已派发产物画风已过期（style_changed）：换画风后旧产物不静默复用，请选择性重生，系统不会自动重生。</div>` : ''}
         <div class="sp-body">
           <div class="sp-col">
             <div class="sp-section-head">
@@ -846,6 +890,10 @@
               <div class="sp-field">
                 <label>合并后最终提示词（${eff.pack ? `当前生效：${esc(eff.pack.name)}` : '未应用风格包'}）</label>
                 <div class="sp-preview-box" id="spComposedPreview">${esc(composedPreview)}</div>
+              </div>
+              <div class="sp-field">
+                <label>派发注入预览（发送时拼，保存正文不含注入块）</label>
+                <div class="sp-preview-box" id="spInjectionPreview">${esc(eff.pack ? `【画风·最高优先级】${eff.pack.name}：${eff.pack.promptDesc || eff.pack.artStyle}。\n${stripStylePackBlock(q5.previewBasePrompt)}\n【画风重申】全程保持「${eff.pack.name}」画风不漂移。\nNegative prompt: ${eff.pack.negativePrompt || ''}` : '未选画风：派发时用默认漫剧包兜底并 warning')}</div>
               </div>
               <div class="sp-status-msg${q5.statusIsError ? ' is-error' : ''}" id="spStatusMsg">${esc(q5.statusMsg)}</div>
             </div>
@@ -948,6 +996,8 @@
     const btnC = document.getElementById('btnViewCanvas');
     const btnS = document.getElementById('btnViewStoryboard');
     const btnSP = document.getElementById('btnStylePacks');
+    const stylePill = document.getElementById('stylePackPill');
+    if (stylePill) stylePill.addEventListener('click', openStylePacksModal);
     const modal = document.getElementById('stylePacksModal');
 
     if (btnC) btnC.addEventListener('click', () => setViewMode('canvas'));
@@ -959,6 +1009,8 @@
       });
     }
     loadLocalStore();
+    updateStylePill();
+    syncFromBackend();
     window.ReelNodeQ5 = {
       setViewMode,
       openStylePacksModal,
@@ -969,7 +1021,10 @@
         customPacksCount: q5.customPacks.length,
         viewOrder: q5.viewOrder.slice(),
         offlineMode: q5.offlineMode,
+        staleStyleCount: q5.staleStyleCount,
+        builtinCount: BUILTIN_STYLE_PACKS.length,
       }),
+      updateStylePill,
       BUILTIN_STYLE_PACKS,
     };
   }

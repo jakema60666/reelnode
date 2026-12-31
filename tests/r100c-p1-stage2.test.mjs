@@ -15,6 +15,7 @@ import {
   resolveCharacterLock,
   validateImagePromptLocks,
 } from '../src/core/imagePromptLock.js';
+import { stripStyleInjection } from '../src/core/stylePacksAndViews.js';
 import {
   stripCharacterNames,
   compileSeedance,
@@ -268,7 +269,8 @@ test('P1-4: sanitizer boundary matching prevents false-positive stripping, keeps
     assert.equal(dReport.sanitizeReport.mode, 'report_only');
     assert.equal(dReport.sanitizeReport.applied, false);
     assert.equal(dReport.sanitizeReport.wouldChange, true);
-    assert.equal(dReport.finalPrompt, rawPrompt, 'report_only must NOT silently mutate user prompt');
+    assert.equal(stripStyleInjection(dReport.finalPrompt), rawPrompt, 'report_only must NOT silently mutate user prompt (style injection is dispatch-only)');
+    assert.match(dReport.finalPrompt, /【画风·最高优先级】/);
     assert.ok(dReport.sanitizeReport.removed.length > 0);
     assert.ok(dReport.sanitizeReport.ambiguous.length > 0);
 
@@ -284,7 +286,7 @@ test('P1-4: sanitizer boundary matching prevents false-positive stripping, keeps
     assert.equal(dApplied.ok, true);
     assert.equal(dApplied.sanitizeReport.mode, 'applied');
     assert.equal(dApplied.sanitizeReport.applied, true);
-    assert.equal(dApplied.finalPrompt, dApplied.sanitizeReport.cleanedText);
+    assert.equal(stripStyleInjection(dApplied.finalPrompt), dApplied.sanitizeReport.cleanedText);
     assert.ok(dApplied.finalPrompt.includes('明亮的灯光'));
     assert.ok(!dApplied.finalPrompt.includes('顾沉站在门口'));
     const diskJob = JSON.parse(

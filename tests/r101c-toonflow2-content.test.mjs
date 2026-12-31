@@ -28,6 +28,7 @@ import {
 } from '../src/core/tailFrameRelay.js';
 import {
   buildBridgeDispatchParams,
+  prepareBridgeDispatchPrompt,
   dispatchBridgeJob,
   dispatchBridgeJobAsync,
   dispatchBridgeBatch,
@@ -114,9 +115,10 @@ test('R101C-1: dispatchBridgeBatch confirm code inputHash matches single dispatc
       cameraSpecs: jobPayload.cameraSpecs,
       params: jobPayload.params,
     });
+    const expectedFinalPrompt = prepareBridgeDispatchPrompt(jobPayload, 'nano-banana-3-web', 'webp', { styleState: {} }).finalPrompt;
     const expectedInputHash = computeInputHash({
       targetId: jobPayload.targetId,
-      prompt: jobPayload.prompt,
+      prompt: expectedFinalPrompt,
       model: 'nano-banana-3-web',
       protocol: 'web_bridge',
       basisHash: jobPayload.basisHash,
@@ -170,7 +172,7 @@ test('R101C-1: dispatchBridgeBatch confirm code inputHash matches single dispatc
         basisHash: jobPayload.basisHash,
         model: 'nano-banana-3-web',
         protocol: 'web_bridge',
-        prompt: jobPayload.prompt,
+        prompt: expectedFinalPrompt,
       }],
     };
     const goodConfirm = createBatchConfirmCode(goodSpec);
