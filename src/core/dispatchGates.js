@@ -27,3 +27,12 @@ export function checkFinalQc(qc={}){
   if(!qc.continuityChecked) errors.push('未查尾帧接力断点');
   return {ok:!errors.length,errors,code:errors.length?'FINAL_QC_BLOCKED':null};
 }
+export function checkVoiceLock(characters=[]){
+  const errors=characters.filter(c=>!c.referenceAudio&&!c.ttsVoiceId).map(c=>`${c.name} 声线未锁（缺参考音/TTS ID）`);
+  return {ok:!errors.length,errors};
+}
+export function checkTranscriptNumbers(transcript='',script=''){
+  const nums=s=>[...String(s).matchAll(/\d+(?:\.\d+)?/g)].map(m=>m[0]);
+  const missing=nums(script).filter(n=>!nums(transcript).includes(n));
+  return {ok:!missing.length,missing,errors:missing.map(n=>`台词数字 ${n} 未在成片转写出现，拦截重跑`)};
+}
