@@ -67,7 +67,7 @@
     { feature_id: 'tools.ai_menu', label: 'AI 操作', group: 'tools', targetId: 'btnAiMenu', surfaces: ['sheet'] },
     { feature_id: 'tools.script_import', label: '剧本导入', group: 'tools', targetId: 'btnScriptImport', surfaces: ['sheet'] },
     { feature_id: 'tools.queue_panel', label: '生成队列', group: 'tools', targetId: 'btnQueuePanel', surfaces: ['sheet'] },
-    { feature_id: 'tools.huobao_prompt', label: '分段提示词', group: 'tools', targetId: 'btnHuobaoPrompt', surfaces: ['sheet'] },
+    { feature_id: 'tools.long_prompt', label: '分段提示词', group: 'tools', targetId: 'btnSegmentPrompt', surfaces: ['sheet'] },
     { feature_id: 'tools.sensitive_check', label: '敏感表述改写', group: 'tools', targetId: 'btnSensitiveCheck', surfaces: ['sheet'] },
     { feature_id: 'tools.quality_gates', label: '质量门禁', group: 'tools', targetId: 'btnQualityGates', surfaces: ['sheet'] },
     { feature_id: 'tools.flow_plan', label: 'Flow 8 秒规划', group: 'tools', targetId: 'btnFlowPlan', surfaces: ['sheet'] },

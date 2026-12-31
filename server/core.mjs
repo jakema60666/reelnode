@@ -157,7 +157,7 @@ export function createMcpHandlers(store) {
       // Production gate (P0): full-episode storyboard upserts must pass
       // Gate B before persisting; errors block the write.
       if (params?.production === true || Number(params?.targetSeconds) > 0 || Array.isArray(params?.segments)
-        || params?.scriptMode === 'huobao' || params?.projectScriptMode === 'huobao') {
+        || params?.scriptMode === 'long' || params?.projectScriptMode === 'long') {
         const gate = validateScriptToStoryboard(
           Array.isArray(params?.scenes) ? params.scenes : [],
           { shots, ...(Array.isArray(params?.segments) ? { segments: params.segments } : {}),

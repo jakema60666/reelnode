@@ -16,7 +16,7 @@
  */
 
 import { evaluateDialogueDensity, WARN_RETENTION, BLOCK_RETENTION } from './dialogueDensity.js';
-import { deriveTargetSeconds, EPISODE_MIN_SEC, resolveScriptMode, HUOBAO_EPISODE_MIN_SEC, HUOBAO_EPISODE_MAX_SEC } from './huobaoRules.js';
+import { deriveTargetSeconds, EPISODE_MIN_SEC, resolveScriptMode, LONG_EPISODE_MIN_SEC, LONG_EPISODE_MAX_SEC } from './segmentRules.js';
 import { countScriptChars, countNarrationQuota } from './scriptMode.js';
 
 export { resolveScriptMode };
@@ -96,7 +96,7 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
     opts.projectScriptMode ?? scriptData?.projectScriptMode,
     opts.scriptMode ?? scriptData?.scriptMode,
   );
-  const isHuobao = scriptMode === 'huobao';
+  const isLong = scriptMode === 'long';
   const issues = [];
   let episodeTarget = null; let episodeEstimateSec = null;
 
@@ -134,16 +134,16 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
     trimReason: cleanStr(opts.trimReason || scriptData?.trimReason),
   });
 
-  if (dialogueDensity.blocked && isHuobao) {
-    // huobao 转剧本无保留率硬线：降为提示，不阻断。
+  if (dialogueDensity.blocked && isLong) {
+    // long 转剧本无保留率硬线：降为提示，不阻断。
     pushIssue({
       sceneId: 'ALL_SCENES',
       sceneNumber: null,
       field: 'dialogue',
       category: 'dialogue_preservation',
       severity: 'warning',
-      message: `huobao 保留率提示（无硬线，不阻断）：${dialogueDensity.issues[0]?.message || '剧本对白保留率偏低'}`,
-      suggestion: 'huobao 对话驱动、减少旁白即可；保留核心情节与角色关系。',
+      message: `长集保留率提示（无硬线，不阻断）：${dialogueDensity.issues[0]?.message || '剧本对白保留率偏低'}`,
+      suggestion: '长集对话驱动、减少旁白即可；保留核心情节与角色关系。',
     });
   } else if (dialogueDensity.blocked) {
     pushIssue({
@@ -362,18 +362,18 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
       est += acts*2.5;
     }
     // targetSeconds required in production; undeclared -> derived, never skipped.
-    // huobao: target = script chars / 500字/分钟 clamped 300-390s, and the
+    // long: target = script chars / 500字/分钟 clamped 300-390s, and the
     // estimate uses the same口径 (script chars / 500 * 60).
     const scriptChars = Number(opts.scriptChars ?? scriptData?.scriptChars) > 0
       ? Number(opts.scriptChars ?? scriptData?.scriptChars)
       : (countScriptChars(scenes) || (typeof novelSource === 'string' ? countScriptChars(novelSource) : 0));
     const derived = deriveTargetSeconds({ dialogueChars, scriptMode, scriptChars, explicit: Number.isFinite(explicitTarget)&&explicitTarget>0?explicitTarget:null });
-    if (isHuobao && scriptChars > 0) est = (scriptChars / 500) * 60;
+    if (isLong && scriptChars > 0) est = (scriptChars / 500) * 60;
     episodeTarget = derived; episodeEstimateSec = Math.round(est*10)/10;
     episodeTarget = { ...derived, scriptChars };
-    if (isHuobao) {
-      if (opts.production && est>0 && (est<HUOBAO_EPISODE_MIN_SEC || est>HUOBAO_EPISODE_MAX_SEC)) pushIssue({field:'targetSeconds',category:'episode_floor',severity:'error',
-        message:`huobao 剧本估算时长 ${est.toFixed(1)}s 不在长集口径 ${HUOBAO_EPISODE_MIN_SEC}-${HUOBAO_EPISODE_MAX_SEC}s（目标 ${derived.targetSeconds}s，来源 ${derived.targetSource}，剧本 ${scriptChars} 字 ÷ 500字/分钟）`,
+    if (isLong) {
+      if (opts.production && est>0 && (est<LONG_EPISODE_MIN_SEC || est>LONG_EPISODE_MAX_SEC)) pushIssue({field:'targetSeconds',category:'episode_floor',severity:'error',
+        message:`长集剧本估算时长 ${est.toFixed(1)}s 不在长集口径 ${LONG_EPISODE_MIN_SEC}-${LONG_EPISODE_MAX_SEC}s（目标 ${derived.targetSeconds}s，来源 ${derived.targetSource}，剧本 ${scriptChars} 字 ÷ 500字/分钟）`,
         suggestion:'一章一集按 300-390s 展开，不许整章压成短集。'});
     } else if (opts.production && est>0 && est<EPISODE_MIN_SEC) pushIssue({field:'targetSeconds',category:'episode_floor',severity:'error',
       message:`剧本估算时长 ${est.toFixed(1)}s 低于单集下限 ${EPISODE_MIN_SEC}s（目标 ${derived.targetSeconds}s，来源 ${derived.targetSource}）`,
@@ -429,12 +429,12 @@ export function validateNovelToScript(scriptData = {}, novelSource = '', opts = 
     });
   }
 
-  // Narration quota: laoli OS/VO caps warn; huobao qualitative only.
+  // Narration quota: field OS/VO caps warn; long qualitative only.
   const narrationQuota = countNarrationQuota(scriptDialogues);
-  if (!isHuobao && narrationQuota.laoliExceeded) {
+  if (!isLong && narrationQuota.fieldExceeded) {
     pushIssue({field:'narration',category:'narration_quota',severity:'warning',
-      message:`laoli 旁白配额超限（OS ${narrationQuota.osCount}处/${narrationQuota.osChars}字，VO ${narrationQuota.voCount}处/${narrationQuota.voChars}字；上限 OS≤1处/≤25字、VO≤1处/≤12字）`,
-      suggestion:'旁白改为对白/动作外化，或切 huobao 模式（旁白只定性减少、无硬门）。'});
+      message:`短集旁白配额超限（OS ${narrationQuota.osCount}处/${narrationQuota.osChars}字，VO ${narrationQuota.voCount}处/${narrationQuota.voChars}字；上限 OS≤1处/≤25字、VO≤1处/≤12字）`,
+      suggestion:'旁白改为对白/动作外化，或切 长集模式（旁白只定性减少、无硬门）。'});
   }
 
   const errorCount = issues.filter((i) => i.severity === 'error').length;

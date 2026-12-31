@@ -21,7 +21,7 @@ const SRC = {
   assetSync: fs.readFileSync(path.join(ROOT, 'canvas/mvp-asset-sync.js'), 'utf-8'),
   dualView: fs.readFileSync(path.join(ROOT, 'canvas/mvp-dual-view-style.js'), 'utf-8'),
   ref: fs.readFileSync(path.join(ROOT, 'canvas/mvp-reference.js'), 'utf-8'),
-  huobao: fs.readFileSync(path.join(ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf-8'),
+  long: fs.readFileSync(path.join(ROOT, 'canvas/mvp-segment-prompt.js'), 'utf-8'),
   importer: fs.readFileSync(path.join(ROOT, 'canvas/mvp-script-importer.js'), 'utf-8'),
   r3Tools: fs.readFileSync(path.join(ROOT, 'canvas/mvp-r3-tools.js'), 'utf-8'),
   nodes: fs.readFileSync(path.join(ROOT, 'canvas/mvp-nodes.js'), 'utf-8'),
@@ -1100,24 +1100,24 @@ test('P1-6: archive import keeps old state.projectId and state.nodes when GET /a
 // ---------------------------------------------------------------------------
 // 8. P1: White-model prop prompt single implementation (no fallback copy)
 // ---------------------------------------------------------------------------
-test('P1-7: buildPropSheetPromptDetailedClient delegates identically to ReelNodeHuobaoPrompt and throws if missing', () => {
-  // With huobao loaded: exact delegation equality
+test('P1-7: buildPropSheetPromptDetailedClient delegates identically to ReelNodeSegmentPrompt and throws if missing', () => {
+  // With long loaded: exact delegation equality
   const ctxWith = makeSandbox();
   ctxWith.load('core');
-  ctxWith.load('huobao');
+  ctxWith.load('long');
   ctxWith.load('ref');
 
   const prop = { name: '林默的青铜罗盘', material: '青铜', color: '暗金', size: '8cm', wear: '微旧', description: '“别动！”在江南秘阁拾得' };
   const opts = { characterNames: ['林默'], placeNames: ['江南秘阁'], background: 'neutral_light_gray' };
   const viaClient = ctxWith.sandbox.buildPropSheetPromptDetailedClient(prop, opts);
-  const direct = ctxWith.window.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed(prop, {
+  const direct = ctxWith.window.ReelNodeSegmentPrompt.buildPropSheetPromptDetailed(prop, {
     ...opts,
     aliases: [],
     orgNames: [],
   });
   assert.deepEqual(viaClient, direct);
 
-  // Without huobao loaded: explicit error (never silent empty prompt or duplicated fallback)
+  // Without long loaded: explicit error (never silent empty prompt or duplicated fallback)
   const ctxWithout = makeSandbox();
   ctxWithout.load('core');
   ctxWithout.load('ref');
@@ -1189,7 +1189,7 @@ test('P2: buildPropCardBody debounces input saves and multi-select Delete shows 
   // 10a: prop_card input debounce
   const ctx = makeSandbox();
   ctx.load('core');
-  ctx.load('huobao');
+  ctx.load('long');
   ctx.load('ref');
 
   const body = makeMiniEl('div');

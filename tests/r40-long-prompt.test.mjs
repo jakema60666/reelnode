@@ -12,9 +12,9 @@ import {
   estimateDialogueDuration,
   validateShotDuration,
   validatePromptCompliance,
-  generateHuobaoDualPrompts,
+  generateLongDualPrompts,
   normalizeEmotionBeat,
-} from '../src/core/huobaoPrompt.js';
+} from '../src/core/segmentPrompt.js';
 import { validateEpisodeSpec } from '../server/episodeSpec.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,7 +50,7 @@ test('1. timed 3-second segment format includes header and continuous 0-3s / 3-6
     ],
   };
 
-  const out = generateHuobaoDualPrompts(block, {
+  const out = generateLongDualPrompts(block, {
     sourceDialogues: ['资料我只带了一半。', '另一半在你手里？'],
   });
 
@@ -120,7 +120,7 @@ test('3. shot metadata completion (bgmPrompt / sfx / emotionBeat) & episodeSpec 
   assert.ok(normEmotion.keywords.includes('紧张'));
 
   const specRes = validateEpisodeSpec({
-    title: 'huobao-meta-test',
+    title: 'long-meta-test',
     shots: [
       {
         shotId: 's1',
@@ -218,12 +218,12 @@ test('6. compliance validator catches psychology terms, literary metaphors, and 
   assert.ok(res.hits.unapprovedDialogue.includes('我早就知道你在骗我。'));
 });
 
-test('UI wiring: reelnode-mvp.html loads huobao prompt script, stylesheet, button, and modal', () => {
+test('UI wiring: reelnode-mvp.html loads long prompt script, stylesheet, button, and modal', () => {
   const html = fs.readFileSync(path.join(REPO_ROOT, 'reelnode-mvp.html'), 'utf8');
-  assert.match(html, /mvp-huobao-prompt\.css/);
-  assert.match(html, /mvp-huobao-prompt\.js/);
-  assert.match(html, /id="btnHuobaoPrompt"/);
-  assert.match(html, /id="huobaoPromptModal"/);
+  assert.match(html, /mvp-segment-prompt\.css/);
+  assert.match(html, /mvp-segment-prompt\.js/);
+  assert.match(html, /id="btnSegmentPrompt"/);
+  assert.match(html, /id="segmentPromptModal"/);
   const insp = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-inspector.js'), 'utf8');
-  assert.match(insp, /renderHuobaoInspectorSection/);
+  assert.match(insp, /renderLongInspectorSection/);
 });

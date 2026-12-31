@@ -15,15 +15,15 @@ import {
 import {
   buildImagePromptWithLocks,
   buildVideoPrompt,
-  generateHuobaoDualPrompts,
-} from '../src/core/huobaoPrompt.js';
+  generateLongDualPrompts,
+} from '../src/core/segmentPrompt.js';
 import { ANTI_SPLIT_NEGATIVE_PROMPT } from '../src/core/protocolPromptCompiler.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
 
 const LIGHTING_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-lighting-presets.js'), 'utf-8');
-const HUOBAO_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf-8');
+const LONG_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf-8');
 const REF_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-reference.js'), 'utf-8');
 
 function createStorage() {
@@ -110,7 +110,7 @@ function findById(root, id) {
   return null;
 }
 
-function makeCanvasSandbox({ loadRef = false, loadHuobao = false, loadLighting = false, customFetch = null } = {}) {
+function makeCanvasSandbox({ loadRef = false, loadLong = false, loadLighting = false, customFetch = null } = {}) {
   const storage = createStorage();
   const toasts = [];
   const logs = [];
@@ -184,7 +184,7 @@ function makeCanvasSandbox({ loadRef = false, loadHuobao = false, loadLighting =
   vm.createContext(sandbox);
 
   if (loadRef) vm.runInContext(REF_SRC, sandbox, { filename: 'mvp-reference.js' });
-  if (loadHuobao) vm.runInContext(HUOBAO_SRC, sandbox, { filename: 'mvp-huobao-prompt.js' });
+  if (loadLong) vm.runInContext(LONG_SRC, sandbox, { filename: 'mvp-segment-prompt.js' });
   if (loadLighting) vm.runInContext(LIGHTING_SRC, sandbox, { filename: 'mvp-lighting-presets.js' });
 
   return {
@@ -280,19 +280,19 @@ test('P1-1: lighting getShotCatalog forwards shot fields and applyBatchInferResu
   assert.equal(sandbox.state.nodes[1].data.movement, 'static');
 });
 
-test('P1-2: mvp-reference delegates prop white-model prompt to Huobao, sanitizes cachedImg/voiceSampleUrl, avoids full renderNodes, and guards loopback sync', async () => {
+test('P1-2: mvp-reference delegates prop white-model prompt to Long, sanitizes cachedImg/voiceSampleUrl, avoids full renderNodes, and guards loopback sync', async () => {
   let fetchCalled = false;
   const ctx = makeCanvasSandbox({
     loadRef: true,
-    loadHuobao: true,
+    loadLong: true,
     customFetch: async () => { fetchCalled = true; return { ok: true, json: async () => ({ ok: true }) }; },
   });
   const { sandbox } = ctx;
 
-  // White-model delegates to window.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed
-  const origBuild = sandbox.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed;
+  // White-model delegates to window.ReelNodeSegmentPrompt.buildPropSheetPromptDetailed
+  const origBuild = sandbox.ReelNodeSegmentPrompt.buildPropSheetPromptDetailed;
   let delegatedCalls = 0;
-  sandbox.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed = function (prop, opts) {
+  sandbox.ReelNodeSegmentPrompt.buildPropSheetPromptDetailed = function (prop, opts) {
     delegatedCalls += 1;
     return origBuild(prop, opts);
   };
@@ -318,7 +318,7 @@ test('P1-2: mvp-reference delegates prop white-model prompt to Huobao, sanitizes
 
   const propBody = makeMiniEl('div');
   sandbox.buildPropCardBody(propBody, propNode);
-  assert.ok(delegatedCalls >= 1, 'buildPropCardBody must delegate to ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed');
+  assert.ok(delegatedCalls >= 1, 'buildPropCardBody must delegate to ReelNodeSegmentPrompt.buildPropSheetPromptDetailed');
   assert.ok(!/javascript:/i.test(propBody.innerHTML), 'javascript: URL must be rejected in img src');
   assert.ok(!/onerror=/i.test(propBody.innerHTML), 'attribute breakout onerror= must be escaped/rejected');
   assert.match(propBody.innerHTML, /data:image\/svg\+xml/i, 'rejected imageUrl must fall back to safe built-in SVG data URI');
@@ -408,7 +408,7 @@ test('P1-2: mvp-reference delegates prop white-model prompt to Huobao, sanitizes
 });
 
 test('P1-3: resolvePropLock reads prop_card.data.lockChecklist, generateDualPrompts merges block.props + shot.props and strips modern boilerplate', () => {
-  const ctx = makeCanvasSandbox({ loadHuobao: true });
+  const ctx = makeCanvasSandbox({ loadLong: true });
   const { sandbox } = ctx;
 
   sandbox.state.nodes = [
@@ -428,7 +428,7 @@ test('P1-3: resolvePropLock reads prop_card.data.lockChecklist, generateDualProm
     },
   ];
 
-  const lock = sandbox.ReelNodeHuobaoPrompt.resolvePropLock('玉佩');
+  const lock = sandbox.ReelNodeSegmentPrompt.resolvePropLock('玉佩');
   assert.equal(lock.material, '和田青白玉');
   assert.equal(lock.color, '温润青白');
   assert.equal(lock.size, '6×4×0.6cm');
@@ -436,7 +436,7 @@ test('P1-3: resolvePropLock reads prop_card.data.lockChecklist, generateDualProm
   assert.equal(lock.complete, true);
   assert.ok(!lock.block.includes('待填'), 'PROP_LOCK must not degrade lockChecklist fields to 待填');
 
-  const dual = sandbox.ReelNodeHuobaoPrompt.generateDualPrompts({
+  const dual = sandbox.ReelNodeSegmentPrompt.generateDualPrompts({
     scene: '@古风大殿',
     characters: '@林默',
     era: 'ancient',
@@ -528,12 +528,12 @@ test('P1-4: sanitizers preserve newlines, do not strip appearance on non-scene l
   assert.ok(!vidPrompt.includes('遥控器'), 'buildVideoPrompt must sanitize modern prop boilerplate');
   assert.ok(vidPrompt.includes('角色点头致意'), "buildVideoPrompt must not strip default placeholder '角色'");
 
-  const dualCore = generateHuobaoDualPrompts(vidBlock, cardOpts);
-  assert.ok(dualCore.videoSanitizeReport && dualCore.videoSanitizeReport.totalHits >= 1, 'generateHuobaoDualPrompts must return videoSanitizeReport with real hits');
+  const dualCore = generateLongDualPrompts(vidBlock, cardOpts);
+  assert.ok(dualCore.videoSanitizeReport && dualCore.videoSanitizeReport.totalHits >= 1, 'generateLongDualPrompts must return videoSanitizeReport with real hits');
 
   // 5) Browser sanitizer preserves [[CHAR_LOCK]] verbatim & ignores placeholder '角色'
-  const ctx = makeCanvasSandbox({ loadHuobao: true });
-  const brSan = ctx.sandbox.ReelNodeHuobaoPrompt.sanitizeFramePrompt(
+  const ctx = makeCanvasSandbox({ loadLong: true });
+  const brSan = ctx.sandbox.ReelNodeSegmentPrompt.sanitizeFramePrompt(
     '[[CHAR_LOCK: 林默 | 外观:高挺鼻梁]]\n场景锚点：客栈，身穿黑袍\n首帧画面：角色转身，苏婉离开',
     {
       knownCharacters: ['角色', '苏婉 · 角色卡'],
@@ -559,8 +559,8 @@ test('P1-5: ANTI_SPLIT_NEG_RE recognizes Negative prompt: split panels... line i
   assert.equal(coreCheck.ok, true, `core validator must accept dispatched Negative prompt line, got: ${JSON.stringify(coreCheck.warnings)}`);
   assert.equal(coreCheck.missingCodes.includes('contract_missing_anti_split_screen'), false);
 
-  const ctx = makeCanvasSandbox({ loadHuobao: true });
-  const brCheck = ctx.sandbox.ReelNodeHuobaoPrompt.validatePromptContracts(dispatchedPrompt, {
+  const ctx = makeCanvasSandbox({ loadLong: true });
+  const brCheck = ctx.sandbox.ReelNodeSegmentPrompt.validatePromptContracts(dispatchedPrompt, {
     kind: 'image',
     refCount: 2,
     isGridSheet: false,

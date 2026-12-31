@@ -14,7 +14,7 @@
  * 5. Lease mutual exclusion & checkpoint/resume helpers
  */
 
-import { FLOW_CLIP_SEC } from './huobaoRules.js';
+import { FLOW_CLIP_SEC } from './segmentRules.js';
 
 export const FLOW_MAX_SEGMENT_SEC = FLOW_CLIP_SEC;
 export const DEFAULT_LEASE_MS = 120_000;

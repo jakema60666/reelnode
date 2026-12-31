@@ -1,13 +1,13 @@
 /* ReelNode MVP - mvp-flow-planner.js (JB-6: Flow 8s Duration Planner)
  * Offline-first (file:// ready) UI & mirrored runtime for src/core/flowDurationPlanner.js.
  * Single Source of Truth: pulls FLOW_CLIP_SEC, FLOW_CLIP_MIN_MERGE_SEC, and Chinese dialogue
- * pacing constants directly from window.ReelNodeHuobaoPrompt.RULES (which mirrors src/core/huobaoRules.js).
+ * pacing constants directly from window.ReelNodeSegmentPrompt.RULES (which mirrors src/core/segmentRules.js).
  */
 'use strict';
 
 (function () {
-  const _HUOBAO = (typeof window !== 'undefined' && window.ReelNodeHuobaoPrompt) || null;
-  const _RULES = (_HUOBAO && _HUOBAO.RULES) || {};
+  const _SEGMENT = (typeof window !== 'undefined' && window.ReelNodeSegmentPrompt) || null;
+  const _RULES = (_SEGMENT && _SEGMENT.RULES) || {};
 
   const FLOW_CLIP_SEC = Number(_RULES.FLOW_CLIP_SEC) || 8;
   const FLOW_CLIP_MIN_MERGE_SEC = Number(_RULES.FLOW_CLIP_MIN_MERGE_SEC) || 3;
@@ -77,8 +77,8 @@
   function estimateDialogueSec(dialogue) {
     const text = cleanStr(dialogue);
     if (!text) return 0;
-    if (_HUOBAO && typeof _HUOBAO.estimateDialogueDuration === 'function') {
-      return roundSec(_HUOBAO.estimateDialogueDuration(text).recommendedSec);
+    if (_SEGMENT && typeof _SEGMENT.estimateDialogueDuration === 'function') {
+      return roundSec(_SEGMENT.estimateDialogueDuration(text).recommendedSec);
     }
     const stripped = text.replace(/[「」『』“”"'，。！？；：、,.!?;:()（）\-—…\s]/g, '');
     const cjk = (stripped.match(/[\u4e00-\u9fff]/g) || []).length;
@@ -410,7 +410,7 @@
         <div class="fp-modal-header">
           <div class="fp-title-wrap">
             <div class="fp-title" id="fpModalTitle">Flow ${FLOW_CLIP_SEC} 秒时长规划</div>
-            <div class="fp-subtitle">单段上限 ${FLOW_CLIP_SEC}s · 同场相邻 &lt; ${FLOW_CLIP_MIN_MERGE_SEC}s 自动合并 · 跨场景禁止合并 · 复用 huobaoRules.js 语速（${CJK_CPS_MIN}–${CJK_CPS_MAX} 字/秒）</div>
+            <div class="fp-subtitle">单段上限 ${FLOW_CLIP_SEC}s · 同场相邻 &lt; ${FLOW_CLIP_MIN_MERGE_SEC}s 自动合并 · 跨场景禁止合并 · 复用 segmentRules.js 语速（${CJK_CPS_MIN}–${CJK_CPS_MAX} 字/秒）</div>
           </div>
           <div class="fp-toolbar">
             <span class="fp-pill ok" id="fpDialogueDensityBadge" title="拆分/合并保留原对白密度（WARN 90% / BLOCK 75%）">对白密度 100%</span>
@@ -448,7 +448,7 @@
             <div class="fp-kpi-card">
               <div class="fp-kpi-label">对白估算总计</div>
               <div class="fp-kpi-val" id="fpDialogueTotal">${sum.estimatedDialogueTotalSec}s</div>
-              <div class="fp-kpi-sub">复用 huobaoRules</div>
+              <div class="fp-kpi-sub">复用 segmentRules</div>
             </div>
           </div>
 

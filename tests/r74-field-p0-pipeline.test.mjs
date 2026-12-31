@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  LAOLI_P0_SCHEMA_VERSION,
+  FIELD_P0_SCHEMA_VERSION,
   NINE_FIELDS,
   COLOR_TONE_FIELDS,
   SHOT_META_FIELDS,
@@ -19,9 +19,9 @@ import {
   deriveVisualIntent,
   buildStateLedger,
   validateC29,
-  validateLaoliP0,
-  formatLaoliP0Report,
-} from '../src/core/laoliP0Pipeline.js';
+  validateFieldP0,
+  formatFieldP0Report,
+} from '../src/core/fieldP0Pipeline.js';
 
 // 自造短样例（非任何原著）：聚宝式整章单段落，无换行、多对白、多说话人、含场景与动作冲突
 const SINGLE_PARAGRAPH_CHAPTER =
@@ -100,7 +100,7 @@ const makeValidBlocking = (over = {}) => ({
 });
 
 test('01 exports and schema constants match contract', () => {
-  assert.equal(LAOLI_P0_SCHEMA_VERSION, '1.0.0');
+  assert.equal(FIELD_P0_SCHEMA_VERSION, '1.0.0');
   assert.equal(NINE_FIELDS.length, 9);
   assert.equal(COLOR_TONE_FIELDS.length, 6);
   assert.equal(SHOT_META_FIELDS.length, 5);
@@ -555,7 +555,7 @@ test('16 buildStateLedger tracks entry->exit and validateC29 detects age drift, 
   assert.equal(ageIssue.severity, 'warning');
 });
 
-test('17 validateLaoliP0 end-to-end aggregation and Chinese report', () => {
+test('17 validateFieldP0 end-to-end aggregation and Chinese report', () => {
   const script = generateScriptFromNovel(SINGLE_PARAGRAPH_CHAPTER, { title: '铜炉微温' });
   const polished = polishImportedScript(script);
   assert.equal(polished.ok, true);
@@ -569,7 +569,7 @@ test('17 validateLaoliP0 end-to-end aggregation and Chinese report', () => {
   });
   const blocking = makeValidBlocking();
 
-  const summary = validateLaoliP0({
+  const summary = validateFieldP0({
     novelText: SINGLE_PARAGRAPH_CHAPTER,
     script: polished.script,
     storyboard: sb,
@@ -579,7 +579,7 @@ test('17 validateLaoliP0 end-to-end aggregation and Chinese report', () => {
 
   assert.equal(summary.ok, true, summary.report);
   assert.equal(summary.errorCount, 0);
-  assert.match(summary.report, /漫剧老李 P0 综合校验报告/);
+  assert.match(summary.report, /字段分镜 P0 综合校验报告/);
   assert.match(summary.report, /1\.生成引擎：通过/);
   assert.match(summary.report, /2\.分镜9字段：通过/);
   assert.match(summary.report, /3\.节奏时钟\/C27：通过/);
@@ -587,10 +587,10 @@ test('17 validateLaoliP0 end-to-end aggregation and Chinese report', () => {
   assert.match(summary.report, /5\.状态栏\/年龄锁\/C29：通过/);
 });
 
-test('18 validateLaoliP0 aggregates errors across sections including BLOCKED visual intent', () => {
+test('18 validateFieldP0 aggregates errors across sections including BLOCKED visual intent', () => {
   const brokenShot = makeValidShot();
   delete brokenShot.lighting;
-  const res = validateLaoliP0({
+  const res = validateFieldP0({
     script: { source: null, characters: [], scenes: [], dialogueCount: 1 },
     shots: [brokenShot],
     totalSec: 15,
@@ -602,5 +602,5 @@ test('18 validateLaoliP0 aggregates errors across sections including BLOCKED vis
   assert.equal(res.sections.directorVisual.blocked, true);
   assert.match(res.report, /结论：未通过/);
   assert.match(res.report, /BLOCKED/);
-  assert.equal(formatLaoliP0Report(null), '无漫剧老李 P0 校验结果。');
+  assert.equal(formatFieldP0Report(null), '无字段分镜 P0 校验结果。');
 });

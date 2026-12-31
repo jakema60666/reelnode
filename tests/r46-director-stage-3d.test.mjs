@@ -125,7 +125,7 @@ test('r46.5 writeback payload & stageHash idempotency', () => {
   assert.equal(wb1.stageHash, wb2.stageHash, 'stageHash must ignore updatedAt');
   assert.equal(wb1.version, 1);
   assert.ok(wb1.promptAnchorText.includes('[3D导演台锚点'));
-  assert.ok(wb1.huobaoCompatiblePatch?.directorStage?.stageHash === wb1.stageHash);
+  assert.ok(wb1.longCompatiblePatch?.directorStage?.stageHash === wb1.stageHash);
 
   const modified = updateStageEntity(scene, 'char_a', { x: -2.8 });
   const wb3 = buildDirectorStageWriteback({ ...modified, lastWriteback: wb1 }, { targetShotId: 'shot_01' });

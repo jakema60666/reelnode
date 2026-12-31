@@ -9,7 +9,7 @@
  *   2. Structured multi-outfit catalog per character (clothing, hair, accessories, makeup, shoes, palette, extraPrompt)
  *   3. Immutable outfit version history, new version creation, and audit-preserving rollback (new revision)
  *   4. Idempotent prompt composition: [[IDENTITY_LOCK: ...]] + [[OUTFIT: ...]]
- *      Coexists cleanly with Q3 [[LIGHTING: ...]] and existing huobaoPrompt fields.
+ *      Coexists cleanly with Q3 [[LIGHTING: ...]] and existing segmentPrompt fields.
  *   5. Shot binding (shotId -> characterId + outfitId + version)
  */
 
@@ -537,7 +537,7 @@ export function listOutfitsSummary(character) {
 
 /**
  * Strip existing [[IDENTITY_LOCK: ...]] and [[OUTFIT: ...]] blocks WITHOUT
- * touching [[LIGHTING: ...]] or any other huobaoPrompt structure.
+ * touching [[LIGHTING: ...]] or any other segmentPrompt structure.
  */
 export function stripWardrobeBlocks(prompt = '') {
   return String(prompt ?? '')

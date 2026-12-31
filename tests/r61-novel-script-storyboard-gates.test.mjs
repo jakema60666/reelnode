@@ -17,7 +17,7 @@ import {
   REQUIRED_SHOT_FIELDS,
   VALID_SHOT_SIZES,
 } from '../src/core/scriptToStoryboardGate.js';
-import { FLOW_CLIP_SEC } from '../src/core/huobaoRules.js';
+import { FLOW_CLIP_SEC } from '../src/core/segmentRules.js';
 import { WARN_RETENTION, BLOCK_RETENTION } from '../src/core/dialogueDensity.js';
 import { evaluateStageGuards } from '../src/core/chapterPipelineFsm.js';
 

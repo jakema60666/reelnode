@@ -124,7 +124,7 @@ test('Q3 prompt composition: idempotent replacement without duplicate stacking o
     prompt: 'detective standing under streetlamp, wet pavement',
     image_prompt: 'still frame: detective under streetlamp, 35mm lens',
     video_prompt: '[0-3s] detective turns head slowly [3-6s] rain intensifies',
-    huobaoSegments: [{ startSec: 0, endSec: 3, visual: 'turn head' }],
+    longSegments: [{ startSec: 0, endSec: 3, visual: 'turn head' }],
   };
 
   const first = applyLightingToShot(baseShot, {
@@ -135,7 +135,7 @@ test('Q3 prompt composition: idempotent replacement without duplicate stacking o
   assert.equal((first.shot.composedPrompt.match(/\[\[LIGHTING:/g) || []).length, 1);
   assert.equal((first.shot.image_prompt.match(/\[\[LIGHTING:/g) || []).length, 1);
   assert.equal((first.shot.video_prompt.match(/\[\[LIGHTING:/g) || []).length, 1);
-  assert.deepEqual(first.shot.huobaoSegments, baseShot.huobaoSegments);
+  assert.deepEqual(first.shot.longSegments, baseShot.longSegments);
   assert.match(first.shot.video_prompt, /\[0-3s\] detective turns head slowly/);
 
   // Re-apply different preset on already-composed shot -> strictly 1 LIGHTING block

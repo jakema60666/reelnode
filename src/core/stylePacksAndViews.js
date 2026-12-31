@@ -213,7 +213,7 @@ const EXTRA_BUILTIN_STYLE_PACKS = [
   },
 ];
 
-// laoli 影调卡结构: 六赛道 + 7 槽位 + 可解析区间
+// 影调卡结构: 六赛道 + 7 槽位 + 可解析区间
 // ranges: lightRatio 为 1:N 的 N 区间; colorTempK 开尔文; saturation 0..1
 const STYLE_CARD_ENRICHMENT = {
   guoman_3d_default: ['manju', ['国漫3D引擎渲染，电影级布光', '修长比例，精致五官，清晰骨相', '中高调，暗部保留细节', '暖金主调，青蓝环境色', '轻薄体积光，尘埃微粒', 'PBR织物与金属，次表面散射肤感', '金色粒子与光晕点缀'], [3, 5, 4200, 6000, 0.45, 0.75]],
@@ -553,7 +553,7 @@ export function applyStylePackToProject(state, packId, basePrompt = '') {
   const next = {
     ...cur,
     projectStylePackId: pack.id,
-    // 发送时拼（ArcReel 口径）：保存正文只留干净 base，注入块只进派发 payload
+    // 发送时拼（过期标记口径）：保存正文只留干净 base，注入块只进派发 payload
     projectComposedPrompt: composed.basePrompt,
     updatedAt: now,
   };
@@ -863,7 +863,7 @@ export function applyStoryboardEditToProject(project = {}, shotId, patch = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* laoli 影调卡区间 gate + LMD 注入 + ArcReel 过期标记                  */
+/* 影调卡区间 gate + 画风注入 + 画风过期标记                  */
 /* 口径：包区间非法 = error（建包/派发前拦）；镜级光影越界 = warning。 */
 /* ------------------------------------------------------------------ */
 
@@ -996,7 +996,7 @@ function formatRangesText(pack) {
 }
 
 /**
- * LMD 式自然语言画风块。视频带参考图只带短锚（Toonflow 口径），
+ * 画风自然语言画风块。视频带参考图只带短锚（blocking geometry 口径），
  * 无参考/图片类（角色卡/场景卡/首帧）带全文。negativePrompt 独立通道返回。
  */
 export function buildStyleInjection(pack, { kind = 'image', hasReferences = false } = {}) {
@@ -1065,7 +1065,7 @@ export function injectStyleIntoPrompt(prompt = '', pack, opts = {}) {
 }
 
 /**
- * ArcReel 式过期标记：产物/派发记录带 stylePackId+版本，与当前生效包比对，
+ * 过期标记：产物/派发记录带 stylePackId+版本，与当前生效包比对，
  * 不一致标 style_changed 提示重生；不自动重生、不静默复用。
  */
 export function annotateStyleStaleness(artifact, currentPack) {

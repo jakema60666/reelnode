@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-core.js'), 'utf-8');
 const REF_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-reference.js'), 'utf-8');
-const HUOBAO_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf-8');
+const LONG_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf-8');
 const RENDER_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-render.js'), 'utf-8');
 const NODES_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-nodes.js'), 'utf-8');
 const INSPECTOR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-inspector.js'), 'utf-8');
@@ -350,7 +350,7 @@ function makeSandbox(opts = {}) {
   sandbox.generateDemoFrame = (seed, title) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg>${title || seed}</svg>`)}`;
   vm.runInContext('toast = window.toast; generateDemoFrame = window.generateDemoFrame;', sandbox);
   vm.runInContext(REF_SRC, sandbox, { filename: 'mvp-reference.js' });
-  vm.runInContext(HUOBAO_SRC, sandbox, { filename: 'mvp-huobao-prompt.js' });
+  vm.runInContext(LONG_SRC, sandbox, { filename: 'mvp-segment-prompt.js' });
   vm.runInContext(RENDER_SRC, sandbox, { filename: 'mvp-render.js' });
   vm.runInContext(NODES_SRC, sandbox, { filename: 'mvp-nodes.js' });
   return { sandbox, doc, byId, toasts };

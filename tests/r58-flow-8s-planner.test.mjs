@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
-import * as rules from '../src/core/huobaoRules.js';
+import * as rules from '../src/core/segmentRules.js';
 import {
   FLOW_CLIP_SEC,
   FLOW_CLIP_MIN_MERGE_SEC,
@@ -24,7 +24,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 function loadBrowserRunners() {
-  const huobaoCode = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+  const longCode = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
   const flowCode = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-flow-planner.js'), 'utf8');
   const doc = {
     readyState: 'loading',
@@ -47,9 +47,9 @@ function loadBrowserRunners() {
     JSON,
     RegExp,
   });
-  vm.runInContext(huobaoCode, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
+  vm.runInContext(longCode, ctx, { filename: 'canvas/mvp-segment-prompt.js' });
   vm.runInContext(flowCode, ctx, { filename: 'canvas/mvp-flow-planner.js' });
-  return { huobaoUi: win.ReelNodeHuobaoPrompt, flowUi: win.ReelNodeFlowPlanner };
+  return { longUi: win.ReelNodeSegmentPrompt, flowUi: win.ReelNodeFlowPlanner };
 }
 
 test('1. Single Source of Truth FLOW_CLIP_SEC === 8 across core, executor, export, and browser UI', () => {
@@ -59,9 +59,9 @@ test('1. Single Source of Truth FLOW_CLIP_SEC === 8 across core, executor, expor
   assert.equal(FLOW_MAX_SEGMENT_SEC, rules.FLOW_CLIP_SEC);
   assert.equal(EXPORT_FLOW_CLIP_SEC, rules.FLOW_CLIP_SEC);
 
-  const { huobaoUi, flowUi } = loadBrowserRunners();
-  assert.equal(huobaoUi.RULES.FLOW_CLIP_SEC, rules.FLOW_CLIP_SEC);
-  assert.equal(huobaoUi.RULES.FLOW_CLIP_MIN_MERGE_SEC, rules.FLOW_CLIP_MIN_MERGE_SEC);
+  const { longUi, flowUi } = loadBrowserRunners();
+  assert.equal(longUi.RULES.FLOW_CLIP_SEC, rules.FLOW_CLIP_SEC);
+  assert.equal(longUi.RULES.FLOW_CLIP_MIN_MERGE_SEC, rules.FLOW_CLIP_MIN_MERGE_SEC);
   assert.equal(flowUi.FLOW_CLIP_SEC, rules.FLOW_CLIP_SEC);
   assert.equal(flowUi.FLOW_CLIP_MIN_MERGE_SEC, rules.FLOW_CLIP_MIN_MERGE_SEC);
 });
@@ -130,7 +130,7 @@ test('3. Adjacent same-scene short segments merge <= 8s; cross-scene short segme
   assert.ok(plan.warnings.some((w) => w.code === 'CROSS_SCENE_MERGE_BLOCKED'));
 });
 
-test('4. Dialogue estimation reuses huobaoRules.js and totals reconcile strictly', () => {
+test('4. Dialogue estimation reuses segmentRules.js and totals reconcile strictly', () => {
   const shots = [
     { id: 'A1', sceneId: '办公室', durationSec: 5, dialogue: '这份合同有问题，必须立刻停下来核对。' },
     { id: 'A2', sceneId: '办公室', durationSec: 11, dialogue: '如果你不相信我的判断，现在就可以调取昨晚的门禁记录和监控录像来证明。' },

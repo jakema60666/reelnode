@@ -609,7 +609,7 @@
       + '    </div>'
       + '  </div>'
       + '  <div class="rn-lp-footer-note">'
-      + '    <span id="lpStatusNote">' + escapeHtml(ui.statusMessage || '提示：应用后将幂等替换旧 [[LIGHTING: ...]] 块，不会破坏现有 huobaoPrompt / image_prompt / video_prompt 结构。') + '</span>'
+      + '    <span id="lpStatusNote">' + escapeHtml(ui.statusMessage || '提示：应用后将幂等替换旧 [[LIGHTING: ...]] 块，不会破坏现有 segmentPrompt / image_prompt / video_prompt 结构。') + '</span>'
       + '    <span>Q3 · 24 Key + 9 Rim</span>'
       + '  </div>'
       + '</div>';

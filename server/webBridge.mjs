@@ -24,9 +24,9 @@ import {
   compileVideoPrompt,
 } from '../src/core/protocolPromptCompiler.js';
 import {
-  generateHuobaoDualPrompts,
+  generateLongDualPrompts,
   buildImagePromptWithLocks,
-} from '../src/core/huobaoPrompt.js';
+} from '../src/core/segmentPrompt.js';
 import {
   validateReferenceOrderSlots,
   hasRealReferenceBinding,
@@ -43,7 +43,7 @@ import {
 } from '../src/core/storyboardSheet.js';
 import {
   resolveScriptMode,
-  compileHuobaoVideoPrompt,
+  compileLongVideoPrompt,
   validateAtMentionBindings,
 } from '../src/core/scriptMode.js';
 import {
@@ -949,7 +949,7 @@ export function buildBridgeDispatchParams({ ext = 'png', cameraSpecs = '', param
 
 /**
  * 统一编译/附加契约/槽位校验管线（单一事实源）：
- *   rawPrompt -> (optional protocolPromptCompiler / huobaoPrompt) -> applyBridgePromptContracts (仅1次)
+ *   rawPrompt -> (optional protocolPromptCompiler / segmentPrompt) -> applyBridgePromptContracts (仅1次)
  *   -> finalPrompt -> sanitizeReport (只读) + validateReferenceOrderSlots (硬阻断，无供应商白名单)
  */
 export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = 'nano-banana-3-web', ext = 'png', opts = {}) {
@@ -971,7 +971,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
   let basePrompt = rawPrompt;
   let compiledProtocol = null;
   let compiledValidation = null;
-  let huobaoMeta = null;
+  let longMeta = null;
 
   const hasExplicitProtocol = Boolean(
     (payload.protocol && String(payload.protocol).trim())
@@ -1013,28 +1013,28 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         message: err && err.message ? err.message : String(err),
       };
     }
-  } else if (payload.huobaoBlock && typeof payload.huobaoBlock === 'object') {
-    const huobaoOpts = payload.huobaoOpts && typeof payload.huobaoOpts === 'object' ? payload.huobaoOpts : {};
-    const hbBlock = { ...payload.huobaoBlock };
+  } else if (payload.longBlock && typeof payload.longBlock === 'object') {
+    const longOpts = payload.longOpts && typeof payload.longOpts === 'object' ? payload.longOpts : {};
+    const hbBlock = { ...payload.longBlock };
     if (typeof hbBlock.characters === 'string') {
       hbBlock.characters = hbBlock.characters.split(/[\s,，、]+/).map((s) => s.trim()).filter(Boolean);
     }
     let dual;
     try {
-      dual = generateHuobaoDualPrompts(hbBlock, {
+      dual = generateLongDualPrompts(hbBlock, {
         engine: String(payload.protocol || resolvedProviderId),
-        ...huobaoOpts,
+        ...longOpts,
       });
     } catch (err) {
       return {
         ok: false,
         status: 400,
-        error: 'HUOBAO_COMPILE_FAILED',
-        code: 'HUOBAO_COMPILE_FAILED',
+        error: 'LONG_COMPILE_FAILED',
+        code: 'LONG_COMPILE_FAILED',
         message: err && err.message ? err.message : String(err),
       };
     }
-    huobaoMeta = {
+    longMeta = {
       ok: dual.ok,
       image_prompt: dual.image_prompt,
       video_prompt: dual.video_prompt,
@@ -1054,7 +1054,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     );
     if (locked && locked.image_prompt) {
       basePrompt = locked.image_prompt;
-      huobaoMeta = {
+      longMeta = {
         ok: locked.ok !== false,
         image_prompt: locked.image_prompt,
         lockHash: locked.lockHash || null,
@@ -1102,15 +1102,15 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     };
   }
 
-  // Dual script modes: project scriptMode (laoli default) with segment
-  // override. huobao video dispatch compiles the segment into a 3s-line
+  // Dual script modes: project scriptMode (field default) with segment
+  // override. long video dispatch compiles the segment into a 3s-line
   // video_prompt (6 slots/line, @名 from ID bindings verbatim) and the
   // @名一致性锁 blocks dispatch on any unbound/mismatched @名字.
   const scriptMode = resolveScriptMode(payload.projectScriptMode, payload.scriptMode);
-  let huobaoVideoPromptMeta = null;
+  let longVideoPromptMeta = null;
   let effectiveVideoPrompt = videoPromptField;
-  if (scriptMode === 'huobao' && inferredKind === 'video') {
-    const segmentShots = [payload.huobaoShots, payload.segmentShots, payload.shots, payload.storyboardShots]
+  if (scriptMode === 'long' && inferredKind === 'video') {
+    const segmentShots = [payload.longShots, payload.segmentShots, payload.shots, payload.storyboardShots]
       .find((x) => Array.isArray(x) && x.length > 0) || null;
     const bindings = {
       characters: payload.characters || payload.characterBindings || [],
@@ -1118,7 +1118,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
       props: payload.propBindings || (Array.isArray(payload.props) ? payload.props : []),
     };
     if (segmentShots) {
-      const compiled = compileHuobaoVideoPrompt({
+      const compiled = compileLongVideoPrompt({
         shots: segmentShots,
         characters: bindings.characters,
         scenes: bindings.scenes,
@@ -1127,7 +1127,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         atmosphere: payload.atmosphere || '',
         durationSec: Number(payload.segmentDurationSec) > 0 ? Number(payload.segmentDurationSec) : undefined,
       });
-      huobaoVideoPromptMeta = compiled;
+      longVideoPromptMeta = compiled;
       effectiveVideoPrompt = compiled.video_prompt;
       if (!rawPrompt || payload.useCompiledPrompt !== false) {
         basePrompt = compiled.video_prompt;
@@ -1146,14 +1146,14 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
       return {
         ok: false,
         status: 422,
-        error: 'HUOBAO_AT_MENTION_MISMATCH',
-        code: 'HUOBAO_AT_MENTION_MISMATCH',
+        error: 'LONG_AT_MENTION_MISMATCH',
+        code: 'LONG_AT_MENTION_MISMATCH',
         message: atCheck.mismatches.map((m) => m.message).join('；'),
         mismatches: atCheck.mismatches,
         scriptMode,
       };
     }
-    if (huobaoVideoPromptMeta) huobaoVideoPromptMeta = { ...huobaoVideoPromptMeta, atMentionCheck: atCheck };
+    if (longVideoPromptMeta) longVideoPromptMeta = { ...longVideoPromptMeta, atMentionCheck: atCheck };
   }
 
   const contractMeta = applyBridgePromptContracts({
@@ -1535,10 +1535,10 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     image_prompt: imagePromptField || null,
     video_prompt: effectiveVideoPrompt || null,
     scriptMode,
-    huobaoVideoPrompt: huobaoVideoPromptMeta,
+    longVideoPrompt: longVideoPromptMeta,
     compiledProtocol,
     compiledValidation,
-    huobaoMeta,
+    longMeta,
     contractMeta,
     sanitizeReport,
     tailFrameRelay: tailFrameRelayMeta,
@@ -1773,14 +1773,14 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     video_prompt: videoPromptField,
     compiledProtocol,
     compiledValidation,
-    huobaoMeta,
+    longMeta,
     contractMeta,
     sanitizeReport,
     tailFrameRelay,
     storyboardMode,
     storyboardSheet,
     scriptMode,
-    huobaoVideoPrompt,
+    longVideoPrompt,
     style: styleMeta,
     warnings: preparedWarnings,
   } = prepared;
@@ -1922,12 +1922,12 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ...(imagePromptField ? { image_prompt: imagePromptField } : {}),
     ...(videoPromptField ? { video_prompt: videoPromptField } : {}),
     ...(compiledProtocol ? { compiledProtocol, compiledValidation } : {}),
-    ...(huobaoMeta ? { huobaoMeta } : {}),
+    ...(longMeta ? { longMeta } : {}),
     ...(tailFrameRelay ? { tailFrameRelay } : {}),
     ...(storyboardSheet ? { storyboardMode, storyboardSheet, firstFrame: null } : {}),
-    scriptMode: scriptMode || 'laoli',
+    scriptMode: scriptMode || 'field',
     ...(prepared.blocking ? { blocking: prepared.blocking } : {}),
-    ...(huobaoVideoPrompt ? { huobaoVideoPrompt } : {}),
+    ...(longVideoPrompt ? { longVideoPrompt } : {}),
     ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
     ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
     ...(payload.externalTaskId ? { externalTaskId: maskSecrets(String(payload.externalTaskId)) } : {}),
@@ -2001,8 +2001,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     tailFrameRelay,
     storyboardMode,
     storyboardSheet,
-    scriptMode: scriptMode || 'laoli',
-    huobaoVideoPrompt: huobaoVideoPrompt || null,
+    scriptMode: scriptMode || 'field',
+    longVideoPrompt: longVideoPrompt || null,
     blocking: prepared.blocking || null,
     video_prompt: videoPromptField || null,
     receipt: rcpt,
@@ -2039,7 +2039,7 @@ export function listBridgeJobs(dataDir, projectId) {
     }
   }
   jobs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-  // ArcReel 过期标记：与当前生效画风比对，不自动重生
+  // 画风过期标记：与当前生效画风比对，不自动重生
   const styleState = loadStyleStateSafe(dataDir, dirs.projectId);
   const annotatedJobs = jobs.map((job) => {
     const current = resolveDispatchStylePack(styleState || {}, { shotId: job.shotId || '' }).pack;

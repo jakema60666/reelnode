@@ -6,7 +6,7 @@
  *  1. Character voice sample metadata validation & availability status
  *  2. Structured dubbing instructions (pace / pause / timbre / breath / emphasis)
  *  3. Per-shot emotion markup (emotion tag / intensity 1-5 / stress & pause cues)
- *     coordinated with huobaoPrompt's emotionBeat / bgmPrompt / sfx (non-destructive)
+ *     coordinated with segmentPrompt's emotionBeat / bgmPrompt / sfx (non-destructive)
  *  4. Per-shot voiceover binding (voiceAudioUrl / voiceTakeId / voiceStatus / voiceDurationSec)
  *     & bidirectional sync between canvas nodes and episodeSpec
  *  5. Voice QC rules & readiness/pass-rate summary
@@ -201,7 +201,7 @@ export function validateVoiceSample(input = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 1b. Voice Identity: laoli sheet strip + huobao reference audio + TTS voice ID
+// 1b. Voice Identity: field sheet strip + long reference audio + TTS voice ID
 // ---------------------------------------------------------------------------
 
 export const VOICE_STRIP_MAX_LABEL_WORDS = 8;
@@ -216,10 +216,10 @@ function voiceDataOf(charOrNode = {}) {
 
 /**
  * Normalizes the three-part voice identity binding:
- *  - laoli strip: voiceDescription (2-4 English sentences, text-only, never
+ *  - field strip: voiceDescription (2-4 English sentences, text-only, never
  *    rendered into the sheet) + voiceDescriptionLabel (<=8 English words,
  *    the only text allowed in the sheet bottom strip) + waveformAnchor.
- *  - huobao reference audio: voice_audio_url / voice_audio_name.
+ *  - long reference audio: voice_audio_url / voice_audio_name.
  *  - TTS voice ID: voiceId (alias ttsVoiceId).
  * Wardrobe variants set reuseVoiceFrom/baseCharacterId and reuse the base
  * waveform without re-rendering the label.
@@ -253,7 +253,7 @@ function countSentences(text) {
 }
 
 /**
- * Validates the laoli strip fields. In production mode a missing strip is an
+ * Validates the field strip fields. In production mode a missing strip is an
  * error (blocks persistence); otherwise it is a warning. Malformed fields
  * (label >8 words / non-English, description not 2-4 English sentences) are
  * always errors. Missing reference audio AND missing TTS ID together is a
@@ -300,7 +300,7 @@ export function validateVoiceIdentity(charOrNode = {}, { production = false } = 
 }
 
 /**
- * Compiles the laoli bottom-strip prompt lines for a character sheet.
+ * Compiles the field bottom-strip prompt lines for a character sheet.
  * The full voiceDescription is deliberately NOT included (text-only handoff).
  */
 export function compileVoiceStripPromptLines(charOrNode = {}) {
@@ -486,16 +486,16 @@ export function normalizeShotEmotionMarkup(raw, fallbackDialogue = '') {
 }
 
 /**
- * Coordinates per-shot emotion markup with huobaoPrompt fields (emotionBeat / bgmPrompt / sfx).
+ * Coordinates per-shot emotion markup with segmentPrompt fields (emotionBeat / bgmPrompt / sfx).
  * Preserves any existing timed `segments` array untouched.
  */
-export function syncEmotionWithHuobao(shot = {}, emotionMarkupInput) {
+export function syncEmotionWithLong(shot = {}, emotionMarkupInput) {
   const em = normalizeShotEmotionMarkup(
     emotionMarkupInput !== undefined ? emotionMarkupInput : (shot.emotionMarkup || shot.emotionBeat),
     shot.dialogue || ''
   );
 
-  // Format compatible with huobaoPrompt emotionBeat string display
+  // Format compatible with segmentPrompt emotionBeat string display
   const beatParts = [];
   if (em.intensity !== null) beatParts.push(`强度 ${em.intensity}/5`);
   if (em.emotion) beatParts.push(em.emotion);

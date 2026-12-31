@@ -2,7 +2,7 @@
  * ReelNode P2: Voice Pipeline & Dubbing QC UI Module
  * Features:
  *  - Character voice sample binding, validation, preview (<audio>), and structured dubbing instruction
- *  - Per-shot emotion markup (tag / intensity 1-5 / stress & pause cues) synced with huobaoPrompt fields
+ *  - Per-shot emotion markup (tag / intensity 1-5 / stress & pause cues) synced with segmentPrompt fields
  *  - Per-shot voiceover status (unassigned / pending / ready / approved / failed), audio preview, duration check
  *  - Voice QC summary dashboard & issue list
  *  - Works offline via localStorage fallback demo state when no backend server is attached
@@ -334,9 +334,9 @@
 
     if (activeTab === 'overview' || activeTab === 'shots') {
       html += '<div class="vp-section">';
-      html += '<div class="vp-section-title"><span>逐镜配音与情绪标注（Per-Shot Dubbing &amp; Emotion Markup）</span><span class="vp-muted">与 huobaoPrompt emotionBeat / bgmPrompt / sfx 协调透传</span></div>';
+      html += '<div class="vp-section-title"><span>逐镜配音与情绪标注（Per-Shot Dubbing &amp; Emotion Markup）</span><span class="vp-muted">与 segmentPrompt emotionBeat / bgmPrompt / sfx 协调透传</span></div>';
       html += '<div class="vp-shot-table-wrap"><table class="vp-shot-table"><thead><tr>';
-      html += '<th>分镜 / 台词</th><th>角色 / 样本</th><th>情绪标注</th><th>huobao 联动</th><th>配音状态</th><th>时长 (配音/镜头)</th><th>音频引用</th>';
+      html += '<th>分镜 / 台词</th><th>角色 / 样本</th><th>情绪标注</th><th>长集联动</th><th>配音状态</th><th>时长 (配音/镜头)</th><th>音频引用</th>';
       html += '</tr></thead><tbody>';
       state.shots.forEach(function (s, sIdx) {
         var em = s.emotionMarkup || {};

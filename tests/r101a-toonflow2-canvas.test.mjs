@@ -634,7 +634,7 @@ test('r101a P0-4(c): director-stage escapes attrs/color style injection, inspect
     { file: 'canvas/mvp-lighting-presets.js', fn: 'escapeHtml' },
     { file: 'canvas/mvp-character-wardrobe.js', fn: 'escHtml' },
     { file: 'canvas/mvp-flow-planner.js', fn: 'escHtml' },
-    { file: 'canvas/mvp-huobao-prompt.js', fn: 'safeHtml' },
+    { file: 'canvas/mvp-segment-prompt.js', fn: 'safeHtml' },
   ];
   for (const spec of helperSpecs) {
     const src = readCanvas(spec.file);

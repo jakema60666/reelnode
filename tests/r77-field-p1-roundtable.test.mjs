@@ -19,7 +19,7 @@ import {
   gradeForScore,
   validateBlindReviewRound,
   validateTrimApplication,
-} from '../src/core/laoliP1Roundtable.js';
+} from '../src/core/fieldP1Roundtable.js';
 
 const seat = (seatId, over = {}) => ({
   seatId,

@@ -307,7 +307,7 @@ function renderInspector() {
     </div>` : ''}
   `;
   if (typeof renderReferenceInspectorSection === 'function') renderReferenceInspectorSection(body, sel);
-  if (typeof renderHuobaoInspectorSection === 'function') renderHuobaoInspectorSection(body, sel);
+  if (typeof renderLongInspectorSection === 'function') renderLongInspectorSection(body, sel);
   body.querySelector('#camBody').addEventListener('change', (e) => { cameraConfig.body = e.target.value; saveInspectorEnvelopeSection('cameraConfig', cameraConfig); renderInspector(); });
   body.querySelector('#camLens').addEventListener('change', (e) => { cameraConfig.lens = e.target.value; saveInspectorEnvelopeSection('cameraConfig', cameraConfig); renderInspector(); });
   body.querySelector('#btnTakePrev').addEventListener('click', () => {

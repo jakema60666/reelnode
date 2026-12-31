@@ -6,11 +6,11 @@ import {
   validateAddressLedger,
   validateFactChain,
   validateOpeningHook,
-  validateLaoliP1DialogueFact,
-  formatLaoliP1DialogueFactReport,
+  validateFieldP1DialogueFact,
+  formatFieldP1DialogueFactReport,
   FACT_CLASSIFICATIONS,
   KEY_SETTING_KINDS,
-} from '../src/core/laoliP1DialogueFact.js';
+} from '../src/core/fieldP1DialogueFact.js';
 
 const codes = (res) => res.issues.map((i) => i.code);
 const has = (res, code, severity) =>
@@ -449,9 +449,9 @@ test('aggregate + Chinese report lists sections, exports, verdict', () => {
     factChain: { claims: [{ id: 'F1', classification: 'FACT', text: '事实', sourceRef: '原文' }] },
     ...GOOD_OPENING,
   };
-  const agg = validateLaoliP1DialogueFact(input);
+  const agg = validateFieldP1DialogueFact(input);
   assert.equal(agg.status, 'pass', JSON.stringify(agg.issues));
-  const report = formatLaoliP1DialogueFactReport(input);
+  const report = formatFieldP1DialogueFactReport(input);
   for (const needle of ['台词拟人化', '称呼账本', '事实权威链', '首 10 秒', 'validateAddressLedger', '总判定：通过']) {
     assert.ok(report.includes(needle), needle);
   }
@@ -460,10 +460,10 @@ test('aggregate + Chinese report lists sections, exports, verdict', () => {
     ...input,
     addressLedger: [{ speaker: '林默', target: '陈默', address: '老陈', stage: '初识', forbidden: ['老陈'] }],
   };
-  const badAgg = validateLaoliP1DialogueFact(bad);
+  const badAgg = validateFieldP1DialogueFact(bad);
   assert.equal(badAgg.summary.errorCount, 1, JSON.stringify(badAgg.issues));
-  assert.ok(formatLaoliP1DialogueFactReport(badAgg).includes('FORBIDDEN_ADDRESS'));
-  assert.ok(formatLaoliP1DialogueFactReport(bad).includes('不通过'));
+  assert.ok(formatFieldP1DialogueFactReport(badAgg).includes('FORBIDDEN_ADDRESS'));
+  assert.ok(formatFieldP1DialogueFactReport(bad).includes('不通过'));
 });
 
 test('determinism: same input yields identical issues', () => {

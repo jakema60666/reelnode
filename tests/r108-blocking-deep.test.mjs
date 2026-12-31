@@ -1,7 +1,7 @@
 /**
  * ReelNode R108 — deep blocking: coordinate registry + five-element
- * placements (laoli) + geometric axis crossing / neutral / mirror /
- * projection spacing (Toonflow) + anchor/along/cast gates (shuohao) +
+ * placements (field) + geometric axis crossing / neutral / mirror /
+ * projection spacing (blocking geometry) + anchor/along/cast gates (anchor staging) +
  * top-down map reference + handover cards + 3D stage roundtrip.
  * Real server, real HTTP for persistence + dispatch.
  */

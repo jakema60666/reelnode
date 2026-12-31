@@ -17,9 +17,9 @@ import {
   routeScene,
   validateLongDialogueRelation,
   validateCrowdBehavior,
-  validateLaoliP1,
-  formatLaoliP1Report,
-} from '../src/core/laoliP1CameraPrevis.js';
+  validateFieldP1,
+  formatFieldP1Report,
+} from '../src/core/fieldP1CameraPrevis.js';
 
 const seg = (over = {}) => ({
   id: 'S1', sceneId: '大殿', shotScale: '中景', cameraAngle: '侧45°',
@@ -34,7 +34,7 @@ test('physics axioms: four declared, false flag is error, true/absent passes', (
   const bad = validateCameraPhysics([seg({ physics: { cameraReachable: false, 实体守恒: false } })]);
   assert.equal(bad.errorCount, 2);
   assert.ok(cats(bad).every((c) => c === 'physics_axiom:error'));
-  assert.match(formatLaoliP1Report(bad), /机位可达/);
+  assert.match(formatFieldP1Report(bad), /机位可达/);
   const ok = validateCameraPhysics([seg({ physics: { cameraReachable: true } }), seg({ id: 'S2' })]);
   assert.equal(ok.errorCount, 0);
 });
@@ -75,7 +75,7 @@ test('camera budget: side45 share too low warns; healthy mix passes', () => {
     id: `G${i}`, cameraAngle: i < 2 ? '平视' : i === 2 ? '荷兰角' : '侧45°',
   }));
   const ok = validateCameraPhysics(healthy);
-  assert.equal(ok.ok, true, formatLaoliP1Report(ok));
+  assert.equal(ok.ok, true, formatFieldP1Report(ok));
 });
 
 test('style taboo: 3D close-up eye-level front is error; side45 close-up ok', () => {
@@ -154,7 +154,7 @@ test('previsual board: cells = shots, seven phases per cell, exit frame six fiel
   assert.deepEqual(b2.entryFrame, b1.exitFrame);
   assert.match(b1.shotText, /SHOT_TEXT 俯视走位卡/);
   const r = validatePrevisualBoard(board, [actionSeg(), seg({ id: 'A2' })]);
-  assert.equal(r.ok, true, formatLaoliP1Report(r));
+  assert.equal(r.ok, true, formatFieldP1Report(r));
 });
 
 test('previsual validate: missing board / cell mismatch / action phase / frame mismatch errors', () => {
@@ -273,18 +273,18 @@ test('crowd behavior: missing behavior warns, steal-focus errors, declared passe
   assert.equal(ok.issues.length, 0);
 });
 
-test('aggregate validateLaoliP1 + Chinese report; empty input tolerant', () => {
-  const r = validateLaoliP1([actionSeg(), seg({ id: 'A2', dialogueShotCount: 7 })], { genre: '武侠' });
+test('aggregate validateFieldP1 + Chinese report; empty input tolerant', () => {
+  const r = validateFieldP1([actionSeg(), seg({ id: 'A2', dialogueShotCount: 7 })], { genre: '武侠' });
   assert.equal(r.checkedSegments, 2);
   assert.equal(r.routes[0].route, 'combat');
   assert.ok(cats(r).includes('dialogue_relation:error')); // A2 长对白无关系镜
-  const report = formatLaoliP1Report(r);
-  assert.match(report, /漫剧老李P1-B校验/);
+  const report = formatFieldP1Report(r);
+  assert.match(report, /字段分镜P1-B校验/);
   assert.match(report, /路由/);
-  const empty = validateLaoliP1([]);
+  const empty = validateFieldP1([]);
   assert.equal(empty.ok, true);
-  assert.match(formatLaoliP1Report(empty), /全部通过/);
-  assert.equal(formatLaoliP1Report(null), '无校验结果');
+  assert.match(formatFieldP1Report(empty), /全部通过/);
+  assert.equal(formatFieldP1Report(null), '无校验结果');
 });
 
 test('agy review fixes: azimuth quadrants, cross-scene frame exempt, saturation %, route negation', () => {

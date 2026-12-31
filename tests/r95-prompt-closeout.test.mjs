@@ -20,8 +20,8 @@ import {
 import {
   buildImagePromptWithLocks,
   buildVideoPrompt,
-  generateHuobaoDualPrompts,
-} from '../src/core/huobaoPrompt.js';
+  generateLongDualPrompts,
+} from '../src/core/segmentPrompt.js';
 import {
   inferPhotographyParams,
   batchInferShotPhotographyParams,
@@ -36,8 +36,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-function loadBrowserHuobaoRuntime() {
-  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+function loadBrowserLongRuntime() {
+  const code = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
   const doc = {
     readyState: 'loading',
     addEventListener: () => {},
@@ -59,8 +59,8 @@ function loadBrowserHuobaoRuntime() {
     JSON,
     RegExp,
   });
-  vm.runInContext(code, ctx, { filename: 'canvas/mvp-huobao-prompt.js' });
-  return win.ReelNodeHuobaoPrompt;
+  vm.runInContext(code, ctx, { filename: 'canvas/mvp-segment-prompt.js' });
+  return win.ReelNodeSegmentPrompt;
 }
 
 function loadBrowserLightingRuntime({ fetchImpl } = {}) {
@@ -195,8 +195,8 @@ test('C1: webBridge formatClipboardPrompt + dispatch + dispatch-batch attach ANT
   }
 });
 
-test('C2 & C3: browser mvp-huobao-prompt keeps shot fields, builds [[PROP_LOCK]], uses era-adaptive prop scale, validates contracts, exports API, and fixes emptyTail + dialogue split', () => {
-  const ui = loadBrowserHuobaoRuntime();
+test('C2 & C3: browser mvp-segment-prompt keeps shot fields, builds [[PROP_LOCK]], uses era-adaptive prop scale, validates contracts, exports API, and fixes emptyTail + dialogue split', () => {
+  const ui = loadBrowserLongRuntime();
 
   // Required exports
   for (const fn of [
@@ -268,7 +268,7 @@ test('C2 & C3: browser mvp-huobao-prompt keeps shot fields, builds [[PROP_LOCK]]
   assert.ok(!ancientRes.segments[1].text.includes('长台词用来'));
 
   // Modal UI contains minimal contract controls
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf8');
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf8');
   for (const id of ['hbMetaEra', 'hbMetaProps', 'hbMetaMovement', 'hbMetaGridSheet', 'hbMetaIsStatic', 'hbContractBadge']) {
     assert.ok(src.includes(id), `Missing modal control #${id}`);
   }
@@ -418,7 +418,7 @@ test('C6: buildPropSheetPromptDetailed supports background options (default neut
   assert.ok(noList.warnings.some((w) => w.code === 'PROP_SHEET_POSSIBLE_PROPER_NOUN'));
 });
 
-test('C7: frame prompt sanitizer suite cleans all 4 categories with hit reports, preserves [[CHAR_LOCK]] verbatim, and runs inside huobaoPrompt pipeline', () => {
+test('C7: frame prompt sanitizer suite cleans all 4 categories with hit reports, preserves [[CHAR_LOCK]] verbatim, and runs inside segmentPrompt pipeline', () => {
   const dirty = [
     '[首帧静态画面 / image_prompt]',
     '[[CHAR_LOCK: 林默 | 年龄:28岁 | 外观:高挺鼻梁，左眉尾淡疤，利落短发 | 服装:黑袍 | fp=12345678]]',
@@ -455,8 +455,8 @@ test('C7: frame prompt sanitizer suite cleans all 4 categories with hit reports,
   assert.ok(stripOrphanPositionClauses('左侧站着，林默看门。').removed.length === 1);
   assert.ok(stripSceneAppearanceFragments('场景描述：古老客栈，高挺鼻梁，利落短发').removed.length >= 1);
 
-  // Real call inside huobaoPrompt.generateHuobaoDualPrompts / buildImagePromptWithLocks
-  const dual = generateHuobaoDualPrompts(
+  // Real call inside segmentPrompt.generateLongDualPrompts / buildImagePromptWithLocks
+  const dual = generateLongDualPrompts(
     {
       scene: '@青云大殿',
       characters: ['@林默'],

@@ -45,7 +45,7 @@ import {
   resolveBgmPresetFromRef,
 } from '../src/core/smartRoughCut.js';
 import { synthesizeBgmPresetWav } from './smartRoughCutService.mjs';
-import { FLOW_CLIP_SEC } from '../src/core/huobaoRules.js';
+import { FLOW_CLIP_SEC } from '../src/core/segmentRules.js';
 
 export { FLOW_CLIP_SEC };
 

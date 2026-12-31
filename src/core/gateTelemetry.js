@@ -1,4 +1,4 @@
-/** Gate telemetry: aggregate pass/fail/skipped per gate (shuohao .gates.jsonl idea, in-memory pure). */
+/** Gate telemetry: aggregate pass/fail/skipped per gate (gate log idea, in-memory pure). */
 export function summarizeGateRuns(runs=[]){
   const byGate={};
   for(const run of runs||[]){

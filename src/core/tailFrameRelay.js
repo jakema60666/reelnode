@@ -3,12 +3,12 @@
  * Seedance 尾帧接力与真实槽位素材职责绑定引擎（纯函数、ESM、零依赖、不可变深冻结）。
  *
  * 深度参考：
- *  - shuohao/skills/novel-storyboard/references/seedance-prompt.md
+ *  - segment prompt rules
  *    · 分镜路径传分镜图 + 上一段尾帧，每张只承担「素材职责」指定用途
  *    · 素材总数建议 4–5 个，不要用满上限，越需要精准参考的素材越靠前
  *    · 不用三视图/多视图当人物参考，避免 ID 漂移与「双胞胎」
  *    · 真实附件顺序决定编号，不在正文硬编码 @图片N
- *  - Toonflow-app/packages/skills/workflow/references/methods/formatRules/seedance.md
+ *  - segment prompt format rules
  *    · 默认每段独立生成（对齐光向、几何与开场状态），不默认接力
  *    · 尾帧接力是条件式、非默认：拆条后接不上且接头为近景时才推荐；宽景收益小，改为重写光向与几何
  *    · 启用尾帧接力前必须经用户确认（仅 role='user'）
@@ -504,7 +504,7 @@ export function evaluateTailFrameEligibility(prevSegment, currSegment, options =
   );
   const tailAvailability = resolveTailFrameAvailability(prevSegment);
 
-  // 拼接点运动状态检查（Toonflow：拼接点选在动作停顿或切点上，不选在运动中间）
+  // 拼接点运动状态检查（blocking geometry：拼接点选在动作停顿或切点上，不选在运动中间）
   const prevMotion = isPlainObject(prevSegment) ? cleanString(prevSegment.motionState || prevSegment.cutPoint).toLowerCase() : '';
   const currMotion = cleanString(currSegment.motionState || currSegment.cutPoint).toLowerCase();
   if (prevMotion === 'mid_motion' || currMotion === 'mid_motion') {

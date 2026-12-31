@@ -15,14 +15,14 @@ import {
 import {
   buildTimedSegments as coreBuildTimedSegments,
   buildVideoPrompt as coreBuildVideoPrompt,
-  generateHuobaoDualPrompts as coreGenerateDualPrompts,
-} from '../src/core/huobaoPrompt.js';
+  generateLongDualPrompts as coreGenerateDualPrompts,
+} from '../src/core/segmentPrompt.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOOPBACK_IPV4 = ['127', '0', '0', '1'].join('.');
 
 const CORE_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-core.js'), 'utf-8');
-const HUOBAO_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-huobao-prompt.js'), 'utf-8');
+const LONG_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-segment-prompt.js'), 'utf-8');
 const LIGHTING_SRC = fs.readFileSync(path.join(REPO_ROOT, 'canvas/mvp-lighting-presets.js'), 'utf-8');
 
 function makeTmpDir(prefix = 'rn-r99c-') {
@@ -192,7 +192,7 @@ function makeMiniEl(tag = 'div', attrs = {}) {
   return el;
 }
 
-function makeCanvasSandbox({ loadHuobao = false, loadLighting = false, customFetch = null, locationProtocol = 'http:', locationOrigin = `http://${LOOPBACK_IPV4}:8787` } = {}) {
+function makeCanvasSandbox({ loadLong = false, loadLighting = false, customFetch = null, locationProtocol = 'http:', locationOrigin = `http://${LOOPBACK_IPV4}:8787` } = {}) {
   const storage = createStorage();
   const elements = new Map();
   const toasts = [];
@@ -262,7 +262,7 @@ function makeCanvasSandbox({ loadHuobao = false, loadLighting = false, customFet
   };
   sandbox.window.saveLocal = sandbox.saveLocal;
 
-  if (loadHuobao) vm.runInContext(HUOBAO_SRC, sandbox, { filename: 'canvas/mvp-huobao-prompt.js' });
+  if (loadLong) vm.runInContext(LONG_SRC, sandbox, { filename: 'canvas/mvp-segment-prompt.js' });
   if (loadLighting) vm.runInContext(LIGHTING_SRC, sandbox, { filename: 'canvas/mvp-lighting-presets.js' });
 
   return {
@@ -276,8 +276,8 @@ function makeCanvasSandbox({ loadHuobao = false, loadLighting = false, customFet
 }
 
 test('NF-1: browser & core preserve [[PROP_LOCK]]/[[CHAR_LOCK]] verbatim while stripping modern prop hits outside locks', () => {
-  const ctx = makeCanvasSandbox({ loadHuobao: true });
-  const br = ctx.sandbox.ReelNodeHuobaoPrompt;
+  const ctx = makeCanvasSandbox({ loadLong: true });
+  const br = ctx.sandbox.ReelNodeSegmentPrompt;
 
   const propLock = '[[PROP_LOCK: 秘宝匣 | 材质:古木 | 颜色:暗棕 | 尺寸:20cm | 备注:内含遥控器与液晶电视残片 | #abcd1234]]';
   const charLock = '[[CHAR_LOCK: 林默 | 年龄:28岁 | 外观:手持遥控器虚影 | 服装:古装长袍 | fp=1234abcd]]';
@@ -338,7 +338,7 @@ test('NF-1: browser & core preserve [[PROP_LOCK]]/[[CHAR_LOCK]] verbatim while s
   assert.ok(!brOutsideImg.includes('遥控器'), 'browser image_prompt must strip 遥控器 outside lock blocks');
   assert.ok(!brOutsideImg.includes('液晶电视'), 'browser image_prompt must strip 液晶电视 outside lock blocks');
 
-  // Core generateHuobaoDualPrompts must behave identically
+  // Core generateLongDualPrompts must behave identically
   const coreDual = coreGenerateDualPrompts(
     {
       ...block,
@@ -471,9 +471,9 @@ test('NF-2: batchInfer hits real server/index.mjs via loopback base with real pr
 });
 
 test('C-1b: Modal renders per-shot endFrameCamera/cameraEvolution/props, Inspector syncs era/props/movement, edits persist to node data + saveLocal', () => {
-  const ctx = makeCanvasSandbox({ loadHuobao: true });
+  const ctx = makeCanvasSandbox({ loadLong: true });
   const { sandbox } = ctx;
-  const br = sandbox.ReelNodeHuobaoPrompt;
+  const br = sandbox.ReelNodeSegmentPrompt;
 
   vm.runInContext(`
     state.nodes = [
@@ -510,7 +510,7 @@ test('C-1b: Modal renders per-shot endFrameCamera/cameraEvolution/props, Inspect
 
   // 1) Inspector section renders and edits era / props / movement + triggers saveLocal
   const inspBody = makeMiniEl('div');
-  sandbox.renderHuobaoInspectorSection(inspBody, videoNode);
+  sandbox.renderLongInspectorSection(inspBody, videoNode);
   const inspBox = inspBody.children[0];
   assert.ok(inspBox, 'inspector box must be appended');
   assert.match(inspBox.innerHTML, /id="inspHbEra"/);
@@ -528,10 +528,10 @@ test('C-1b: Modal renders per-shot endFrameCamera/cameraEvolution/props, Inspect
   assert.equal(ctx.getSaveCalls(), 3, 'each inspector field edit must call saveLocal');
 
   // 2) Modal renders per-shot endFrameCamera / cameraEvolution / props and persists edits to node.data
-  const modal = makeMiniEl('div', { id: 'huobaoPromptModal' });
-  const modalBody = makeMiniEl('div', { id: 'huobaoPromptBody' });
-  ctx.elements.set('huobaoPromptModal', modal);
-  ctx.elements.set('huobaoPromptBody', modalBody);
+  const modal = makeMiniEl('div', { id: 'segmentPromptModal' });
+  const modalBody = makeMiniEl('div', { id: 'segmentPromptBody' });
+  ctx.elements.set('segmentPromptModal', modal);
+  ctx.elements.set('segmentPromptBody', modalBody);
 
   br.openModal('vid_c1b');
   assert.match(modalBody.innerHTML, /data-hb-field="endFrameCamera"/);
@@ -563,8 +563,8 @@ test('C-1b: Modal renders per-shot endFrameCamera/cameraEvolution/props, Inspect
 });
 
 test('N-1 & NF-3/NF-5: depth_of_field parity, segSound block.sfx fallback, Flow alignToActualDuration, stripUnlisted placeholder safety, and cleanField newline preservation', () => {
-  const ctx = makeCanvasSandbox({ loadHuobao: true });
-  const br = ctx.sandbox.ReelNodeHuobaoPrompt;
+  const ctx = makeCanvasSandbox({ loadLong: true });
+  const br = ctx.sandbox.ReelNodeSegmentPrompt;
 
   // 1) buildLastFramePrompt forwards depth_of_field in both core and browser
   const shotInput = {

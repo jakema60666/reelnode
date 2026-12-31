@@ -34,7 +34,7 @@ const EXPECTED_PALETTE_TYPES = [
 const EXPECTED_TOOLBAR_BUTTON_IDS = [
   'btnUndo', 'btnRedo', 'btnGroup', 'btnBoxSelect', 'btnSnap', 'btnAutoLayout', 'btnFit',
   'btnLocateChar', 'btnLocateScene', 'btnViewCanvas', 'btnViewStoryboard',
-  'btnAiMenu', 'btnScriptImport', 'btnQueuePanel', 'btnHuobaoPrompt', 'btnSensitiveCheck',
+  'btnAiMenu', 'btnScriptImport', 'btnQueuePanel', 'btnSegmentPrompt', 'btnSensitiveCheck',
   'btnQualityGates', 'btnFlowPlan', 'btnVoicePipeline', 'btnTurnaroundBackfill',
   'btnChapterPipeline', 'btnDirectorStage', 'btnTimelineEditor', 'btnMulticamGrid',
   'btnLightingPresets', 'btnCharacterWardrobe', 'btnStylePacks',

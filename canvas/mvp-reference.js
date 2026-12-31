@@ -45,18 +45,19 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   });
 }
 
-/* Script mode (转剧本/分镜双模式): project-level toggle, laoli default /
- * huobao optional. Stored under a reelnode_* key so the project envelope
+/* Script mode (转剧本/分镜双模式): project-level toggle, field default /
+ * long optional. Stored under a reelnode_* key so the project envelope
  * mirrors it. Segment/node data.scriptMode overrides the project setting;
- * unknown values fall back to laoli. */
+ * unknown values fall back to field. */
 const SCRIPT_MODE_KEY = 'reelnode_script_mode_v1';
 function getProjectScriptMode() {
   try {
-    return localStorage.getItem(SCRIPT_MODE_KEY) === 'huobao' ? 'huobao' : 'laoli';
-  } catch (_e) { return 'laoli'; }
+    const saved = localStorage.getItem(SCRIPT_MODE_KEY);
+    return (saved === 'long' || saved === 'huobao') ? 'long' : 'field'; // legacy value migrates on next write
+  } catch (_e) { return 'field'; }
 }
 function setProjectScriptMode(mode) {
-  const next = mode === 'huobao' ? 'huobao' : 'laoli';
+  const next = mode === 'long' ? 'long' : 'field';
   try { localStorage.setItem(SCRIPT_MODE_KEY, next); } catch (_e) { /* storage unavailable */ }
   renderScriptModePill();
   return next;
@@ -65,10 +66,10 @@ function renderScriptModePill() {
   if (typeof document === 'undefined') return;
   const pill = document.getElementById('scriptModePill');
   if (!pill) return;
-  const huobao = getProjectScriptMode() === 'huobao';
-  pill.textContent = huobao ? '剧本：huobao' : '剧本：laoli';
-  pill.style.borderColor = huobao ? 'rgba(56,189,248,0.6)' : '';
-  pill.style.color = huobao ? '#7dd3fc' : '';
+  const long = getProjectScriptMode() === 'long';
+  pill.textContent = long ? '剧本：长集' : '剧本：短集';
+  pill.style.borderColor = long ? 'rgba(56,189,248,0.6)' : '';
+  pill.style.color = long ? '#7dd3fc' : '';
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('DOMContentLoaded', () => {
@@ -77,11 +78,11 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     if (pill && pill.dataset.boundClick !== '1') {
       pill.dataset.boundClick = '1';
       pill.addEventListener('click', () => {
-        const next = setProjectScriptMode(getProjectScriptMode() === 'huobao' ? 'laoli' : 'huobao');
+        const next = setProjectScriptMode(getProjectScriptMode() === 'long' ? 'field' : 'long');
         if (typeof toast === 'function') {
-          toast(next === 'huobao'
-            ? 'huobao 模式：一章一集 300-390s，段 8-15s 装 2-4 子镜，3s 一行 video_prompt，@名一致性锁'
-            : 'laoli 模式（默认）：单集 60-180s 默认 90s，保留率 90% 告警/75% 阻断');
+          toast(next === 'long'
+            ? '长集模式：一章一集 300-390s，段 8-15s 装 2-4 子镜，3s 一行 video_prompt，@名一致性锁'
+            : '短集模式（默认）：单集 60-180s 默认 90s，保留率 90% 告警/75% 阻断');
         }
       });
     }
@@ -450,8 +451,8 @@ function buildPropSheetPromptDetailedClient(prop = {}, opts = {}) {
     ...(Array.isArray(p.orgNames) ? p.orgNames : []),
   ]);
 
-  if (typeof window !== 'undefined' && window.ReelNodeHuobaoPrompt && typeof window.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed === 'function') {
-    return window.ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed(p, {
+  if (typeof window !== 'undefined' && window.ReelNodeSegmentPrompt && typeof window.ReelNodeSegmentPrompt.buildPropSheetPromptDetailed === 'function') {
+    return window.ReelNodeSegmentPrompt.buildPropSheetPromptDetailed(p, {
       ...o,
       characterNames,
       aliases,
@@ -460,7 +461,7 @@ function buildPropSheetPromptDetailedClient(prop = {}, opts = {}) {
     });
   }
 
-  const err = new Error('PROP_PROMPT_DELEGATE_MISSING: ReelNodeHuobaoPrompt.buildPropSheetPromptDetailed is not loaded');
+  const err = new Error('PROP_PROMPT_DELEGATE_MISSING: ReelNodeSegmentPrompt.buildPropSheetPromptDetailed is not loaded');
   err.code = 'PROP_PROMPT_DELEGATE_MISSING';
   throw err;
 }
@@ -1718,10 +1719,10 @@ function buildBridgeDispatchPayloadForNode(sel) {
     jobPayload.storyboardMode = d.storyboardMode;
   }
   jobPayload.projectScriptMode = getProjectScriptMode();
-  if (d.scriptMode === 'huobao' || d.scriptMode === 'laoli') {
-    jobPayload.scriptMode = d.scriptMode;
+  if (['long', 'field', 'huobao', 'laoli'].includes(d.scriptMode)) {
+    jobPayload.scriptMode = (d.scriptMode === 'long' || d.scriptMode === 'huobao') ? 'long' : 'field';
   }
-  if (Array.isArray(d.huobaoShots)) jobPayload.huobaoShots = d.huobaoShots;
+  if (Array.isArray(d.longShots)) jobPayload.longShots = d.longShots;
   if (Array.isArray(d.segmentShots)) jobPayload.segmentShots = d.segmentShots;
   if (Array.isArray(d.characters)) jobPayload.characters = d.characters;
   if (d.scene && typeof d.scene === 'object') jobPayload.scene = d.scene;
@@ -1780,7 +1781,7 @@ async function dispatchBridgeJobFromCanvas(jobOpts = {}) {
     ...(opts.storyboardMode ? { storyboardMode: opts.storyboardMode } : {}),
     ...(opts.projectScriptMode ? { projectScriptMode: opts.projectScriptMode } : {}),
     ...(opts.scriptMode ? { scriptMode: opts.scriptMode } : {}),
-    ...(Array.isArray(opts.huobaoShots) ? { huobaoShots: opts.huobaoShots } : {}),
+    ...(Array.isArray(opts.longShots) ? { longShots: opts.longShots } : {}),
     ...(Array.isArray(opts.segmentShots) ? { segmentShots: opts.segmentShots } : {}),
     ...(Array.isArray(opts.characters) ? { characters: opts.characters } : {}),
     ...(opts.scene && typeof opts.scene === 'object' ? { scene: opts.scene } : {}),

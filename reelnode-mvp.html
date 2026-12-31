@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="./canvas/mvp-styles.css" />
   <link rel="stylesheet" href="./canvas/studio-r18.css" />
   <link rel="stylesheet" href="./canvas/mvp-yingce-parity.css" />
-  <link rel="stylesheet" href="./canvas/mvp-huobao-prompt.css" />
+  <link rel="stylesheet" href="./canvas/mvp-segment-prompt.css" />
   <link rel="stylesheet" href="./canvas/mvp-voice-pipeline.css" />
   <link rel="stylesheet" href="./canvas/mvp-turnaround-backfill.css" />
   <link rel="stylesheet" href="./canvas/mvp-asset-sync.css" />
@@ -37,7 +37,7 @@
       <span id="modeBadge" class="mode-pill" style="cursor:pointer;background:rgba(16,185,129,0.18);border-color:rgba(16,185,129,0.5);color:#6ee7b7;" title="点击切换：网页订阅模式（默认，零API费用） / API 备选模式">网页订阅模式 · 零API</span>
       <span id="accountPill" class="cost-pill" style="cursor:pointer;border-color:rgba(56,189,248,0.45);color:#7dd3fc;" title="点击管理或切换 Google 账号槽位 (/u/0, /u/1...)">账号 A /u/0</span>
       <span id="storyboardModePill" class="cost-pill" style="cursor:pointer;" title="故事板整页模式：关（默认，逐镜首帧）/ 开（每段一页宫格图，审片批准后派 Flow）">故事板：关</span>
-      <span id="scriptModePill" class="cost-pill" style="cursor:pointer;" title="转剧本/分镜模式：laoli（默认，单集60-180s默认90s）/ huobao（一章一集300-390s，段8-15s装2-4子镜，3s一行video_prompt，@名一致性锁）">剧本：laoli</span>
+      <span id="scriptModePill" class="cost-pill" style="cursor:pointer;" title="转剧本/分镜模式：短集（默认，单集60-180s默认90s）/ 长集（一章一集300-390s，段8-15s装2-4子镜，3s一行video_prompt，@名一致性锁）">剧本：短集</span>
       <span id="stylePackPill" class="cost-pill" style="cursor:pointer;border-color:rgba(232,179,75,0.55);color:#f5c86b;" title="画风：项目级风格包，派发角色卡/场景卡/首帧/视频时实时注入；未选走默认漫剧包兜底">画风：国漫3D默认（默认）</span>
       <span id="saveIndicator" class="save-pill hide-sm">已自动保存</span>
       <span id="costPill" class="cost-pill" title="点击查看成本明细与预算">预估 $0.00</span>
@@ -76,7 +76,7 @@
         </div>
         <button class="btn" id="btnScriptImport" title="结构化剧本导入器（拆解角色/场景/分镜/引用/缺失校验）" aria-label="剧本导入"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg><span>导入剧本</span></button>
         <button class="btn" id="btnQueuePanel" title="四类生成统一排队队列" aria-label="生成队列"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span id="queueBadge" class="yp-badge">0</span></button>
-        <button class="btn btn-icon" id="btnHuobaoPrompt" title="huobao-drama 时间分段双提示词生成器与合规校验" aria-label="分段提示词"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 3 3-3 3"/></svg></button>
+        <button class="btn btn-icon" id="btnSegmentPrompt" title="长集分镜 时间分段双提示词生成器与合规校验" aria-label="分段提示词"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/><path d="m17 15 3 3-3 3"/></svg></button>
         <button class="btn btn-icon" id="btnSensitiveCheck" title="敏感表述检测与安全改写建议（只读检测，仅手动确认后替换）" aria-label="敏感表述改写"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
         <button class="btn btn-icon" id="btnQualityGates" title="质量门禁中心（对白密度 / 段间连贯 / 成片 QC 终检）" aria-label="质量门禁"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
         <button class="btn btn-icon" id="btnFlowPlan" title="Flow 8 秒时长规划（超长自动拆段 / 同场过短合并 / 跨场禁合）" aria-label="Flow 8 秒规划"><svg class="tb-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
@@ -494,14 +494,14 @@
   <div class="queue-drawer-body" id="queueDrawerBody"></div>
 </aside>
 
-<!-- huobao-drama Timed Segment Dual Prompt Modal -->
-<div class="modal-backdrop" id="huobaoPromptModal">
+<!-- 长集分镜 Timed Segment Dual Prompt Modal -->
+<div class="modal-backdrop" id="segmentPromptModal">
   <div class="modal hb-modal">
     <div class="modal-header">
-      <span style="font-weight:700;font-size:14px;">时间分段双提示词生成器 &amp; 合规校验（huobao-drama）</span>
-      <button class="node-icon-btn" id="btnCloseHuobaoPrompt" type="button">✕</button>
+      <span style="font-weight:700;font-size:14px;">时间分段双提示词生成器 &amp; 合规校验（长集分镜）</span>
+      <button class="node-icon-btn" id="btnCloseSegmentPrompt" type="button">✕</button>
     </div>
-    <div class="modal-body hb-modal-body" id="huobaoPromptBody"></div>
+    <div class="modal-body hb-modal-body" id="segmentPromptBody"></div>
   </div>
 </div>
 
@@ -591,7 +591,7 @@
   <script src="./canvas/mvp-canvas-ux.js"></script>
   <script src="./canvas/studio-r18.js"></script>
   <script src="./canvas/mvp-yingce-parity.js"></script>
-  <script src="./canvas/mvp-huobao-prompt.js"></script>
+  <script src="./canvas/mvp-segment-prompt.js"></script>
   <script src="./canvas/mvp-voice-pipeline.js"></script>
   <script src="./canvas/mvp-turnaround-backfill.js"></script>
   <script src="./canvas/mvp-asset-sync.js"></script>

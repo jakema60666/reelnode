@@ -6,10 +6,10 @@ import {
   CHECK_MATRIX_REGISTRY_BY_ID,
   EIGHT_GATE_DIMENSIONS,
   evaluateEightGateScreening,
-  formatLaoliP2CheckMatrixReport,
+  formatFieldP2CheckMatrixReport,
   registrySummary,
-  validateLaoliP2CheckMatrix,
-} from '../src/core/laoliP2CheckMatrix.js';
+  validateFieldP2CheckMatrix,
+} from '../src/core/fieldP2CheckMatrix.js';
 
 const codes = (r) => r.errors.map((e) => e.code);
 const warnCodes = (r) => r.warnings.map((w) => w.code);
@@ -70,11 +70,11 @@ test('注册表 C1-C41 齐全不缺号，字段与 coveredBy 分布完整', () =
   assert.equal(summary.coveredElsewhere, 12);
   assert.equal(summary.notApplicable, 6);
   // 高频致命条已在 P0/P1 覆盖，不在本模块重复判
-  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C17.coveredBy, 'laoliP1CameraPrevis'); // C17b
-  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C27.coveredBy, 'laoliP0Pipeline');
-  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C28.coveredBy, 'laoliP1DialogueFact');
-  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C29.coveredBy, 'laoliP0Pipeline');
-  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C32.coveredBy, 'laoliP2CheckMatrix');
+  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C17.coveredBy, 'fieldP1CameraPrevis'); // C17b
+  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C27.coveredBy, 'fieldP0Pipeline');
+  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C28.coveredBy, 'fieldP1DialogueFact');
+  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C29.coveredBy, 'fieldP0Pipeline');
+  assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C32.coveredBy, 'fieldP2CheckMatrix');
   assert.equal(CHECK_MATRIX_REGISTRY_BY_ID.C9.coveredBy, 'sensitiveRewrite');
   for (const id of ['C4', 'C5', 'C8', 'C23', 'C24', 'C31']) {
     assert.equal(CHECK_MATRIX_REGISTRY_BY_ID[id].coveredBy, 'notApplicable', id);
@@ -82,7 +82,7 @@ test('注册表 C1-C41 齐全不缺号，字段与 coveredBy 分布完整', () =
 });
 
 test('合规分镜全过：ok、无 error/warning、八重通过率 100%', () => {
-  const r = validateLaoliP2CheckMatrix(goodEpisode());
+  const r = validateFieldP2CheckMatrix(goodEpisode());
   assert.equal(r.ok, true, r.report);
   assert.equal(r.errors.length, 0);
   assert.equal(r.warnings.length, 0, r.report);
@@ -94,13 +94,13 @@ test('合规分镜全过：ok、无 error/warning、八重通过率 100%', () =>
 
 test('C3 编号连续性与时间轴：跳号/重复/断档/重叠均为 error', () => {
   resetSeq();
-  const gap = validateLaoliP2CheckMatrix([shot(), shot(), shot({ id: '镜头5' })]);
+  const gap = validateFieldP2CheckMatrix([shot(), shot(), shot({ id: '镜头5' })]);
   assert.ok(codes(gap).includes('C3_SHOT_NUMBER_GAP'));
   resetSeq();
-  const dup = validateLaoliP2CheckMatrix([shot(), shot({ id: '镜头1' })]);
+  const dup = validateFieldP2CheckMatrix([shot(), shot({ id: '镜头1' })]);
   assert.ok(codes(dup).includes('C3_DUPLICATE_SHOT_NUMBER'));
   resetSeq();
-  const timeline = validateLaoliP2CheckMatrix([
+  const timeline = validateFieldP2CheckMatrix([
     shot({ startSec: 0, durationSec: 3 }),
     shot({ startSec: 4, durationSec: 3 }),
     shot({ startSec: 6, durationSec: 3 }),
@@ -110,18 +110,18 @@ test('C3 编号连续性与时间轴：跳号/重复/断档/重叠均为 error',
 });
 
 test('C1 时长总和偏差 / C6 画幅不一致 error、构图词越界 warning', () => {
-  const dev = validateLaoliP2CheckMatrix(goodEpisode(), { targetDurationSec: 30 });
+  const dev = validateFieldP2CheckMatrix(goodEpisode(), { targetDurationSec: 30 });
   assert.ok(codes(dev).includes('C1_DURATION_DEVIATION'));
-  const devWarn = validateLaoliP2CheckMatrix(goodEpisode(), { targetDurationSec: 18 });
+  const devWarn = validateFieldP2CheckMatrix(goodEpisode(), { targetDurationSec: 18 });
   assert.ok(warnCodes(devWarn).includes('C1_DURATION_DEVIATION'));
   resetSeq();
-  const aspect = validateLaoliP2CheckMatrix([
+  const aspect = validateFieldP2CheckMatrix([
     shot({ aspectRatio: '16:9' }),
     shot({ aspectRatio: '9:16', speaker: '苏蔓' }),
   ]);
   assert.ok(codes(aspect).includes('C6_ASPECT_MISMATCH'));
   resetSeq();
-  const bleed = validateLaoliP2CheckMatrix([
+  const bleed = validateFieldP2CheckMatrix([
     shot({ aspectRatio: '9:16', visual: '陈九安站在柜台后，背景药柜，三分线左右站位，侧光' }),
   ]);
   assert.ok(warnCodes(bleed).includes('C6_COMPOSITION_WORD_BLEED'));
@@ -129,32 +129,32 @@ test('C1 时长总和偏差 / C6 画幅不一致 error、构图词越界 warning
 
 test('C7 提示词段数格式 / C11 残留栏 / C12 占位与禁用词 error', () => {
   resetSeq();
-  const parts = validateLaoliP2CheckMatrix([
+  const parts = validateFieldP2CheckMatrix([
     shot({ promptSegments: [{ heading: '画面', text: '柜台与药柜' }, { heading: '画面', text: '' }] }),
   ], { expectedPromptSegments: 3 });
   assert.ok(codes(parts).includes('C7_PROMPT_SEGMENT_COUNT'));
   assert.ok(codes(parts).includes('C7_PROMPT_SEGMENT_EMPTY'));
   assert.ok(warnCodes(parts).includes('C7_PROMPT_SEGMENT_DUPLICATE_HEADING'));
   resetSeq();
-  const stale = validateLaoliP2CheckMatrix([shot({ prompt: '【接续状态】上一段末态' })]);
+  const stale = validateFieldP2CheckMatrix([shot({ prompt: '【接续状态】上一段末态' })]);
   assert.ok(codes(stale).includes('C11_STALE_CONTINUITY_BLOCK'));
   resetSeq();
-  const placeholder = validateLaoliP2CheckMatrix([shot({ visual: '某角色站在柜台后，背景药柜，侧光' })]);
+  const placeholder = validateFieldP2CheckMatrix([shot({ visual: '某角色站在柜台后，背景药柜，侧光' })]);
   assert.ok(codes(placeholder).includes('C12_PLACEHOLDER_RESIDUE'));
   resetSeq();
-  const forbidden = validateLaoliP2CheckMatrix(
+  const forbidden = validateFieldP2CheckMatrix(
     [shot({ visual: '陈九安站在柜台后，背景药柜，出现违禁画面词，侧光' })],
     { forbiddenWords: ['违禁画面词'] },
   );
   assert.ok(codes(forbidden).includes('C12_FORBIDDEN_WORD'));
   resetSeq();
-  const ruleWord = validateLaoliP2CheckMatrix([shot({ prompt: '此处换机位后继续' })]);
+  const ruleWord = validateFieldP2CheckMatrix([shot({ prompt: '此处换机位后继续' })]);
   assert.ok(warnCodes(ruleWord).includes('C12_WORKFLOW_WORD_LEAK'));
 });
 
 test('C14 画外声：OS 开口 error、配额 warning；C15 拉伸凑时与打戏豁免', () => {
   resetSeq();
-  const os = validateLaoliP2CheckMatrix([
+  const os = validateFieldP2CheckMatrix([
     shot({ isOS: true, visual: '陈九安站在柜台后张嘴说话，背景药柜，侧光' }),
     shot({ isOS: true, speaker: '苏蔓' }),
     shot({ isOS: true }),
@@ -165,14 +165,14 @@ test('C14 画外声：OS 开口 error、配额 warning；C15 拉伸凑时与打�
   assert.ok(warnCodes(os).includes('C14_OS_QUOTA_EXCEEDED'));
   assert.ok(warnCodes(os).includes('C14_VO_QUOTA_EXCEEDED'));
   resetSeq();
-  const stretch = validateLaoliP2CheckMatrix([
+  const stretch = validateFieldP2CheckMatrix([
     shot({ dialogue: '', speaker: '', durationSec: 7 }),
     shot({ dialogue: '', speaker: '', durationSec: 6, movement: '跟移' }),
   ]);
   assert.ok(warnCodes(stretch).includes('C15_SILENT_SHOT_STRETCHED'));
   assert.ok(warnCodes(stretch).includes('C15_SILENT_SEGMENT_STRETCHED'));
   resetSeq();
-  const combat = validateLaoliP2CheckMatrix([
+  const combat = validateFieldP2CheckMatrix([
     shot({ dialogue: '', speaker: '', durationSec: 7, route: 'combat', action: '挥刀劈开木箱' }),
   ]);
   assert.ok(!warnCodes(combat).includes('C15_SILENT_SHOT_STRETCHED'));
@@ -180,7 +180,7 @@ test('C14 画外声：OS 开口 error、配额 warning；C15 拉伸凑时与打�
 
 test('C16 对白语气：缺失占比/空泛词/强情绪配闲适动作 warning', () => {
   resetSeq();
-  const r = validateLaoliP2CheckMatrix([
+  const r = validateFieldP2CheckMatrix([
     shot({ tone: '' }),
     shot({ tone: '开心', speaker: '苏蔓' }),
     shot({ tone: '厉声宣判', action: '把玩着铜钱' }),
@@ -188,7 +188,7 @@ test('C16 对白语气：缺失占比/空泛词/强情绪配闲适动作 warning
   assert.ok(warnCodes(r).includes('C16C_TONE_VAGUE'));
   assert.ok(warnCodes(r).includes('C16D_TONE_ACTION_CONFLICT'));
   resetSeq();
-  const missing = validateLaoliP2CheckMatrix([shot({ tone: '' }), shot({ tone: '', speaker: '苏蔓' })]);
+  const missing = validateFieldP2CheckMatrix([shot({ tone: '' }), shot({ tone: '', speaker: '苏蔓' })]);
   assert.ok(warnCodes(missing).includes('C16B_TONE_MISSING_RATIO'));
 });
 
@@ -197,7 +197,7 @@ test('C17 人物账补充：摆位未入画/缺锚点/跨段漂移/新面孔 war
   const seg = (id, placed, shotsInSeg, over = {}) => ({
     id, sceneId: '旧物铺', blocking: placed, shots: shotsInSeg, bridge: '承接上段话头', ...over,
   });
-  const r = validateLaoliP2CheckMatrix({
+  const r = validateFieldP2CheckMatrix({
     segments: [
       seg('段1', [
         { name: '陈九安', position: '柜台后', backgroundAnchor: '背靠药柜' },
@@ -219,10 +219,10 @@ test('C17 人物账补充：摆位未入画/缺锚点/跨段漂移/新面孔 war
 
 test('C18/C19/C20 机位与主体长尾', () => {
   resetSeq();
-  const unmotivated = validateLaoliP2CheckMatrix([shot({ movement: '无动机乱晃' })]);
+  const unmotivated = validateFieldP2CheckMatrix([shot({ movement: '无动机乱晃' })]);
   assert.ok(codes(unmotivated).includes('C18I_UNMOTIVATED_MOVEMENT'));
   resetSeq();
-  const misc = validateLaoliP2CheckMatrix([
+  const misc = validateFieldP2CheckMatrix([
     shot({ movement: '', shotSize: '特写', visual: '陈九安全身站在柜台后，背景药柜，侧光，不发光' }),
     shot({ speaker: '苏蔓', movement: '固定' }),
     shot({ movement: '固定' }),
@@ -233,7 +233,7 @@ test('C18/C19/C20 机位与主体长尾', () => {
   assert.ok(warnCodes(misc).includes('C19A_BARE_BAN_WORD'));
   assert.ok(warnCodes(misc).includes('C18J_FIXED_SHOTS_EXCESSIVE'));
   resetSeq();
-  const c20 = validateLaoliP2CheckMatrix([
+  const c20 = validateFieldP2CheckMatrix([
     shot({ characters: ['陈九安'], visual: '这只手按在账本上，苏蔓站在背景药柜前，侧光' }),
     shot({ speaker: '苏蔓', visual: '后肩过左肩，左前景是肩背，背景窗棂，侧光', movement: '跟移' }),
     shot({ shotSize: '手部特写', movement: '平摇' }),
@@ -246,7 +246,7 @@ test('C18/C19/C20 机位与主体长尾', () => {
 
 test('C25 表演词表 / C32 三要素与空洞 / C33 焦段 / C35 层次 / C36 / C39', () => {
   resetSeq();
-  const perf = validateLaoliP2CheckMatrix([
+  const perf = validateFieldP2CheckMatrix([
     shot({ expression: '面无表情，眼神凌厉', visual: '陈九安站在柜台后，众人同时转头，背景药柜，侧光' }),
     shot({ speaker: '苏蔓', expression: '机械微笑', movement: '跟移' }),
     shot({ shotSize: '特写', action: '挥臂跨步大喊', movement: '平摇' }),
@@ -256,7 +256,7 @@ test('C25 表演词表 / C32 三要素与空洞 / C33 焦段 / C35 层次 / C36 
   assert.ok(warnCodes(perf).includes('C25C_FAKE_ACTING_WORD'));
   assert.ok(warnCodes(perf).includes('C25D_CLOSEUP_ACTION_OVERLOAD'));
   resetSeq();
-  const picture = validateLaoliP2CheckMatrix([
+  const picture = validateFieldP2CheckMatrix([
     shot({ visual: '他站在那里看着远方发呆', lighting: '', focalLengthMm: null, background: '' }),
   ]);
   assert.ok(warnCodes(picture).includes('C32_PICTURE_ELEMENTS_MISSING'));
@@ -264,7 +264,7 @@ test('C25 表演词表 / C32 三要素与空洞 / C33 焦段 / C35 层次 / C36 
   assert.ok(warnCodes(picture).includes('C33_FOCAL_LENGTH_MISSING'));
   // 段级光影基准继承：镜行只判背景
   resetSeq();
-  const inherited = validateLaoliP2CheckMatrix({
+  const inherited = validateFieldP2CheckMatrix({
     segments: [{
       id: '段1', lighting: '黄昏窗侧光为段级基准',
       shots: [shot({ lighting: '', visual: '陈九安站在柜台后，背景药柜与窗棂' })],
@@ -272,20 +272,20 @@ test('C25 表演词表 / C32 三要素与空洞 / C33 焦段 / C35 层次 / C36 
   });
   assert.ok(!warnCodes(inherited).includes('C32_PICTURE_ELEMENTS_MISSING'));
   resetSeq();
-  const depth = validateLaoliP2CheckMatrix([
+  const depth = validateFieldP2CheckMatrix([
     shot({ visual: '陈九安与苏蔓站在柜台两侧，药柜在后，侧光' }),
     shot({ speaker: '苏蔓', durationSec: 7, action: '手指从门框一路摸到窗沿', movement: '跟移' }),
   ]);
   assert.ok(warnCodes(depth).includes('C35_MULTI_CHARACTER_NO_DEPTH'));
   assert.ok(warnCodes(depth).includes('C36_LONG_SHOT_CONTINUOUS_PATH'));
   resetSeq();
-  const portraitEmpty = validateLaoliP2CheckMatrix({
+  const portraitEmpty = validateFieldP2CheckMatrix({
     aspectRatio: '9:16',
     shots: [shot({ isEmpty: true, characters: [], dialogue: '', speaker: '', expression: '', narrativeGoal: '', visual: '空镜，旧物铺门面与招牌，晨光' })],
   });
   assert.ok(warnCodes(portraitEmpty).includes('C39_PORTRAIT_EMPTY_SHOT'));
   resetSeq();
-  const landscapeEmpty = validateLaoliP2CheckMatrix({
+  const landscapeEmpty = validateFieldP2CheckMatrix({
     aspectRatio: '16:9',
     shots: [shot({ isEmpty: true, intentionalEmpty: true, characters: [], dialogue: '', speaker: '', expression: '', narrativeGoal: '空镜交代时空', visual: '空镜，旧物铺门面与招牌，晨光' })],
   });
@@ -294,16 +294,16 @@ test('C25 表演词表 / C32 三要素与空洞 / C33 焦段 / C35 层次 / C36 
 
 test('C34 素材编号引用不存在 error / C26 锚点 / C30l 特写三人 error', () => {
   resetSeq();
-  const missingRef = validateLaoliP2CheckMatrix(
+  const missingRef = validateFieldP2CheckMatrix(
     { assets: [{ id: 'CHR-001' }], shots: [shot({ assetRefs: ['CHR-001', 'CHR-999'] })] },
   );
   assert.ok(codes(missingRef).includes('C34_ASSET_REF_NOT_FOUND'));
   assert.equal(missingRef.errors.filter((e) => e.code === 'C34_ASSET_REF_NOT_FOUND').length, 1);
   resetSeq();
-  const noSection = validateLaoliP2CheckMatrix([shot({ assetRefs: ['SCN-01'] })]);
+  const noSection = validateFieldP2CheckMatrix([shot({ assetRefs: ['SCN-01'] })]);
   assert.ok(warnCodes(noSection).includes('C34_ASSET_SECTION_MISSING'));
   resetSeq();
-  const anchors = validateLaoliP2CheckMatrix({
+  const anchors = validateFieldP2CheckMatrix({
     characters: [{ name: '陈九安' }, { name: '苏蔓', appearance: '青布长衫', voice: '清亮女声' }],
     shots: [shot()],
   }, { requireWorldAnchor: true });
@@ -311,7 +311,7 @@ test('C34 素材编号引用不存在 error / C26 锚点 / C30l 特写三人 err
   assert.ok(warnCodes(anchors).includes('C30C_VOICE_LOCK_MISSING'));
   assert.ok(warnCodes(anchors).includes('C26A_WORLD_ANCHOR_MISSING'));
   resetSeq();
-  const crowdClose = validateLaoliP2CheckMatrix([
+  const crowdClose = validateFieldP2CheckMatrix([
     shot({ shotSize: '特写', characters: ['陈九安', '苏蔓', '老掌柜'] }),
   ]);
   assert.ok(codes(crowdClose).includes('C30L_CLOSEUP_TOO_MANY_PEOPLE'));
@@ -319,7 +319,7 @@ test('C34 素材编号引用不存在 error / C26 锚点 / C30l 特写三人 err
 
 test('C27 补充：严格密度/开口次数/同人连占/全跳过元告警', () => {
   resetSeq();
-  const thin = validateLaoliP2CheckMatrix([
+  const thin = validateFieldP2CheckMatrix([
     shot({ durationSec: 5, dialogue: '嗯。' }),
     shot({ durationSec: 5, dialogue: '哦。', speaker: '陈九安', movement: '跟移' }),
     shot({ durationSec: 5, dialogue: '好。', speaker: '陈九安', movement: '平摇' }),
@@ -327,13 +327,13 @@ test('C27 补充：严格密度/开口次数/同人连占/全跳过元告警', (
   assert.ok(warnCodes(thin).includes('C27B_DIALOGUE_DENSITY_STRICT_LOW'));
   assert.ok(warnCodes(thin).includes('C27D_SAME_SPEAKER_DOMINATES'));
   resetSeq();
-  const fewOpenings = validateLaoliP2CheckMatrix([
+  const fewOpenings = validateFieldP2CheckMatrix([
     shot({ durationSec: 8, dialogue: '这笔账从三年前说起，一笔一笔都记在账本上，谁也别想赖掉。' }),
     shot({ durationSec: 8, dialogue: '我认旧账，但新账的数目必须重新对过才行。', speaker: '苏蔓', movement: '跟移' }),
   ]);
   assert.ok(warnCodes(fewOpenings).includes('C27C_OPENINGS_TOO_FEW'));
   resetSeq();
-  const allSkipped = validateLaoliP2CheckMatrix({
+  const allSkipped = validateFieldP2CheckMatrix({
     segments: [
       { id: '段1', route: 'combat', bridge: '承接', shots: [shot({ durationSec: 12, route: 'combat' })] },
       { id: '段2', intent: '静场宣判段', bridge: '承接', shots: [shot({ durationSec: 12, speaker: '苏蔓', movement: '跟移' })] },
@@ -344,12 +344,12 @@ test('C27 补充：严格密度/开口次数/同人连占/全跳过元告警', (
 
 test('C37 群体同动 / C38 段间桥接 / C40 触发门 / C41 旧口径与追述豁免', () => {
   resetSeq();
-  const group = validateLaoliP2CheckMatrix([
+  const group = validateFieldP2CheckMatrix([
     shot({ visual: '陈九安站在柜台后，两个男生在背景抬手起哄，药柜与窗棂，侧光' }),
   ]);
   assert.ok(warnCodes(group).includes('C37_GROUP_ACTION_UNNAMED'));
   resetSeq();
-  const bridge = validateLaoliP2CheckMatrix({
+  const bridge = validateFieldP2CheckMatrix({
     segments: [
       { id: '段1', shots: [shot()] },
       { id: '段2', shots: [shot({ speaker: '苏蔓', movement: '跟移' })] },
@@ -358,7 +358,7 @@ test('C37 群体同动 / C38 段间桥接 / C40 触发门 / C41 旧口径与追�
   assert.ok(warnCodes(bridge).includes('C38_SEGMENT_BRIDGE_MISSING'));
   assert.ok(warnCodes(bridge).includes('C11B_TAIL_FREEZE_MISSING'));
   resetSeq();
-  const crowdGate = validateLaoliP2CheckMatrix({
+  const crowdGate = validateFieldP2CheckMatrix({
     segments: [{
       id: '段1', sceneId: '教室', bridge: '承接',
       crowd: [{ name: '同学甲' }, { name: '同学乙' }, { name: '同学丙', task: '低头记笔记' }],
@@ -369,25 +369,25 @@ test('C37 群体同动 / C38 段间桥接 / C40 触发门 / C41 旧口径与追�
   assert.ok(warnCodes(crowdGate).includes('C40C_TASK_MISSING_RATIO'));
   // 密闭双人戏关门：无 crowd 数据不报群像事务
   resetSeq();
-  const closedGate = validateLaoliP2CheckMatrix([shot()]);
+  const closedGate = validateFieldP2CheckMatrix([shot()]);
   assert.ok(!allCodes(closedGate).some((code) => code.startsWith('C40A') || code.startsWith('C40C')));
   resetSeq();
-  const legacy = validateLaoliP2CheckMatrix([shot({ prompt: '约束：单镜 3~5s，一组 3~4 镜' })]);
+  const legacy = validateFieldP2CheckMatrix([shot({ prompt: '约束：单镜 3~5s，一组 3~4 镜' })]);
   assert.ok(warnCodes(legacy).includes('C41_LEGACY_CONSTRAINT_RESIDUE'));
   resetSeq();
-  const retrospective = validateLaoliP2CheckMatrix([shot({ prompt: '旧口径单镜 3~5s 已废止，不再采用' })]);
+  const retrospective = validateFieldP2CheckMatrix([shot({ prompt: '旧口径单镜 3~5s 已废止，不再采用' })]);
   assert.ok(!warnCodes(retrospective).includes('C41_LEGACY_CONSTRAINT_RESIDUE'));
 });
 
 test('C10 单镜过长 / C2d 短镜过载 / C21d C22d 打戏结构 / C18m 接力段缝', () => {
   resetSeq();
-  const long = validateLaoliP2CheckMatrix([shot({ durationSec: 8 })]);
+  const long = validateFieldP2CheckMatrix([shot({ durationSec: 8 })]);
   assert.ok(warnCodes(long).includes('C10_SHOT_TOO_LONG'));
   resetSeq();
-  const overload = validateLaoliP2CheckMatrix([shot({ durationSec: 1.5, action: '奔跑横穿整个集市' })]);
+  const overload = validateFieldP2CheckMatrix([shot({ durationSec: 1.5, action: '奔跑横穿整个集市' })]);
   assert.ok(warnCodes(overload).includes('C2D_SHORT_SHOT_OVERLOAD'));
   resetSeq();
-  const combat = validateLaoliP2CheckMatrix({
+  const combat = validateFieldP2CheckMatrix({
     segments: [{
       id: '段1', route: 'combat', bridge: '承接',
       shots: [1, 2, 3, 4].map((i) => shot({
@@ -400,7 +400,7 @@ test('C10 单镜过长 / C2d 短镜过载 / C21d C22d 打戏结构 / C18m 接力
   assert.ok(warnCodes(combat).includes('C22D_COMBAT_FACE_HUGGING'));
   assert.ok(warnCodes(combat).includes('C22D_COMBAT_FULL_BODY_INSUFFICIENT'));
   resetSeq();
-  const seam = validateLaoliP2CheckMatrix({
+  const seam = validateFieldP2CheckMatrix({
     segments: [
       { id: '段1', shots: [shot({ shotSize: '全景' })] },
       { id: '段2', relayDecision: 'relay', bridge: '尾帧接力', shots: [shot({ shotSize: '特写', speaker: '苏蔓', movement: '跟移' })] },
@@ -417,7 +417,7 @@ test('八重筛选：八维度齐全，硬维度不过 error、软维度 warning
   );
   // 表演三要素缺失：无叙事无台词 + 无表情 → 硬维度 error
   resetSeq();
-  const waste = validateLaoliP2CheckMatrix([
+  const waste = validateFieldP2CheckMatrix([
     shot({ dialogue: '', speaker: '', narrativeGoal: '', expression: '', action: '站着' }),
   ]);
   assert.equal(waste.ok, false);
@@ -428,15 +428,15 @@ test('八重筛选：八维度齐全，硬维度不过 error、软维度 warning
   assert.match(wasteGate.dimensions.find((d) => d.key === 'performance').reason, /叙事/);
   // 场景适配硬维度：机位不可达
   resetSeq();
-  const physics = validateLaoliP2CheckMatrix([shot({ physics: { cameraReachable: false } })]);
+  const physics = validateFieldP2CheckMatrix([shot({ physics: { cameraReachable: false } })]);
   assert.ok(codes(physics).includes('EIGHT_GATE_SCENE_FIT'));
   // 衔接硬维度：越轴
   resetSeq();
-  const axis = validateLaoliP2CheckMatrix([shot(), shot({ speaker: '苏蔓', movement: '跟移', axisCrossing: true })]);
+  const axis = validateFieldP2CheckMatrix([shot(), shot({ speaker: '苏蔓', movement: '跟移', axisCrossing: true })]);
   assert.ok(codes(axis).includes('EIGHT_GATE_CONTINUITY'));
   // 情绪匹配软维度：只 warning 不阻断
   resetSeq();
-  const emotion = validateLaoliP2CheckMatrix([
+  const emotion = validateFieldP2CheckMatrix([
     shot({ emotion: '孤独落寞', shotSize: '特写', movement: '手持剧烈晃动' }),
   ]);
   assert.ok(warnCodes(emotion).includes('EIGHT_GATE_EMOTION_MATCH'));
@@ -450,15 +450,15 @@ test('八重筛选：八维度齐全，硬维度不过 error、软维度 warning
 });
 
 test('聚合形状对齐 P1：ok/errors/warnings/summary/report，空输入防假 PASS', () => {
-  const empty = validateLaoliP2CheckMatrix([]);
+  const empty = validateFieldP2CheckMatrix([]);
   assert.equal(empty.ok, false);
   assert.ok(codes(empty).includes('NO_SHOTS'));
-  const r = validateLaoliP2CheckMatrix(goodEpisode(), { eightGate: false });
+  const r = validateFieldP2CheckMatrix(goodEpisode(), { eightGate: false });
   assert.equal(r.eightGate, null);
   assert.equal(typeof r.report, 'string');
   assert.equal(r.summary.shotCount, 6);
   assert.equal(r.registrySummary.total, 41);
   assert.ok(r.skippedRules.some((s) => s.ruleId === 'C23'));
-  assert.equal(formatLaoliP2CheckMatrixReport(r), r.report);
-  assert.match(formatLaoliP2CheckMatrixReport(goodEpisode()), /总判定：通过/);
+  assert.equal(formatFieldP2CheckMatrixReport(r), r.report);
+  assert.match(formatFieldP2CheckMatrixReport(goodEpisode()), /总判定：通过/);
 });
