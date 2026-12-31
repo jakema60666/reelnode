@@ -214,22 +214,36 @@ function voiceDataOf(charOrNode = {}) {
     : (charOrNode || {});
 }
 
+function firstNonEmpty(...values) {
+  for (const v of values) {
+    const s = cleanStr(v);
+    if (s) return s;
+  }
+  return '';
+}
+
 /**
  * Normalizes the three-part voice identity binding:
  *  - field strip: voiceDescription (2-4 English sentences, text-only, never
  *    rendered into the sheet) + voiceDescriptionLabel (<=8 English words,
  *    the only text allowed in the sheet bottom strip) + waveformAnchor.
- *  - long reference audio: voice_audio_url / voice_audio_name.
- *  - TTS voice ID: voiceId (alias ttsVoiceId).
+ *  - long reference audio: voice_audio_url / voice_audio_name (aliases:
+ *    voiceAudioUrl, voiceSampleUrl, refAudioPath, referenceAudioUrl, referenceAudio).
+ *  - TTS voice ID: voiceId (aliases: ttsVoiceId, tts_voice_id, voice_id).
  * Wardrobe variants set reuseVoiceFrom/baseCharacterId and reuse the base
  * waveform without re-rendering the label.
  */
 export function normalizeVoiceIdentity(charOrNode = {}) {
   const d = voiceDataOf(charOrNode);
-  const voiceAudioUrl = cleanStr(
-    d.voice_audio_url ?? d.voiceAudioUrl ?? d.voiceSampleUrl ?? d.refAudioPath ?? '',
+  const voiceAudioUrl = firstNonEmpty(
+    d.voice_audio_url,
+    d.voiceAudioUrl,
+    d.voiceSampleUrl,
+    d.refAudioPath,
+    d.referenceAudioUrl,
+    d.referenceAudio,
   );
-  const voiceId = cleanStr(d.voiceId ?? d.ttsVoiceId ?? d.tts_voice_id ?? '');
+  const voiceId = firstNonEmpty(d.voiceId, d.ttsVoiceId, d.tts_voice_id, d.voice_id);
   return {
     voiceDescription: cleanStr(d.voiceDescription ?? ''),
     voiceDescriptionLabel: cleanStr(d.voiceDescriptionLabel ?? d.voiceLabel ?? ''),
