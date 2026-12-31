@@ -635,6 +635,13 @@ export function validateEpisodeSpec(spec, opts = {}) {
       stage: cleanStr(s.stage || 'base'),
       lighting: cleanStr(s.lighting),
       timeOfDay: cleanStr(s.timeOfDay),
+      ...(Array.isArray(s.characters) ? { characters: normalizeStringArray(s.characters) } : {}),
+      ...(s.flashback !== undefined ? { flashback: Boolean(s.flashback) } : {}),
+      ...(s.revisitable !== undefined ? { revisitable: Boolean(s.revisitable) } : {}),
+      // Deep blocking: scene coordinate registry + staging table inherit
+      // into segments of this scene at the production gate.
+      ...(isPlainObject(s.blocking) ? { blocking: s.blocking } : {}),
+      ...(isPlainObject(s.coordinateSystem) ? { coordinateSystem: s.coordinateSystem } : {}),
     };
   }).filter(Boolean);
 
@@ -1478,7 +1485,7 @@ export function saveEpisodeSpec(dataDir, projectId, inputSpec) {
   if (storyboardShaped) {
     const sceneNumById = new Map(spec0.scenes.map((s, i) => [s.id, i + 1]));
     storyboardGate = validateScriptToStoryboard(
-      spec0.scenes.map((s, i) => ({ sceneId: s.id, sceneNumber: i + 1, name: s.name })),
+      spec0.scenes.map((s, i) => ({ sceneId: s.id, sceneNumber: i + 1, name: s.name, characters: s.characters, flashback: s.flashback, revisitable: s.revisitable, blocking: s.blocking, coordinateSystem: s.coordinateSystem })),
       {
         shots: spec0.shots.map((s, i) => ({
           shotId: s.shotId, shotNumber: s.order || i + 1,

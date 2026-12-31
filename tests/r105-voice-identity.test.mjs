@@ -174,9 +174,18 @@ test('HTTP: reference audio upload/serve/unbind; production spec missing strip 4
       characters: '宋知夏桌边站立', handPosition: '右手按桌沿', props: '盐纸包在桌面',
       lighting: '上午窗光左侧入', axis: '不越轴', unfinishedAction: '无',
     };
-    const mkSpec = (projectId, characters) => ({
+    const BLOCKING = {
+      sceneId: 'tangwu',
+      coordinateSystem: { origin: '八仙桌中心', anchors: [{ id: 'table', name: '八仙桌', x: 0, z: 0 }], entrances: [{ id: 'door', name: '堂屋门', x: -2.5, z: 2 }] },
+      camera: { id: 'cam_main', name: '主机位', x: 0, z: 6, yawDeg: 180, fovDeg: 45 },
+      placements: [
+        { characterId: 'song_zhixia', name: '宋知夏', x: -1.5, z: 1, facingDeg: 90, anchorId: 'table', anchorSide: 'left', along: 0.3, posture: 'stand', task: '攥盐纸包' },
+      ],
+      axis: {},
+    };
+        const mkSpec = (projectId, characters) => ({
       version: '1.0', projectId, entryKind: 'storyboard', title: '声纹', aspectRatio: '9:16',
-      characters, scenes: [{ id: 'tangwu', name: '刘家堂屋' }],
+      characters, scenes: [{ id: 'tangwu', name: '刘家堂屋', blocking: BLOCKING }],
       shots: Array.from({ length: 12 }, (_, i) => shot(i + 1)),
       segments: [0, 1, 2, 3].map((k) => ({
         segmentId: `SEG${k + 1}`, shotIds: [1, 2, 3].map((n) => `SH${k * 3 + n}`),

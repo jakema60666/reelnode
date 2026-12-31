@@ -77,9 +77,19 @@ function huobaoShots(segmentCount = 28, patterns = PATTERNS) {
   }
   return { shots, segments };
 }
+const BLOCKING = {
+  sceneId: 'tangwu',
+  coordinateSystem: { origin: '八仙桌中心', anchors: [{ id: 'table', name: '八仙桌', x: 0, z: 0 }], entrances: [{ id: 'door', name: '堂屋门', x: -2.5, z: 2 }] },
+  camera: { id: 'cam_main', name: '主机位', x: 0, z: 6, yawDeg: 180, fovDeg: 45 },
+  placements: [
+    { characterId: 'song_zhixia', name: '宋知夏', x: -1.5, z: 1, facingDeg: 90, anchorId: 'table', anchorSide: 'left', along: 0.3, posture: 'stand', task: '攥盐纸包' },
+    { characterId: 'liu_changgui', name: '刘长贵', x: 1.2, z: -0.5, facingDeg: -90, anchorId: 'table', anchorSide: 'right', along: 0.6, posture: 'sit', task: '端搪瓷缸' },
+  ],
+  axis: { aId: 'song_zhixia', bId: 'liu_changgui' },
+};
 function huobaoScenes(shots) {
   return [{
-    sceneId: 'tangwu', sceneNumber: 1, name: '刘家堂屋',
+    sceneId: 'tangwu', sceneNumber: 1, name: '刘家堂屋', blocking: BLOCKING,
     dialogues: shots.map((s) => ({ speaker: '宋知夏', text: s.dialogue })),
   }];
 }
@@ -269,7 +279,7 @@ function huobaoSpec(projectId, segmentCount = 28) {
   return {
     version: '1.0', projectId, entryKind: 'storyboard', title: '重生七六第一章 huobao 长集',
     aspectRatio: '9:16', scriptMode: 'huobao', scriptChars: 2800,
-    characters: CHARACTERS, scenes: [{ id: 'tangwu', name: '刘家堂屋' }],
+    characters: CHARACTERS, scenes: [{ id: 'tangwu', name: '刘家堂屋', blocking: BLOCKING }],
     shots: shots.map((s) => ({ ...s, order: s.shotNumber })),
     segments,
   };
@@ -278,7 +288,7 @@ function laoliSpec(projectId, durations) {
   const dialogues = ['知夏，下乡名额你替大鹏去。', '凭什么？他才是哥哥。', '少说两句，为这个家好。', '补助归我，账先算清。'];
   return {
     version: '1.0', projectId, entryKind: 'storyboard', title: 'laoli 短集',
-    aspectRatio: '9:16', characters: CHARACTERS, scenes: [{ id: 'tangwu', name: '刘家堂屋' }],
+    aspectRatio: '9:16', characters: CHARACTERS, scenes: [{ id: 'tangwu', name: '刘家堂屋', blocking: BLOCKING }],
     shots: durations.map((dur, i) => ({
       shotId: `SH${i + 1}`, sceneId: 'tangwu', order: i + 1, shotSize: SIZES[i % SIZES.length],
       camera: '平视固定',

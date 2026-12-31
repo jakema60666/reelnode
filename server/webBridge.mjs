@@ -54,6 +54,7 @@ import {
   annotateStyleStaleness,
 } from '../src/core/stylePacksAndViews.js';
 import { loadStylePacksState } from './stylePacks.mjs';
+import { normalizeBlockingTable, compileBlockingDeclaration, blockingMapReference, validateBlocking } from '../src/core/blockingStage.js';
 
 function loadStyleStateSafe(dataDir, projectId) {
   try {
@@ -1445,6 +1446,57 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     };
   }
 
+  // Deep blocking dispatch: declaration line (segment-head truth) is
+  // injected at send time and the top-down blocking map rides
+  // referenceOrder as a typed blocking_map entry. Invalid table blocks.
+  let blockingMeta = null;
+  const blockingInput = payload.blocking && typeof payload.blocking === 'object'
+    ? payload.blocking
+    : (payload.segment && typeof payload.segment === 'object' && payload.segment.blocking
+      ? payload.segment.blocking : null);
+  if (blockingInput) {
+    const table = normalizeBlockingTable(blockingInput, {
+      segmentId: String(payload.segmentId || blockingInput.segmentId || ''),
+      sceneId: String(payload.sceneId || blockingInput.sceneId || ''),
+    });
+    const check = validateBlocking({
+      scenes: [{ sceneId: table.sceneId, blocking: table }],
+      shots: Array.isArray(payload.segmentShots) ? payload.segmentShots : [],
+      segments: [{ segmentId: table.segmentId || 'SEG1', sceneId: table.sceneId,
+        shotIds: (Array.isArray(payload.segmentShots) ? payload.segmentShots : []).map((sh) => sh.shotId || sh.id),
+        blocking: table }],
+      production: true,
+    });
+    const blockingErrors = check.issues.filter((i) => i.severity === 'error');
+    if (blockingErrors.length > 0) {
+      return {
+        ok: false, status: 422, error: 'BLOCKING_GATE_BLOCKED', code: 'BLOCKING_GATE_BLOCKED',
+        message: blockingErrors.map((i) => i.message).join('；'),
+        errors: blockingErrors, finalPrompt, rawPrompt, sanitizeReport,
+      };
+    }
+    const mapRef = blockingMapReference(table);
+    const baseOrder = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
+    const already = baseOrder.some((e) => e && typeof e === 'object' && e.type === 'blocking_map' && e.id === mapRef.id);
+    if (!already) baseOrder.push({
+      type: 'blocking_map', role: 'blocking_reference', id: mapRef.id,
+      name: mapRef.name, mimeType: mapRef.mimeType, dataUri: mapRef.dataUri,
+      url: mapRef.dataUri,
+    });
+    effectiveRawOrder = baseOrder;
+    const slot = baseOrder.findIndex((e) => e && e.type === 'blocking_map' && e.id === mapRef.id) + 1;
+    const declaration = `${mapRef.declaration}\n站位俯视图见[图${slot}]，按图站位与朝向生成，俯视图本身不入画。`;
+    if (!finalPrompt.includes('【站位声明')) {
+      finalPrompt = `${declaration}\n${finalPrompt}`;
+    }
+    blockingMeta = {
+      segmentId: table.segmentId, sceneId: table.sceneId,
+      declaration, mapSlot: slot, mapId: mapRef.id,
+      handoverCard: check.handoverCards[0] || null,
+      warnings: check.issues.filter((i) => i.severity === 'warning'),
+    };
+  }
+
   // Hard validate {{ref N}} / [图N] slots against typed referenceOrder (NO provider whitelist)
   const fallbackForSlots = explicitReferences !== null ? explicitReferences : [];
   const refValidation = validateReferenceOrderSlots(finalPrompt, effectiveRawOrder, {
@@ -1493,10 +1545,11 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     storyboardMode,
     storyboardSheet: storyboardSheetMeta,
     style: styleMeta,
+    blocking: blockingMeta,
     stylePackId: styleMeta ? styleMeta.stylePackId : null,
     stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
     negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
-    warnings: [...contractMeta.warnings, ...styleWarnings],
+    warnings: [...contractMeta.warnings, ...styleWarnings, ...(blockingMeta ? blockingMeta.warnings : [])],
   };
 }
 
@@ -1873,6 +1926,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ...(tailFrameRelay ? { tailFrameRelay } : {}),
     ...(storyboardSheet ? { storyboardMode, storyboardSheet, firstFrame: null } : {}),
     scriptMode: scriptMode || 'laoli',
+    ...(prepared.blocking ? { blocking: prepared.blocking } : {}),
     ...(huobaoVideoPrompt ? { huobaoVideoPrompt } : {}),
     ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
     ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
@@ -1949,6 +2003,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     storyboardSheet,
     scriptMode: scriptMode || 'laoli',
     huobaoVideoPrompt: huobaoVideoPrompt || null,
+    blocking: prepared.blocking || null,
     video_prompt: videoPromptField || null,
     receipt: rcpt,
     job,

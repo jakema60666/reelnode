@@ -1841,6 +1841,7 @@ export const REFERENCE_ORDER_TYPES = Object.freeze([
   'storyboard',
   'style',
   'motion_video',
+  'blocking_map',
 ]);
 
 const REF_ORDER_TYPE_SET = new Set(REFERENCE_ORDER_TYPES);
@@ -1944,6 +1945,8 @@ export function normalizeReferenceOrder(rawOrder, fallbackReferences = []) {
         ...(relPath ? { relPath } : {}),
         ...(outputPath ? { outputPath } : {}),
         ...(sha256 ? { sha256 } : {}),
+        ...(cleanString(item.dataUri) ? { dataUri: cleanString(item.dataUri) } : {}),
+        ...(cleanString(item.mimeType) ? { mimeType: cleanString(item.mimeType) } : {}),
         ...(name ? { name } : {}),
         ...(tag ? { tag } : {}),
         bound: Boolean(id || refPath || url || uri || mediaUrl || relPath || outputPath),

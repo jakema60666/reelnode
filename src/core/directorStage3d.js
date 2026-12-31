@@ -7,6 +7,8 @@
  * derivation, and idempotent writeback payloads compatible with huobaoPrompt style.
  */
 
+import { stageSceneToBlockingTable, compileBlockingDeclaration, blockingMapReference, deriveHandoverCard } from './blockingStage.js';
+
 export const STAGE_SCHEMA_VERSION = '1.0.0';
 export const DEFAULT_DURATION_SEC = 12;
 export const MIN_DURATION_SEC = 1;
@@ -154,6 +156,8 @@ export function normalizeEntity(entity = {}, idx = 0) {
     z: round2(clamp(entity.z ?? 0, -STAGE_GRID_EXTENT, STAGE_GRID_EXTENT)),
     yaw: normalizeAngleDeg(entity.yaw ?? 0),
     height: round2(clamp(entity.height ?? defaultHeights[type], 0.3, 4)),
+    ...(entity.posture ? { posture: String(entity.posture) } : {}),
+    ...(entity.task ? { task: String(entity.task) } : {}),
   };
   if (type === 'camera') {
     const fov = round2(clamp(entity.fov ?? 45, 16, 100));
@@ -330,6 +334,7 @@ export function normalizeStageScene(raw = {}, projectId = 'default') {
     keyframes,
     writebackHistory: Array.isArray(raw.writebackHistory) ? raw.writebackHistory.slice(-25) : [],
     lastWriteback: raw.lastWriteback || null,
+    ...(raw.blocking && typeof raw.blocking === 'object' ? { blocking: raw.blocking } : {}),
     updatedAt: raw.updatedAt || new Date().toISOString(),
   };
 }
@@ -720,7 +725,17 @@ export function buildDirectorStageWriteback(scene, opts = {}) {
 
   const promptAnchorText = `[3D导演台锚点 | ${focalMm}mm · ${shotScale.label} · ${cameraMovement} | ${stageHash}] 走位：${blockingSummary}；机位：${cameraSummary}。`;
 
+  const blockingTable = stageSceneToBlockingTable(normalized, {
+    segmentId: targetShotId, sceneId: normalized.sceneId || '',
+  });
+  const blockingDeclaration = compileBlockingDeclaration(blockingTable);
+  const blockingMap = blockingMapReference(blockingTable);
   const record = {
+    blocking: blockingTable,
+    blockingDeclaration,
+    blockingMap: { type: blockingMap.type, role: blockingMap.role, id: blockingMap.id,
+      name: blockingMap.name, mimeType: blockingMap.mimeType, dataUri: blockingMap.dataUri },
+    handoverCard: deriveHandoverCard(blockingTable),
     schemaVersion: STAGE_SCHEMA_VERSION,
     stageHash,
     version,
@@ -744,6 +759,8 @@ export function buildDirectorStageWriteback(scene, opts = {}) {
       shotScale: shotScale.label,
       blockingSummary,
       promptAnchorText,
+      blocking: blockingTable,
+      blockingDeclaration,
       directorStage: {
         targetShotId,
         durationSec: normalized.durationSec,
@@ -757,5 +774,7 @@ export function buildDirectorStageWriteback(scene, opts = {}) {
     writtenAt: new Date().toISOString(),
   };
 
+  record.promptAnchorText = `${promptAnchorText}\n${blockingDeclaration}`;
+  record.huobaoCompatiblePatch.promptAnchorText = record.promptAnchorText;
   return record;
 }

@@ -102,6 +102,16 @@ test('novel gate production: derived target + floor', () => {
   assert.ok(r.issues.some((i) => i.category === 'episode_floor' && i.severity === 'error'));
 });
 
+const BLOCKING = {
+  sceneId: 'tangwu',
+  coordinateSystem: { origin: '八仙桌中心', anchors: [{ id: 'table', name: '八仙桌', x: 0, z: 0 }] },
+  camera: { id: 'cam_main', name: '主机位', x: 0, z: 6, yawDeg: 180, fovDeg: 45 },
+  placements: [
+    { characterId: 'song_zhixia', name: '宋知夏', x: -1.5, z: 1, facingDeg: 90, anchorId: 'table', anchorSide: 'left', along: 0.3, posture: 'stand', task: '攥盐纸包' },
+    { characterId: 'liu_changgui', name: '刘长贵', x: 1.2, z: -0.5, facingDeg: -90, anchorId: 'table', anchorSide: 'right', along: 0.6, posture: 'sit', task: '端搪瓷缸' },
+  ],
+  axis: { aId: 'song_zhixia', bId: 'liu_changgui' },
+};
 function startServer(dataDir) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(REPO_ROOT, 'server/index.mjs')], {
@@ -147,7 +157,7 @@ test('production HTTP path: negative spec 422 and not persisted, expanded spec s
     // Expanded: dialogue-derived durations, varied lengths, ~86s total.
     const durs = [8, 7.5, 5, 6, 5.5, 7, 7, 6.5, 3, 7.5, 7, 6];
     const posSpec = {
-      ...negSpec, projectId: 'r103pos', title: '展开版',
+      ...negSpec, projectId: 'r103pos', title: '展开版', scenes: [{ id: 'tangwu', name: '刘家堂屋', blocking: BLOCKING }],
       shots: negShots.map((s, i) => ({
         shotId: s.shotId, sceneId: 'tangwu', order: i + 1, shotSize: s.shotSize,
         camera: s.camera,
