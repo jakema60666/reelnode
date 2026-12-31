@@ -56,6 +56,11 @@ import { GraphEventBus } from './events.mjs';
 import { renderPrevisMp4, renderFramingPng } from './previsRender.mjs';
 import { framingReference, normalizePrevisPlan } from '../src/core/previsStage.js';
 import {
+  listPrevisPresets, applyActionPreset, applyCameraPreset, applyFormationPreset, walkTo,
+} from '../src/core/previsPresets.js';
+import { buildVisionPrompt, stageDraftFromVision, confirmStageDraft } from '../src/core/stageDraftFromImage.js';
+import { blockingToStage3d, stageEditsToBlocking } from '../src/core/stage3dScene.js';
+import {
   loadVoicePipelineState,
   saveVoicePipelineState,
   validateVoiceSample,
@@ -895,6 +900,85 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, err.code === 'PREVIS_PLAN_INVALID' ? 422 : 400,
         { ok: false, error: err.code || err.message, message: err.message, errors: err.errors || undefined });
+    }
+  }
+
+  // Previs P1: preset library (action/camera/formation), walkTo,
+  // image-to-staging draft, true 3D stage spec + drag writeback.
+  if (url.pathname === '/api/previs/presets' && req.method === 'GET') {
+    return sendJson(res, 200, { ok: true, ...listPrevisPresets() });
+  }
+
+  if (url.pathname === '/api/previs/apply-preset' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (!body.blocking || typeof body.blocking !== 'object') {
+        return sendJson(res, 422, { ok: false, error: 'PREVIS_BLOCKING_REQUIRED', message: '预设应用需要站位表 blocking' });
+      }
+      const kind = String(body.kind || '');
+      const result = kind === 'action' ? applyActionPreset(body.blocking, body)
+        : kind === 'camera' ? applyCameraPreset(body.blocking, body)
+          : kind === 'formation' ? applyFormationPreset(body.blocking, body)
+            : kind === 'walkto' ? walkTo(body.blocking, body)
+              : { ok: false, errors: [{ code: 'PRESET_KIND_UNKNOWN', message: 'kind 须为 action/camera/formation/walkto' }] };
+      if (!result.ok) {
+        return sendJson(res, 422, { ok: false, error: result.errors[0]?.code || 'PRESET_INVALID', errors: result.errors, message: result.errors.map((e) => e.message).join('；') });
+      }
+      return sendJson(res, 200, { ok: true, kind, ...result });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/previs/stage-draft' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (body.vision === undefined && body.visionJson === undefined) {
+        // No vision result yet: hand back the exact prompt contract for
+        // the caller's vision model (<=4 reference images).
+        return sendJson(res, 200, {
+          ok: true, status: 'awaiting_vision',
+          prompt: buildVisionPrompt(body),
+          maxReferenceImages: 4,
+          message: '把参考图（≤4张）与 prompt 交视觉模型，结果 JSON 回传本接口 vision 字段出草案',
+        });
+      }
+      const draft = stageDraftFromVision(body.vision ?? body.visionJson, body);
+      if (!draft.blocking) {
+        return sendJson(res, 422, { ok: false, error: draft.errors[0]?.code || 'STAGE_DRAFT_INVALID', errors: draft.errors, message: draft.errors.map((e) => e.message).join('；') });
+      }
+      return sendJson(res, draft.ok ? 200 : 422, { ...draft, topDownSvg: undefined });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/previs/stage-draft/confirm' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const result = confirmStageDraft(body.draft || body, body);
+      if (!result.ok) {
+        return sendJson(res, 422, { ok: false, error: result.errors[0]?.code || 'STAGE_DRAFT_CONFIRM_FAILED', errors: result.errors, message: result.errors.map((e) => e.message).join('；'), status: result.status, productionEligible: false });
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/previs/stage3d' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (!body.blocking || typeof body.blocking !== 'object') {
+        return sendJson(res, 422, { ok: false, error: 'PREVIS_BLOCKING_REQUIRED', message: '3D 台需要站位表 blocking' });
+      }
+      if (Array.isArray(body.edits) || body.cameraEdit) {
+        const blocking = stageEditsToBlocking(body.blocking, body.edits || [], body.cameraEdit || null);
+        return sendJson(res, 200, { ok: true, blocking, stage3d: blockingToStage3d(blocking, body) });
+      }
+      return sendJson(res, 200, { ok: true, stage3d: blockingToStage3d(body.blocking, body) });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
     }
   }
 
@@ -3361,6 +3445,11 @@ const server = http.createServer(async (req, res) => {
     }
     res.writeHead(200, { ...securityHeaders, 'Content-Length': stat.size });
     return fs.createReadStream(safe.path).pipe(res);
+  }
+
+  // Three.js for the canvas 3D director stage (pinned dependency, read-only)
+  if (req.method === 'GET' && (url.pathname === '/vendor/three.module.js' || url.pathname === '/vendor/three.core.js')) {
+    return serveStaticFile(res, path.join(REPO_ROOT, 'node_modules', 'three', 'build', path.basename(url.pathname)), REPO_ROOT);
   }
 
   // Read-only static serving for the production canvas (/reelnode-mvp.html & /canvas/*)

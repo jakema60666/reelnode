@@ -20,6 +20,7 @@
 import {
   normalizeBlockingTable, projectToCamera, round2, normalizeDeg,
 } from './blockingStage.js';
+import { gaitPhaseAt, STRIDE_M } from './previsPresets.js';
 
 export const PREVIS_SCHEMA_VERSION = '1.0.0';
 export const PREVIS_DEFAULT_FPS = 12;
@@ -118,12 +119,37 @@ export function normalizePrevisPlan(rawTable, opts = {}) {
       errors.push({ code: 'PREVIS_CAMERA_COORDS', message: '机位关键帧坐标非法' });
     }
   }
+  const actionKeyframes = (Array.isArray(opts.actionKeyframes) ? opts.actionKeyframes : [])
+    .map((k) => {
+      const who = cleanStr(k?.characterId || k?.id);
+      const name = cleanStr(k?.name);
+      const target = present.find((pp) => (who && pp.characterId === who) || (name && pp.name === name));
+      if (!target) {
+        errors.push({ code: 'PREVIS_ACTION_UNKNOWN', message: `动作关键帧人物「${name || who}」不在站位表 present 名单` });
+        return null;
+      }
+      const pose = k?.pose && typeof k.pose === 'object' ? k.pose : {};
+      return {
+        characterId: target.characterId, name: target.name,
+        presetId: cleanStr(k?.presetId), presetName: cleanStr(k?.presetName),
+        t: round2(clamp(num(k?.t, 0), 0, dur)),
+        pose: {
+          bob: round2(num(pose.bob, 0)), lean: round2(num(pose.lean, 0)),
+          crouch: round2(num(pose.crouch, 0)), armSwing: round2(num(pose.armSwing, 0)),
+          legSwing: round2(num(pose.legSwing, 0)), headYaw: round2(num(pose.headYaw, 0)),
+          gesture: round2(num(pose.gesture, 0)),
+        },
+        editable: true,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.t - b.t);
   return {
     ok: errors.length === 0, errors,
     schemaVersion: PREVIS_SCHEMA_VERSION,
     segmentId: t.segmentId, sceneId: t.sceneId,
     durationSec: dur, fps, frameCount: Math.max(1, Math.round(dur * fps)),
-    width, height, walkKeyframes, cameraKeyframes,
+    width, height, walkKeyframes, cameraKeyframes, actionKeyframes,
   };
 }
 
@@ -178,10 +204,42 @@ export function samplePrevisFrame(rawTable, plan, timeSec) {
         }
       }
     }
+    // action pose: interpolate this character's action keyframes
+    const poseKeys = (plan.actionKeyframes || []).filter(
+      (k) => k.characterId === p.characterId || k.name === p.name);
+    let pose = { bob: 0, lean: 0, crouch: 0, armSwing: 0, legSwing: 0, headYaw: 0, gesture: 0 };
+    let actionPresetId = '';
+    if (poseKeys.length) {
+      actionPresetId = poseKeys[0].presetId || '';
+      if (time <= poseKeys[0].t) pose = { ...poseKeys[0].pose };
+      else if (time >= poseKeys[poseKeys.length - 1].t) pose = { ...poseKeys[poseKeys.length - 1].pose };
+      else {
+        for (let j = 0; j < poseKeys.length - 1; j += 1) {
+          const a = poseKeys[j]; const b = poseKeys[j + 1];
+          if (time >= a.t && time <= b.t) {
+            const f = smooth((time - a.t) / Math.max(0.001, b.t - a.t));
+            for (const key of Object.keys(pose)) pose[key] = round2(lerp(a.pose[key] || 0, b.pose[key] || 0, f));
+            actionPresetId = b.presetId || a.presetId || '';
+            break;
+          }
+        }
+      }
+    }
+    // gait: phase locked to travelled distance along walk keyframes
+    let travelledM = 0;
+    for (const w of plan.walkKeyframes) {
+      if (w.characterId !== p.characterId && w.name !== p.name) continue;
+      const total = Math.hypot(w.to.x - w.from.x, w.to.z - w.from.z);
+      if (time >= w.t1) travelledM += total;
+      else if (time > w.t0) travelledM += total * smooth((time - w.t0) / (w.t1 - w.t0));
+    }
     return {
       characterId: p.characterId, name: p.name, index: i,
       x: round2(x), z: round2(z), facingDeg: normalizeDeg(facingDeg),
       posture: p.posture || 'stand', task: p.task, moving,
+      pose, actionPresetId,
+      gaitPhase: gaitPhaseAt(travelledM, STRIDE_M),
+      travelledM: round2(travelledM),
       color: previsColor(i),
     };
   });
