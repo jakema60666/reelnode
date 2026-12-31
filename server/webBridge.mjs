@@ -38,9 +38,15 @@ import {
 import {
   resolveStoryboardMode,
   compileStoryboardSheet,
+  compileSketchStoryboard,
+  renderSketchStoryboardSvg,
   hasStoryboardSheetBinding,
   buildStoryboardDispatchBinding,
 } from '../src/core/storyboardSheet.js';
+import {
+  normalizeStyleReference,
+  compileStyleReferenceDeclaration,
+} from '../src/core/styleReference.js';
 import {
   resolveScriptMode,
   compileLongVideoPrompt,
@@ -1073,6 +1079,43 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
   // video dispatch is gated below on a user-approved sheet image.
   const storyboardMode = resolveStoryboardMode(payload.projectStoryboardMode, payload.storyboardMode);
   let storyboardSheetMeta = null;
+  if (storyboardMode === 'sketch' && inferredKind === 'image' && Array.isArray(payload.storyboardShots)) {
+    const compiledSketch = compileSketchStoryboard({
+      shots: payload.storyboardShots,
+      references: Array.isArray(payload.storyboardReferences) ? payload.storyboardReferences : [],
+      aspect: payload.storyboardAspect || '16:9',
+    });
+    if (!compiledSketch.ok) {
+      return {
+        ok: false, status: 400,
+        error: compiledSketch.error, code: compiledSketch.code,
+        message: compiledSketch.message,
+      };
+    }
+    const pageIndex = Math.min(
+      Math.max(0, Math.floor(Number(payload.storyboardPageIndex) || 0)),
+      compiledSketch.pageCount - 1,
+    );
+    const page = compiledSketch.pages[pageIndex];
+    basePrompt = page.prompt;
+    const svg = renderSketchStoryboardSvg(page, {
+      title: String(payload.storyboardTitle || ''),
+    });
+    storyboardSheetMeta = {
+      mode: 'sketch',
+      variant: 'sketch',
+      stage: 'sketch_image',
+      grid_type: page.grid_type,
+      cellCount: page.cellCount,
+      pageIndex,
+      pageCount: compiledSketch.pageCount,
+      shotCount: compiledSketch.shotCount,
+      cells: page.cells,
+      legend: page.legend,
+      svg,
+      svgDataUri: `data:image/svg+xml;base64,${Buffer.from(svg, 'utf-8').toString('base64')}`,
+    };
+  }
   if (storyboardMode === 'sheet' && inferredKind === 'image' && Array.isArray(payload.storyboardShots)) {
     const compiledSheet = compileStoryboardSheet({
       shots: payload.storyboardShots,
@@ -1166,7 +1209,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     entityTags,
     references,
     cameraSpecs,
-    isGridSheet: payload.isGridSheet || storyboardMode === 'sheet',
+    isGridSheet: payload.isGridSheet || storyboardMode === 'sheet' || storyboardMode === 'sketch',
     sheetType: payload.sheetType,
     kind: inferredKind,
     era: payload.era || '',
@@ -1379,7 +1422,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
   // Flow dispatch. Approved sheet goes to referenceOrder[0], dispatch
   // header is prepended verbatim, first frame stays empty so the sheet
   // is never mistaken for a first frame.
-  if (storyboardMode === 'sheet' && inferredKind === 'video') {
+  if ((storyboardMode === 'sheet' || storyboardMode === 'sketch') && inferredKind === 'video') {
     const sheet = payload.storyboardSheet && typeof payload.storyboardSheet === 'object'
       ? payload.storyboardSheet
       : null;
@@ -1420,7 +1463,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
         sanitizeReport,
       };
     }
-    const binding = buildStoryboardDispatchBinding(sheet);
+    const binding = buildStoryboardDispatchBinding(sheet, storyboardMode);
     const baseOrder = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
     const alreadyBound = baseOrder.some((entry) => entry && typeof entry === 'object'
       && entry.type === 'storyboard'
@@ -1436,7 +1479,8 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
       finalPrompt = `${binding.header}\n${finalPrompt}`;
     }
     storyboardSheetMeta = {
-      mode: 'sheet',
+      mode: storyboardMode,
+      variant: storyboardMode === 'sketch' ? 'sketch' : 'sheet',
       stage: 'video_dispatch',
       sheet: binding.entry,
       header: binding.header,
@@ -1622,6 +1666,56 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     };
   }
 
+  // Style reference image: typed reference riding dispatch beside the
+  // style-pack text injection. Inserted after blocking/framing entries
+  // and before previs_video so earlier slot declarations stay valid;
+  // the previs declaration slot is renumbered when it shifts.
+  let styleReferenceMeta = null;
+  const styleRefInput = payload.styleReference ?? payload.styleReferences
+    ?? payload.stylePackReference ?? null;
+  if (styleRefInput !== null && styleRefInput !== undefined && styleRefInput !== false) {
+    const normalized = normalizeStyleReference(styleRefInput);
+    if (!normalized.ok) {
+      return {
+        ok: false, status: 422,
+        error: normalized.error, code: normalized.code,
+        message: normalized.message,
+        finalPrompt, rawPrompt, sanitizeReport,
+      };
+    }
+    const order = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
+    const existingIdx = order.findIndex((e) => e && typeof e === 'object'
+      && e.type === 'style_reference' && e.id === normalized.reference.id);
+    if (existingIdx >= 0) order.splice(existingIdx, 1);
+    const previsIdx = order.findIndex((e) => e && typeof e === 'object' && e.type === 'previs_video');
+    const insertAt = previsIdx >= 0 ? previsIdx : order.length;
+    order.splice(insertAt, 0, normalized.reference);
+    const slot = insertAt + 1;
+    const declaration = compileStyleReferenceDeclaration(slot, {
+      stylePackName: styleMeta ? styleMeta.stylePackName : '',
+    });
+    if (!finalPrompt.includes('【风格参考图')) {
+      finalPrompt = `${finalPrompt}\n${declaration}`;
+    }
+    if (previsMeta && previsMeta.video && previsMeta.video.slot >= slot) {
+      const oldSlot = previsMeta.video.slot;
+      previsMeta.video.slot = oldSlot + 1;
+      previsMeta.video.declaration = previsMeta.video.declaration
+        .replace(`参考附件第${oldSlot}个`, `参考附件第${oldSlot + 1}个`);
+      finalPrompt = finalPrompt
+        .replace(`参考附件第${oldSlot}个`, `参考附件第${oldSlot + 1}个`);
+    }
+    effectiveRawOrder = order;
+    styleReferenceMeta = {
+      slot,
+      id: normalized.reference.id,
+      name: normalized.reference.name,
+      declaration,
+      extrasIgnored: normalized.extras,
+      stylePackId: styleMeta ? styleMeta.stylePackId : null,
+    };
+  }
+
   // Hard validate {{ref N}} / [图N] slots against typed referenceOrder (NO provider whitelist)
   const fallbackForSlots = explicitReferences !== null ? explicitReferences : [];
   const refValidation = validateReferenceOrderSlots(finalPrompt, effectiveRawOrder, {
@@ -1672,6 +1766,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     style: styleMeta,
     blocking: blockingMeta,
     previs: previsMeta,
+    styleReference: styleReferenceMeta,
     stylePackId: styleMeta ? styleMeta.stylePackId : null,
     stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
     negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
@@ -2054,6 +2149,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     scriptMode: scriptMode || 'field',
     ...(prepared.blocking ? { blocking: prepared.blocking } : {}),
     ...(prepared.previs ? { previs: prepared.previs } : {}),
+    ...(prepared.styleReference ? { styleReference: prepared.styleReference } : {}),
     ...(longVideoPrompt ? { longVideoPrompt } : {}),
     ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
     ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
@@ -2134,6 +2230,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     longVideoPrompt: longVideoPrompt || null,
     blocking: prepared.blocking || null,
     previs: prepared.previs || null,
+    styleReference: prepared.styleReference || null,
     video_prompt: videoPromptField || null,
     receipt: rcpt,
     job,
