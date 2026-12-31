@@ -6,7 +6,7 @@
 
 - **Generation route**: Image generation runs on **Gemini web (Nano Banana)**; video generation runs strictly on **Google Flow** — both via subscription quotas (zero per-call API keys).
 - **Execution & review**: External agents execute tasks through 39 MCP tools or the REST API; **approving or rejecting shots is strictly restricted to the human user** (anti-self-approval).
-- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **1039/1039 tests passing**, CI green on Ubuntu/Windows/Docker.
+- **Current snapshot**: `npm run doctor` **7/7**, **39 MCP tools**, **1043/1043 tests passing**, CI green on Ubuntu/Windows/Docker.
 
 ## Core Capabilities
 
@@ -121,7 +121,7 @@ npm install
 # 2. Pre-flight environment check (expected: 7 pass, 0 warn, 0 fail)
 npm run doctor
 
-# 3. Run the test suite (expected: 1039 tests, all passing)
+# 3. Run the test suite (expected: 1043 tests, all passing)
 npm test
 
 # 4. Start the local HTTP/SSE backend (default http://<host>:8787)
@@ -168,9 +168,9 @@ External agents (**Meta Muse**, `agy`, **Codex**, **Claude**) connect via **stdi
 - **Audio & voice quality still maturing**: Voice binding, delivery/pacing warnings, and QC gates are in place, but final-cut audio quality is still being tuned.
 - **No one-click fully autonomous video output**: Human review gates and browser handoff are deliberate parts of the current workflow; ReelNode does not claim unattended single-click episode generation.
 - **Google Flow multi-account switching**: `?authuser=<N>` account routing on Google Flow is currently **unverified**.
-- **Test suite & CI**: **1039 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks. `npm run doctor` passes **7/7**.
+- **Test suite & CI**: **1043 tests, all passing**; CI runs Ubuntu/Windows/Docker as blocking checks. `npm run doctor` passes **7/7**.
 - **Engineering details**: GLTF model binding + depth of field + panorama background on the 3D stage; storyboard detail gate (shot-size rotation, focal length, prop ledger, transitions, colour grade, FACS); fallback episode channel (static frames + TTS/silent track, SRT sidecar) when video generation fails; server-persisted usage ledger (`/api/usage/*`, subscription never cash-converted); configurable shortcuts with conflict detection; minimap; `electron-builder --dir` Linux packaging verified.
-- **Multi-project & series hierarchy**: topbar project center (list/create/switch/rename/duplicate/soft-delete trash, project name/cover metadata, legacy `default` auto-registered); series → episode hierarchy (unique episode numbers, new episodes seeded with series cast/scenes/style pack/voice bindings, template instantiation can land directly in a new series episode, a single project can be promoted to series episode 1). API: `/api/project-center/*`.
+- **Multi-project & series hierarchy**: topbar project center (list/create/switch/rename/duplicate/soft-delete trash, project name/cover metadata, legacy `default` auto-registered); series → episode hierarchy (unique episode numbers, new episodes seeded with series cast/scenes/style pack/voice bindings, template instantiation can land directly in a new series episode, a single project can be promoted to series episode 1). API: `/api/project-center/*`. Global asset link scope (one character/scene/voice/prop/style asset linked across projects/episodes; updating it bumps revision and marks linked nodes + downstream stale in every linked canvas, never auto-rerun), favorites/archive separated from canvas revision (metadata revision only), minimal member roles (owner/editor/viewer, local single-user — no full multi-tenancy), project picker list, and cross-project search. API: `/api/asset-links/*`, `/api/project-center/picker`, `/api/project-center/search`.
 - **Naming note**: Features carry functional names only (short/long episode modes, style packs, blocking stage, voice strip); absorbed capabilities are described by what they do, not by where they were first seen.
 
 ### Near-Term Priorities

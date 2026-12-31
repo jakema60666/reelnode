@@ -35,6 +35,9 @@
     statusBox: null,
     data: { projects: [], series: [] },
     showTrash: false,
+    showArchived: false,
+    searchHits: null,
+    searchQuery: '',
     busy: false,
     loaded: false,
     lastError: '',
@@ -243,7 +246,7 @@
   async function refresh() {
     setStatus('加载中…');
     try {
-      var data = await api('GET', API_ROOT + (ui.showTrash ? '?includeTrashed=1' : ''));
+      var data = await api('GET', API_ROOT + '?includeArchived=1' + (ui.showTrash ? '&includeTrashed=1' : ''));
       ui.data = {
         projects: Array.isArray(data.projects) ? data.projects : [],
         series: Array.isArray(data.series) ? data.series : [],
@@ -302,6 +305,7 @@
       if (!form || !form.getAttribute) return;
       ev.preventDefault();
       if (form.getAttribute('data-pc-form') === 'new-series') createSeriesFromForm(form);
+      if (form.getAttribute('data-pc-form') === 'search') searchFromForm(form);
     });
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape' && isOpen()) close();
@@ -371,7 +375,11 @@
       if (!isCurrent) {
         actions += '<button type="button" class="pc-btn pc-btn-primary" data-pc-action="switch" data-id="' + id + '">打开</button>';
       }
+      actions += '<button type="button" class="pc-btn" data-pc-action="favorite" data-id="' + id + '">' + (p.favorite ? '★ 已收藏' : '☆ 收藏') + '</button>';
       actions += '<button type="button" class="pc-btn" data-pc-action="rename" data-id="' + id + '">改名</button>';
+      actions += p.status === 'archived'
+        ? '<button type="button" class="pc-btn" data-pc-action="unarchive" data-id="' + id + '">取消归档</button>'
+        : '<button type="button" class="pc-btn" data-pc-action="archive" data-id="' + id + '">归档</button>';
       actions += '<button type="button" class="pc-btn" data-pc-action="duplicate" data-id="' + id + '">复制</button>';
       if (p.id !== 'default') {
         actions += '<button type="button" class="pc-btn pc-btn-danger" data-pc-action="trash" data-id="' + id + '">删除</button>';
@@ -384,6 +392,8 @@
       + '      <span class="pc-name" title="' + id + '">' + escapeHtml(displayName(p)) + '</span>'
       + (isCurrent ? '<span class="pc-tag pc-tag-current">当前</span>' : '')
       + (trashed ? '<span class="pc-tag pc-tag-trash">回收站</span>' : '')
+      + (p.favorite ? '<span class="pc-tag">★ 收藏</span>' : '')
+      + (p.status === 'archived' ? '<span class="pc-tag">已归档</span>' : '')
       + (seriesLabel ? '<span class="pc-tag pc-tag-series">' + escapeHtml(seriesLabel) + '</span>' : '')
       + '    </div>'
       + '    <div class="pc-row-meta">'
@@ -441,7 +451,7 @@
     if (!ui.body) return;
     var currentId = currentProjectId();
     var projects = (ui.data.projects || []).filter(function (p) { return p && p.id; });
-    var active = projects.filter(function (p) { return p.status !== 'trashed'; });
+    var active = projects.filter(function (p) { return p.status !== 'trashed' && (ui.showArchived || p.status !== 'archived'); });
     var trashed = projects.filter(function (p) { return p.status === 'trashed'; });
     var series = (ui.data.series || []).filter(function (s) { return s && s.id; });
     var currentProj = findProject(currentId);
@@ -462,13 +472,35 @@
       ? '<ul class="pc-list">' + series.map(function (s) { return renderSeriesRow(s, currentId); }).join('') + '</ul>'
       : '<div class="pc-empty">' + (ui.loaded ? '暂无系列' : '尚未加载') + '</div>';
 
+    var searchHtml = '<section class="pc-section"><div class="pc-section-head"><div class="pc-section-title">跨项目搜索</div></div>'
+      + '<form class="pc-form" data-pc-form="search" autocomplete="off">'
+      + '<input class="pc-input" name="q" type="text" maxlength="120" placeholder="搜项目 / 系列 / 节点文本" value="' + escapeHtml(ui.searchQuery || '') + '" />'
+      + '<button type="submit" class="pc-btn pc-btn-primary">搜索</button></form>'
+      + (Array.isArray(ui.searchHits)
+        ? (ui.searchHits.length
+          ? '<ul class="pc-list">' + ui.searchHits.map(function (h) {
+              return '<li class="pc-row"><div class="pc-row-main"><div class="pc-row-title"><span class="pc-name">'
+                + escapeHtml(h.title || h.projectName || '') + '</span><span class="pc-tag">'
+                + escapeHtml(h.kind === 'node' ? '节点' : '项目') + '</span></div>'
+                + '<div class="pc-row-meta"><span>' + escapeHtml(h.projectName || '') + '</span><span>'
+                + escapeHtml(h.snippet || '') + '</span></div></div>'
+                + '<div class="pc-row-actions"><button type="button" class="pc-btn" data-pc-action="switch" data-id="'
+                + escapeHtml(h.projectId) + '">打开</button></div></li>';
+            }).join('') + '</ul>'
+          : '<div class="pc-empty">无命中</div>')
+        : '')
+      + '</section>';
+
     ui.body.innerHTML = ''
+      + searchHtml
       + '<section class="pc-section">'
       + '  <div class="pc-section-head">'
       + '    <div class="pc-section-title">项目 <span class="pc-count">' + escapeHtml(active.length) + '</span></div>'
       + '    <div class="pc-toolbar">'
       + '      <button type="button" class="pc-btn pc-btn-primary" data-pc-action="new-project">＋ 新建项目</button>'
       + '      <button type="button" class="pc-btn" data-pc-action="promote"' + (canPromote ? '' : ' disabled title="当前项目已属于系列或未登记"') + '>当前项目升级为系列</button>'
+      + '      <button type="button" class="pc-btn pc-btn-ghost' + (ui.showArchived ? ' pc-btn-on' : '') + '" data-pc-action="toggle-archived">'
+      + (ui.showArchived ? '隐藏归档' : '归档') + '</button>'
       + '      <button type="button" class="pc-btn pc-btn-ghost' + (ui.showTrash ? ' pc-btn-on' : '') + '" data-pc-action="toggle-trash">'
       + (ui.showTrash ? '隐藏回收站' : '回收站') + '</button>'
       + '    </div>'
@@ -558,6 +590,28 @@
         ui.showTrash = !ui.showTrash;
         await refresh();
         return;
+      case 'toggle-archived':
+        ui.showArchived = !ui.showArchived;
+        render();
+        return;
+      case 'favorite': {
+        var fp = findProject(id);
+        var favOut = await runAction('收藏', function () {
+          return api('POST', projectPath(id, '/favorite'), { favorite: !(fp && fp.favorite) });
+        });
+        if (favOut) await refresh();
+        return;
+      }
+      case 'archive': {
+        var arcOut = await runAction('归档', function () { return api('POST', projectPath(id, '/archive'), {}); });
+        if (arcOut) await refresh();
+        return;
+      }
+      case 'unarchive': {
+        var unOut = await runAction('取消归档', function () { return api('POST', projectPath(id, '/unarchive'), {}); });
+        if (unOut) await refresh();
+        return;
+      }
       case 'switch':
         await switchProject(id);
         return;
@@ -675,6 +729,18 @@
       default:
         return;
     }
+  }
+
+  async function searchFromForm(form) {
+    var qInput = form.querySelector('input[name="q"]');
+    var q = qInput ? String(qInput.value || '').trim() : '';
+    ui.searchQuery = q;
+    if (!q) { ui.searchHits = null; render(); return; }
+    var out = await runAction('跨项目搜索', function () {
+      return api('GET', API_ROOT + '/search?q=' + encodeURIComponent(q));
+    });
+    ui.searchHits = out && Array.isArray(out.hits) ? out.hits : [];
+    render();
   }
 
   async function createSeriesFromForm(form) {
