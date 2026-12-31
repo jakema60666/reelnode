@@ -36,3 +36,21 @@ export function checkTranscriptNumbers(transcript='',script=''){
   const missing=nums(script).filter(n=>!nums(transcript).includes(n));
   return {ok:!missing.length,missing,errors:missing.map(n=>`台词数字 ${n} 未在成片转写出现，拦截重跑`)};
 }
+export function estimateDialogueSeconds(text='',mood='normal'){
+  const rate={slow:3,normal:4.5,fast:5.5}[mood]||4.5;
+  const chars=[...String(text)].filter(c=>!/[\s，。！？、；：,.!?;:]/.test(c)).length;
+  const pause=(String(text).match(/[，、；,;]/g)||[]).length*0.15+(String(text).match(/[。！？.!?]/g)||[]).length*0.3;
+  return +(0.5+chars/rate+pause).toFixed(2);
+}
+export function planSegmentDuration(seg={},options=[6,8,10,12]){
+  const need=Math.max(...(seg.shots||[{dialogue:''}]).map(s=>estimateDialogueSeconds(s.dialogueVerbatim||s.dialogue||'',s.mood)),2);
+  const total=(seg.shots||[]).reduce((a,s)=>a+estimateDialogueSeconds(s.dialogueVerbatim||s.dialogue||'',s.mood),0);
+  const dur=options.find(o=>o>=total)||null;
+  return {need:+total.toFixed(2),duration:dur,ok:!!dur,errors:dur?[]:[`${seg.id} 台词需${total.toFixed(1)}s超最大档，拆段`]};
+}
+export function checkSeamMode(seg={}){
+  const mode=seg.seamMode||'hardcut';
+  if(mode==='tail_relay'&&seg.referenceImages?.length) return {ok:false,errors:[`${seg.id} 尾帧接力与参考图互斥`]};
+  if(mode==='first_frame_lock') return {ok:false,errors:[`${seg.id} 禁首帧锁构图，改硬切多参或尾帧接力`]};
+  return {ok:true,mode};
+}
