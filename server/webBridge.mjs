@@ -56,6 +56,10 @@ import {
 import { loadStylePacksState } from './stylePacks.mjs';
 import { normalizeBlockingTable, compileBlockingDeclaration, blockingMapReference, validateBlocking } from '../src/core/blockingStage.js';
 import { annotateArtifactStaleness } from '../src/core/stalePropagation.js';
+import {
+  normalizePrevisPlan, framingReference, previsVideoReference,
+  compileCompositionDeclaration, compilePrevisDeclaration,
+} from '../src/core/previsStage.js';
 
 function loadStyleStateSafe(dataDir, projectId) {
   try {
@@ -1498,6 +1502,126 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     };
   }
 
+  // Previs channel: framing shot (camera-view composition baseline,
+  // slot 1) + previs video (walk/camera timing reference). Both derive
+  // from the same blocking table as the top-down map. Framing needs no
+  // file (SVG rides dataUri like blocking_map); previs video must be a
+  // real rendered MP4 path/url — never fabricated.
+  let previsMeta = null;
+  const previsInput = payload.previs === true ? {}
+    : (payload.previs && typeof payload.previs === 'object' ? payload.previs : null);
+  if (previsInput) {
+    if (!blockingInput) {
+      return {
+        ok: false, status: 422, error: 'PREVIS_BLOCKING_REQUIRED', code: 'PREVIS_BLOCKING_REQUIRED',
+        message: '预演/取景派发需要站位表（payload.blocking），无站位表不生成预演',
+        finalPrompt, rawPrompt, sanitizeReport,
+      };
+    }
+    const table = normalizeBlockingTable(blockingInput, {
+      segmentId: String(payload.segmentId || blockingInput.segmentId || ''),
+      sceneId: String(payload.sceneId || blockingInput.sceneId || ''),
+    });
+    const plan = normalizePrevisPlan(table, {
+      durationSec: previsInput.durationSec ?? payload.segment?.durationSec ?? payload.durationSec,
+      fps: previsInput.fps,
+      width: previsInput.width, height: previsInput.height,
+      walkKeyframes: previsInput.walkKeyframes,
+      cameraKeyframes: previsInput.cameraKeyframes,
+    });
+    if (!plan.ok) {
+      return {
+        ok: false, status: 422, error: 'PREVIS_PLAN_INVALID', code: 'PREVIS_PLAN_INVALID',
+        message: plan.errors.map((e) => e.message).join('；'),
+        errors: plan.errors, finalPrompt, rawPrompt, sanitizeReport,
+      };
+    }
+    const wantFraming = previsInput.framing !== false;
+    const videoPath = String(previsInput.videoPath || previsInput.path || payload.previsVideoPath || '').trim();
+    const videoUrl = String(previsInput.videoUrl || previsInput.url || '').trim();
+    const wantVideo = previsInput.video === true || Boolean(videoPath || videoUrl);
+    if (wantVideo && !videoPath && !videoUrl) {
+      return {
+        ok: false, status: 422, error: 'PREVIS_VIDEO_MISSING', code: 'PREVIS_VIDEO_MISSING',
+        message: '预演视频派发需要已渲染 MP4（先 POST /api/previs/render 渲染，再带 previs.videoPath 派发），已阻断且未伪造',
+        finalPrompt, rawPrompt, sanitizeReport,
+      };
+    }
+    const order = Array.isArray(effectiveRawOrder) ? [...effectiveRawOrder] : [];
+    let framingMeta = null;
+    if (wantFraming) {
+      const framing = framingReference(table);
+      const existingIdx = order.findIndex((e) => e && typeof e === 'object' && e.type === 'framing_shot' && e.id === framing.id);
+      if (existingIdx >= 0) order.splice(existingIdx, 1);
+      // Slot 1 baseline; a storyboard sheet already bound at slot 1 keeps
+      // its header semantics, framing follows it.
+      const insertAt = order.length && order[0] && order[0].type === 'storyboard' ? 1 : 0;
+      order.splice(insertAt, 0, {
+        type: 'framing_shot', role: 'composition_reference', id: framing.id,
+        name: framing.name, mimeType: framing.mimeType, dataUri: framing.dataUri,
+        url: framing.dataUri,
+      });
+      const framingSlot = insertAt + 1;
+      const characterSlots = {};
+      order.forEach((e, i) => {
+        if (e && typeof e === 'object' && (e.type === 'character' || e.type === 'character_card') && e.name) {
+          characterSlots[String(e.name)] = i + 1;
+        }
+      });
+      const declaration = compileCompositionDeclaration(table, {
+        composition: framing.composition, framingSlot, characterSlots,
+      });
+      if (!finalPrompt.includes('【取景构图')) {
+        finalPrompt = `${declaration}\n${finalPrompt}`;
+      }
+      framingMeta = {
+        slot: framingSlot, id: framing.id, declaration,
+        composition: framing.composition,
+      };
+      // Framing insertion shifts later slots: keep the blocking-map
+      // declaration pointing at the map's real slot.
+      if (blockingMeta && blockingMeta.mapSlot >= framingSlot) {
+        const oldSlot = blockingMeta.mapSlot;
+        blockingMeta.mapSlot = oldSlot + 1;
+        blockingMeta.declaration = blockingMeta.declaration
+          .replace(`站位俯视图见[图${oldSlot}]`, `站位俯视图见[图${oldSlot + 1}]`);
+        finalPrompt = finalPrompt
+          .replace(`站位俯视图见[图${oldSlot}]`, `站位俯视图见[图${oldSlot + 1}]`);
+      }
+    }
+    let videoMeta = null;
+    if (wantVideo) {
+      const ref = previsVideoReference(table, plan, { path: videoPath, url: videoUrl });
+      const existingIdx = order.findIndex((e) => e && typeof e === 'object' && e.type === 'previs_video' && e.id === ref.id);
+      if (existingIdx >= 0) order.splice(existingIdx, 1);
+      order.push({
+        type: 'previs_video', role: 'previs_reference', id: ref.id,
+        name: ref.name, mimeType: ref.mimeType,
+        ...(videoPath ? { path: videoPath } : {}),
+        ...(videoUrl ? { url: videoUrl } : {}),
+      });
+      const declaration = compilePrevisDeclaration(table, plan, { attachmentIndex: order.length });
+      if (!finalPrompt.includes('【预演视频')) {
+        finalPrompt = `${finalPrompt}\n${declaration}`;
+      }
+      videoMeta = {
+        slot: order.length, id: ref.id, path: videoPath || null, url: videoUrl || null,
+        durationSec: plan.durationSec, fps: plan.fps, frameCount: plan.frameCount,
+        declaration,
+      };
+    }
+    effectiveRawOrder = order;
+    previsMeta = {
+      segmentId: table.segmentId, sceneId: table.sceneId,
+      plan: {
+        durationSec: plan.durationSec, fps: plan.fps, frameCount: plan.frameCount,
+        width: plan.width, height: plan.height,
+        walkKeyframes: plan.walkKeyframes, cameraKeyframes: plan.cameraKeyframes,
+      },
+      framing: framingMeta, video: videoMeta,
+    };
+  }
+
   // Hard validate {{ref N}} / [图N] slots against typed referenceOrder (NO provider whitelist)
   const fallbackForSlots = explicitReferences !== null ? explicitReferences : [];
   const refValidation = validateReferenceOrderSlots(finalPrompt, effectiveRawOrder, {
@@ -1547,6 +1671,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     storyboardSheet: storyboardSheetMeta,
     style: styleMeta,
     blocking: blockingMeta,
+    previs: previsMeta,
     stylePackId: styleMeta ? styleMeta.stylePackId : null,
     stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
     negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
@@ -1928,6 +2053,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     ...(storyboardSheet ? { storyboardMode, storyboardSheet, firstFrame: null } : {}),
     scriptMode: scriptMode || 'field',
     ...(prepared.blocking ? { blocking: prepared.blocking } : {}),
+    ...(prepared.previs ? { previs: prepared.previs } : {}),
     ...(longVideoPrompt ? { longVideoPrompt } : {}),
     ...(payload.externalTaskUrl ? { externalTaskUrl: sanitizeLogUrl(payload.externalTaskUrl) } : {}),
     ...(payload.externalHandle ? { externalHandle: maskSecrets(String(payload.externalHandle)) } : {}),
@@ -2007,6 +2133,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     scriptMode: scriptMode || 'field',
     longVideoPrompt: longVideoPrompt || null,
     blocking: prepared.blocking || null,
+    previs: prepared.previs || null,
     video_prompt: videoPromptField || null,
     receipt: rcpt,
     job,

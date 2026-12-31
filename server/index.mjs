@@ -53,6 +53,8 @@ import {
   handleQueueTaskLogAppend,
 } from './taskQueue.mjs';
 import { GraphEventBus } from './events.mjs';
+import { renderPrevisMp4, renderFramingPng } from './previsRender.mjs';
+import { framingReference, normalizePrevisPlan } from '../src/core/previsStage.js';
 import {
   loadVoicePipelineState,
   saveVoicePipelineState,
@@ -832,6 +834,67 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ...result, reviewOutcome });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Previs channel: framing-shot composition + previs video render.
+  // Body: { projectId, blocking, durationSec, fps, walkKeyframes, cameraKeyframes }
+  if (url.pathname === '/api/previs/framing' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (!body.blocking || typeof body.blocking !== 'object') {
+        return sendJson(res, 422, { ok: false, error: 'PREVIS_BLOCKING_REQUIRED', message: '取景构图需要站位表 blocking' });
+      }
+      const framing = framingReference(body.blocking, { framingSlot: 1 });
+      return sendJson(res, 200, {
+        ok: true, id: framing.id, name: framing.name,
+        mimeType: framing.mimeType, dataUri: framing.dataUri,
+        composition: framing.composition, declaration: framing.declaration,
+      });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/previs/render' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const projCheck = assertSafeSegment(projectId, 'projectId');
+      if (!projCheck.ok) return sendJson(res, 400, { ok: false, error: projCheck.error });
+      if (!body.blocking || typeof body.blocking !== 'object') {
+        return sendJson(res, 422, { ok: false, error: 'PREVIS_BLOCKING_REQUIRED', message: '预演渲染需要站位表 blocking' });
+      }
+      const segRaw = String(body.segmentId || body.blocking.segmentId || 'SEG1');
+      const segCheck = assertSafeSegment(segRaw, 'segmentId');
+      if (!segCheck.ok) return sendJson(res, 400, { ok: false, error: segCheck.error });
+      const plan = normalizePrevisPlan(body.blocking, body);
+      if (!plan.ok) {
+        return sendJson(res, 422, { ok: false, error: 'PREVIS_PLAN_INVALID', errors: plan.errors, message: plan.errors.map((e) => e.message).join('；') });
+      }
+      const outDir = path.join(config.dataDir, 'projects', projCheck.value, 'previs');
+      const mp4Path = path.join(outDir, `${segCheck.value}-previs.mp4`);
+      const pngPath = path.join(outDir, `${segCheck.value}-framing.png`);
+      const rendered = await renderPrevisMp4(body.blocking, { ...body, outPath: mp4Path });
+      const framingPng = await renderFramingPng(body.blocking, { ...body, outPath: pngPath });
+      const framing = framingReference(body.blocking, { framingSlot: 1 });
+      return sendJson(res, 200, {
+        ok: true,
+        previsVideo: {
+          path: mp4Path, bytes: rendered.bytes, durationSec: rendered.durationSec,
+          fps: rendered.fps, frameCount: rendered.frameCount,
+          width: rendered.width, height: rendered.height,
+          probeDurationSec: rendered.probeDurationSec, codec: rendered.codec,
+        },
+        framing: {
+          pngPath, bytes: framingPng.bytes, id: framing.id,
+          composition: framing.composition, declaration: framing.declaration,
+        },
+        plan: rendered.plan,
+      });
+    } catch (err) {
+      return sendJson(res, err.code === 'PREVIS_PLAN_INVALID' ? 422 : 400,
+        { ok: false, error: err.code || err.message, message: err.message, errors: err.errors || undefined });
     }
   }
 
