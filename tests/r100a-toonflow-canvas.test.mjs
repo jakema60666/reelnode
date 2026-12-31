@@ -226,7 +226,7 @@ test('r100a P1-6: escapeHtml & escapeAttr escape all 5 chars, asset-sync & dual-
   // CSP meta tag in reelnode-mvp.html with script-src 'self' (no unsafe-inline)
   const html = readCanvas('reelnode-mvp.html');
   assert.match(html, /http-equiv="Content-Security-Policy"/i);
-  assert.match(html, /script-src 'self';/);
+  assert.match(html, /script-src 'self'( 'sha256-[A-Za-z0-9+/=]+')?;/);
   assert.match(html, /canvas\/mvp-project-envelope\.js/);
   assert.ok(html.indexOf('mvp-project-envelope.js') < html.indexOf('mvp-core.js'), 'envelope loads before mvp-core.js');
 });

@@ -8,6 +8,9 @@ files:
   - dist-electron/**/*
   - reelnode-mvp.html
   - canvas/**/*
+  - server/**/*
+  - src/core/**/*
+  - bin/**/*
   - package.json
 asarUnpack:
   - node_modules/ffmpeg-static/**
