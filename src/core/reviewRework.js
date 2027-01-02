@@ -11,7 +11,10 @@
  *    防自审——审查者不能批准自己开的返工，提交者不能批准自己的提交。
  */
 
+import { decideBridgeEscalation } from './bridgeShotEscalation.js';
+import { filterSeedBias } from './seedBiasFilter.js';
 export const REVIEW_REWORK_SCHEMA_VERSION = '1.0.0';
+export function summarizeReworkLessons(cases = []) { return filterSeedBias(cases); }
 
 export const REVIEW_VERDICTS = Object.freeze(['keep', 'fix', 'scrap', 'pass']);
 
@@ -525,5 +528,14 @@ export function triageReworkFailure(input = {}) {
       ? '停止投入并更换镜头设计'
       : (mustStopSamePrompt ? `停止原词重试，执行第 ${tierDef.tier} 档：${tierDef.label}` : `执行第 ${tierDef.tier} 档：${tierDef.label}`),
     reasons,
+    bridgeEscalation: decideBridgeEscalation({
+      failureCount, diagnosis: input.diagnosis || input.triageCategory || input.category,
+      history: input.history,
+    }),
+    seedBiasWarnings: Array.isArray(input.history)
+      ? filterSeedBias(input.history).rejected
+        .filter((r) => /PURE_SEED/.test(r.reasonCode || r.code || ''))
+        .map(() => 'SEED_ONLY_INTERVENTION_WARNING')
+      : [],
   });
 }

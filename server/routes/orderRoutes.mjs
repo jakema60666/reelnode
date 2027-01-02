@@ -7,7 +7,9 @@ import {
   planImages,
   acceptResult,
   finishOrder,
+  proposeBridgeTask,
 } from '../../src/core/orderPipeline.js';
+import { runTriImageDiagnostics } from '../triImageDiagnostics.mjs';
 import { checkFinalQc } from '../../src/core/dispatchGates.js';
 import { authorizeProjectWrite, normalizeRegistry } from '../../src/core/projectCenter.js';
 import {
@@ -485,6 +487,44 @@ export async function handleOrderRoutes(ctx) {
           return withProjectLock(lockDir, effectiveProjectId, runUpdate);
         }
         return runUpdate();
+      });
+      return send(outcome.status, outcome.body);
+    }
+
+
+    if ((p === '/api/orders/diagnostics' || p === '/api/orders/bridge-proposal') && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const { orderId, filePath } = resolveOrderFile(b?.orderId);
+      const expectedRev = parseExpectedRevision(req, b);
+      const actor = actorOf(b);
+      const outcome = await withProjectLock(lockDir, orderLockKey(orderId), async () => {
+        let order;
+        try { order = readJsonStrictSync(filePath); } catch (err) {
+          if (err.code === 'ENOENT') return { status: 404, body: { ok: false, code: 'ORDER_NOT_FOUND', error: 'order not found' } };
+          throw err;
+        }
+        const denied = checkProjectMember(normalizeProjectId(order?.projectId), actor, 'write');
+        if (denied) return denied;
+        const revConflict = assertExpectedRevision(order, expectedRev);
+        if (revConflict) return revConflict;
+        if (p === '/api/orders/bridge-proposal') {
+          const r = proposeBridgeTask(order, b || {});
+          if (!r.ok) return { status: 422, body: r };
+          order.revision = (Number(order.revision) || 0) + 1;
+          writeJsonAtomicSync(filePath, order);
+          return { status: 200, body: formatRevisionResponse({ ok: true, proposal: r.proposal, order }) };
+        }
+        const task = (order.tasks || []).find((x) => x.segmentId === b?.taskId || x.id === b?.taskId);
+        if (!task?.artifact) return { status: 422, body: { ok: false, code: 'TASK_ARTIFACT_MISSING', errors: ['任务无产物，三图诊断无从跑'] } };
+        const diag = await runTriImageDiagnostics(config.dataDir, normalizeProjectId(order?.projectId) || 'default', {
+          filePath: task.artifact, roi: b?.roi, timeoutMs: b?.timeoutMs,
+        });
+        if (!diag.ok) return { status: diag.status || 503, body: diag };
+        task.diagnostics = diag;
+        order.revision = (Number(order.revision) || 0) + 1;
+        writeJsonAtomicSync(filePath, order);
+        // 三图只诊断绝不自动批准：order.status 与 qc 不变
+        return { status: 200, body: formatRevisionResponse({ ok: true, diagnostics: diag, order }) };
       });
       return send(outcome.status, outcome.body);
     }
