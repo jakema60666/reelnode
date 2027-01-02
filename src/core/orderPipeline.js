@@ -22,6 +22,7 @@ import {
   compileSketchStoryboard,
   SKETCH_DISPATCH_HEADER,
 } from './storyboardSheet.js';
+import { normalizeCutKeyframes, suggestTailReanchor } from './continuityGuards.js';
 
 const FALLBACK_PREVIS_DECLARATION = [
   '【预演视频·走位运镜基准】',
@@ -674,6 +675,16 @@ export function createOrder(pkg = {}, opts = {}) {
         }
       : null;
 
+    let normalizedCutKeyframes = null;
+    if (seg.cutKeyframes !== undefined && seg.cutKeyframes !== null) {
+      const kfNorm = normalizeCutKeyframes(seg.cutKeyframes);
+      for (const w of kfNorm.warnings) {
+        if (w?.message) extraWarnings.push(`${segId} ${w.message}`);
+      }
+      if (kfNorm.keyframes.length > 0) {
+        normalizedCutKeyframes = kfNorm.keyframes.map((k) => ({ ...k }));
+      }
+    }
     const videoTask = {
       type: 'video',
       engine: seg.engine || 'flow',
@@ -684,6 +695,19 @@ export function createOrder(pkg = {}, opts = {}) {
       ...(Array.isArray(seg.referenceImages) && seg.referenceImages.length ? { referenceImages: seg.referenceImages } : {}),
       dialogue: shots.map((s) => dialogueTextOf(s)),
       ...(dialogueLines.length ? { dialogueLines } : {}),
+      ...((normalizedCutKeyframes || seg.relayDepth !== undefined || seg.tailSharpness !== undefined)
+        ? { planningOnly: {
+            ...(normalizedCutKeyframes ? { cutKeyframes: normalizedCutKeyframes } : {}),
+            ...((seg.relayDepth !== undefined || seg.tailSharpness !== undefined)
+              ? { tailReanchorSuggestion: suggestTailReanchor({
+                  relayDepth: seg.relayDepth, tailSharpness: seg.tailSharpness,
+                  keyframeSharpness: seg.keyframeSharpness,
+                  prevCharacters: seg.prevCharacters || [], nextCharacters: seg.nextCharacters || seg.characters || [],
+                  sceneChanged: seg.sceneChanged === true,
+                }) }
+              : {}),
+          } }
+        : {}),
       ...(voiceDispatchPayload
         ? {
             referenceAudioUrls: [...voiceDispatchPayload.referenceAudioUrls],
