@@ -68,6 +68,7 @@ import {
   runVoiceQc,
   saveVoiceReferenceAudio,
   resolveVoiceReferenceFile,
+  verifyVoiceReferenceAudio,
   unbindVoiceReference,
 } from './voicePipeline.mjs';
 import {
@@ -1595,6 +1596,21 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const projectId = String(body.projectId || 'default');
       const synced = syncVoiceBetweenCanvasAndSpec(body.nodes || [], body.episodeSpec || {});
+      const refMetaByUrl = {};
+      for (const ch of synced.episodeSpec.characters || []) {
+        const refUrl = String(ch?.voice_audio_url || ch?.refAudioPath || ch?.voiceSampleUrl || '').trim();
+        if (!refUrl || /^https?:\/\//i.test(refUrl) || /^data:/i.test(refUrl) || /^blob:/i.test(refUrl)) continue;
+        const verified = verifyVoiceReferenceAudio(config.dataDir, projectId, refUrl);
+        if (!verified.ok) {
+          return sendJson(res, verified.status || 422, verified);
+        }
+        refMetaByUrl[refUrl] = verified.verification;
+        ch.voice_audio_verified = true;
+        ch.voice_audio_meta = verified.verification;
+        ch.voice_audio_sha256 = verified.verification.sha256;
+        ch.voice_audio_duration_sec = verified.verification.durationSec;
+        ch.voice_audio_sample_rate = verified.verification.sampleRate;
+      }
       const saved = await withProjectLock(lockDir, projectId, () =>
         saveVoicePipelineState(config.dataDir, projectId, {
           characters: synced.episodeSpec.characters || [],
@@ -1603,7 +1619,7 @@ const server = http.createServer(async (req, res) => {
           toleranceRatio: body.toleranceRatio,
         })
       );
-      return sendJson(res, 200, { ok: true, syncedCharacters: synced.syncedCharacters, syncedShots: synced.syncedShots, nodes: synced.nodes, episodeSpec: synced.episodeSpec, qc: saved.qc });
+      return sendJson(res, 200, { ok: true, syncedCharacters: synced.syncedCharacters, syncedShots: synced.syncedShots, nodes: synced.nodes, episodeSpec: synced.episodeSpec, referenceAudioMeta: refMetaByUrl, qc: saved.qc });
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
@@ -1614,6 +1630,20 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req, 28 * 1024 * 1024);
       const result = saveVoiceReferenceAudio(config.dataDir, String(body.projectId || 'default'), body);
       return sendJson(res, result.status || (result.ok ? 201 : 400), result);
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (url.pathname === '/api/voice-pipeline/reference-audio/verify' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const projectId = String(body.projectId || 'default');
+      const refUrl = String(body.voice_audio_url || body.voiceAudioUrl || body.url || body.refAudioPath || '').trim();
+      const result = verifyVoiceReferenceAudio(config.dataDir, projectId, refUrl, {
+        forceReverify: body.forceReverify === true,
+      });
+      return sendJson(res, result.status || (result.ok ? 200 : 422), result);
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
     }
