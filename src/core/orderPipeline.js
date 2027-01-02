@@ -23,6 +23,10 @@ import {
   SKETCH_DISPATCH_HEADER,
 } from './storyboardSheet.js';
 import { normalizeCutKeyframes, suggestTailReanchor } from './continuityGuards.js';
+import { checkDialogueTranscript } from './dialogueAsrCheck.js';
+import { buildFrustumBinding } from './frustumBinding.js';
+import { validateReferenceAudioHashes } from './referenceAudioHash.js';
+import { buildVlmEvidencePackage } from './vlmEvidence.js';
 
 const FALLBACK_PREVIS_DECLARATION = [
   '【预演视频·走位运镜基准】',
@@ -447,6 +451,7 @@ export function createOrder(pkg = {}, opts = {}) {
   const voiceInvalidErrors = [];
   const voiceMissingErrors = [];
   const voiceUnverifiedErrors = [];
+  const voiceHashErrors = [];
   if (orderRefs.invalid.length) voiceInvalidErrors.push('订单 referenceAudioUrls 包含无效条目');
   if (orderVoiceIds.invalid.length) voiceInvalidErrors.push('订单 ttsVoiceIds/voiceId 包含无效或非法字符');
   for (const entry of charLookup.values()) {
@@ -548,6 +553,11 @@ export function createOrder(pkg = {}, opts = {}) {
     const taskRefMeta = taskRefUrls
       .map((u) => (verifiedMetaMap[u] ? { url: u, ...verifiedMetaMap[u] } : null))
       .filter(Boolean);
+    if (taskRefMeta.length) {
+      const hashCheck = validateReferenceAudioHashes(taskRefMeta, { production: isProduction });
+      for (const e of hashCheck.errors) voiceHashErrors.push(`${segId} 参考音哈希校验失败：${e.message || e.code || e}`);
+      for (const w of hashCheck.warnings) extraWarnings.push(`${segId} 参考音哈希警告：${w.message || w.code || w}`);
+    }
     const hasTaskVoiceDispatch = taskRefUrls.length > 0 || taskVoiceIds.length > 0 || taskRefMeta.length > 0;
     const taskVoiceVerified = hasTaskVoiceDispatch && (
       taskRefMeta.some((m) => m.verified === true)
@@ -685,6 +695,22 @@ export function createOrder(pkg = {}, opts = {}) {
         normalizedCutKeyframes = kfNorm.keyframes.map((k) => ({ ...k }));
       }
     }
+    let frustumBinding = null;
+    const blockingTable = seg.blocking || seg.blockingTable || null;
+    if (blockingTable && typeof blockingTable === 'object') {
+      try {
+        frustumBinding = buildFrustumBinding(
+          blockingTable,
+          Array.isArray(seg.referenceImages) ? seg.referenceImages : (Array.isArray(pkg.referenceImages) ? pkg.referenceImages : []),
+          { aspectRatio: seg.aspect || pkg.aspect || pkg.aspectRatio },
+        );
+        for (const w of frustumBinding.warnings || []) {
+          extraWarnings.push(`${segId} 视锥绑图警告：${w.message || w.code || w}`);
+        }
+      } catch (e) {
+        extraWarnings.push(`${segId} 视锥绑图失败（不阻断派发）：${e.message}`);
+      }
+    }
     const videoTask = {
       type: 'video',
       engine: seg.engine || 'flow',
@@ -695,6 +721,7 @@ export function createOrder(pkg = {}, opts = {}) {
       ...(Array.isArray(seg.referenceImages) && seg.referenceImages.length ? { referenceImages: seg.referenceImages } : {}),
       dialogue: shots.map((s) => dialogueTextOf(s)),
       ...(dialogueLines.length ? { dialogueLines } : {}),
+      ...(frustumBinding ? { frustumBinding, frustumDeclaration: frustumBinding.declaration } : {}),
       ...((normalizedCutKeyframes || seg.relayDepth !== undefined || seg.tailSharpness !== undefined)
         ? { planningOnly: {
             ...(normalizedCutKeyframes ? { cutKeyframes: normalizedCutKeyframes } : {}),
@@ -754,6 +781,11 @@ export function createOrder(pkg = {}, opts = {}) {
           : {}),
       };
     }
+    if (frustumBinding) {
+      videoTask.dispatch = videoTask.dispatch || { blockedBy: [...depIds], ready: depIds.length === 0 };
+      videoTask.dispatch.frustumBinding = frustumBinding;
+      videoTask.dispatch.frustumDeclaration = frustumBinding.declaration;
+    }
     if (!hasDialogueInSeg && isProduction && hasTaskVoiceDispatch) {
       // keep voiceDispatch metadata attached even for silent segments when explicitly provided
     }
@@ -768,6 +800,9 @@ export function createOrder(pkg = {}, opts = {}) {
   }
   if (voiceUnverifiedErrors.length) {
     return { ok: false, code: 'VOICE_REFERENCE_NOT_VERIFIED', errors: voiceUnverifiedErrors };
+  }
+  if (voiceHashErrors.length) {
+    return { ok: false, code: 'REFERENCE_AUDIO_HASH_INVALID', errors: voiceHashErrors };
   }
   if (previsSketchErrors.length) {
     return { ok: false, code: 'PREVIS_SKETCH_INPUT_MISSING', errors: previsSketchErrors };
@@ -1075,6 +1110,37 @@ export function finishOrder(order, qc = {}, stitch = null, opts = {}) {
     };
   }
 
+  const dialogueAsrCheck = allDialogueLines.length
+    ? checkDialogueTranscript(allDialogueLines, qc?.transcript ?? qc?.transcriptSegments ?? null, {
+        pinyinMap: qc?.pinyinMap,
+      })
+    : null;
+  if (dialogueAsrCheck && qc?.requireTranscript === true && dialogueAsrCheck.status === 'indeterminate') {
+    return { ok: false, code: 'DIALOGUE_TRANSCRIPT_MISSING', errors: ['要求 ASR 转写但无转写文本，拼音校验 indeterminate，不假过'], dialogueAsrCheck };
+  }
+  if (dialogueAsrCheck?.status === 'severe') {
+    return {
+      ok: false,
+      code: 'DIALOGUE_ASR_MISMATCH',
+      errors: dialogueAsrCheck.issues.filter((i) => i.severe).map((i) => i.message || i.code),
+      dialogueAsrCheck,
+    };
+  }
+  const vlmDiagnostics = qc?.diagnostics || opts?.diagnostics || null;
+  const vlmEvidence = vlmDiagnostics
+    ? buildVlmEvidencePackage(vlmDiagnostics, {
+        speechType: qc?.speechType || (allDialogueLines.length ? 'on_screen_dialogue' : 'silent'),
+      })
+    : null;
+  if (qc?.requireVlmEvidence === true && (!vlmEvidence || vlmEvidence.verdict === 'indeterminate')) {
+    return {
+      ok: false,
+      code: 'VLM_EVIDENCE_INCOMPLETE',
+      errors: ['要求 VLM 三图证据但证据不完整（indeterminate），不假过'],
+      vlmEvidence,
+    };
+  }
+
   const s = validateStitchOutput(stitch);
   if (!s.ok) return { ok: false, code: s.code, errors: s.errors };
 
@@ -1131,6 +1197,8 @@ export function finishOrder(order, qc = {}, stitch = null, opts = {}) {
         }
       : {}),
   };
+  if (dialogueAsrCheck) order.dialogueAsrCheck = dialogueAsrCheck;
+  if (vlmEvidence) order.vlmEvidence = vlmEvidence;
   if (resolvedVoiceQc) {
     order.voiceQc = resolvedVoiceQc;
   }

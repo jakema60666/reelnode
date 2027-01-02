@@ -28,6 +28,7 @@ import { renderPrevisMp4 } from '../previsRender.mjs';
 import { runTriImageDiagnostics } from '../triImageDiagnostics.mjs';
 import { buildDualComparePlan, runCutPreview } from '../cutEvidence.mjs';
 import { checkFinalQc } from '../../src/core/dispatchGates.js';
+import { buildVlmEvidencePackage } from '../../src/core/vlmEvidence.js';
 import { authorizeProjectWrite, normalizeRegistry } from '../../src/core/projectCenter.js';
 import {
   assertSafeSegment as defaultAssertSafeSegment,
@@ -969,10 +970,14 @@ export async function handleOrderRoutes(ctx) {
         });
         if (!diag.ok) return { status: diag.status || 503, body: diag };
         task.diagnostics = diag;
+        const vlmEvidence = buildVlmEvidencePackage(diag, {
+          speechType: b?.speechType || ((task.dialogueLines?.length || task.dialogue?.some?.((d) => String(d || '').trim())) ? 'on_screen_dialogue' : 'silent'),
+        });
+        task.vlmEvidence = vlmEvidence;
         order.revision = (Number(order.revision) || 0) + 1;
         writeJsonAtomicSync(filePath, order);
-        // 三图只诊断绝不自动批准：order.status 与 qc 不变
-        return { status: 200, body: formatRevisionResponse({ ok: true, diagnostics: diag, order }) };
+        // 三图/VLM 只产证据绝不自动批准：order.status 与 qc 不变
+        return { status: 200, body: formatRevisionResponse({ ok: true, diagnostics: diag, vlmEvidence, order }) };
       });
       return send(outcome.status, outcome.body);
     }
