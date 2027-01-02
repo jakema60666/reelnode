@@ -15,6 +15,10 @@ import {
   extractDialogueMetrics,
 } from '../src/core/dialogueDensity.js';
 import { validateSegmentContinuity } from '../src/core/continuityValidator.js';
+import {
+  classifyUnexpectedCuts,
+  CONTINUITY_GUARDS_DEFAULTS,
+} from '../src/core/continuityGuards.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -270,6 +274,19 @@ function parseSilenceDetectLog(stderr, totalDurationSec) {
   };
 }
 
+function parseSceneCutPtsLog(stderr) {
+  const cuts = [];
+  const re = /\[Parsed_showinfo[^\]]*\][^\r\n]*?\bpts_time:\s*(-?[0-9.]+)/g;
+  let match;
+  while ((match = re.exec(String(stderr || ''))) !== null) {
+    const t = Number(match[1]);
+    if (Number.isFinite(t) && t >= 0) {
+      cuts.push(round3(t));
+    }
+  }
+  return cuts;
+}
+
 function toOptionalFinite(val) {
   if (val === undefined || val === null || val === '') return null;
   const n = Number(val);
@@ -330,6 +347,17 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
   const rawMaxSilenceRatio = Number(safeOpts.maxSilenceRatio ?? 0.8);
   const maxSilenceRatio = Number.isFinite(rawMaxSilenceRatio) ? Math.min(1, Math.max(0, rawMaxSilenceRatio)) : 0.8;
   const maxSilenceDurationSec = toOptionalFinite(safeOpts.maxSilenceDurationSec);
+
+  const checkUnexpectedCuts = safeOpts.checkUnexpectedCuts !== false;
+  const expectedCutsInput = safeOpts.expectedCutsSec === undefined ? [] : safeOpts.expectedCutsSec;
+  const rawSceneThreshold = Number(safeOpts.sceneCutThreshold ?? 0.4);
+  const sceneCutThreshold = Number.isFinite(rawSceneThreshold) && rawSceneThreshold > 0 && rawSceneThreshold < 1
+    ? rawSceneThreshold
+    : 0.4;
+  const rawCutTol = Number(safeOpts.expectedCutToleranceSec ?? CONTINUITY_GUARDS_DEFAULTS.expectedCutToleranceSec);
+  const expectedCutToleranceSec = Number.isFinite(rawCutTol) && rawCutTol >= 0
+    ? rawCutTol
+    : CONTINUITY_GUARDS_DEFAULTS.expectedCutToleranceSec;
 
   const ext = path.extname(resolved.path).toLowerCase();
   const shouldCheckFtyp = safeOpts.checkFtyp !== false && MP4_EXT_SET.has(ext);
@@ -404,9 +432,10 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
   const channels = hasAudio && Number.isFinite(Number(audioStream.channels)) ? Number(audioStream.channels) : null;
 
   const issues = [];
-  const addIssue = (code, severity, message, detail) => {
+  const addIssue = (code, severity, message, detail, extra) => {
     const entry = { code, severity, message };
     if (detail !== undefined) entry.detail = detail;
+    if (extra && typeof extra === 'object') Object.assign(entry, extra);
     issues.push(entry);
   };
 
@@ -562,6 +591,88 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
 
   let dialogueVolume = null;
   let continuity = null;
+  let unexpectedCutResult = {
+    detectedCutsSec: [],
+    unexpected: [],
+    matched: [],
+    toleranceSec: expectedCutToleranceSec,
+    skipped: false,
+    error: null,
+  };
+
+  if (checkUnexpectedCuts && hasVideo) {
+    const cutArgs = [
+      '-hide_banner',
+      '-nostats',
+      '-i', resolved.path,
+      '-vf', `select='gt(scene,${sceneCutThreshold})',showinfo`,
+      '-an',
+      '-f', 'null',
+      '-',
+    ];
+    let cutStderr = null;
+    try {
+      const res = await execTrustedBinary(ffmpegBin, cutArgs, {
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+      });
+      cutStderr = res.stderr || '';
+    } catch (err) {
+      const reason = err && err.code === 'ENOENT'
+        ? 'FFMPEG_NOT_AVAILABLE'
+        : isTimeoutError(err)
+          ? 'QC_CUT_DETECTION_TIMEOUT'
+          : 'FFMPEG_CUT_DETECTION_FAILED';
+      unexpectedCutResult.skipped = true;
+      unexpectedCutResult.error = reason;
+      addIssue(
+        'UNEXPECTED_CUT_DETECTION_SKIPPED',
+        'warning',
+        `意外切镜检测失败已降级跳过（${reason}），未产生误报`,
+        {
+          reason,
+          detail: String(err?.stderr || err?.message || err).slice(0, 300),
+          sceneCutThreshold,
+        },
+        { evidenceOnly: true, approved: false },
+      );
+    }
+
+    if (cutStderr !== null) {
+      const detectedCutsSec = parseSceneCutPtsLog(cutStderr);
+      const classified = classifyUnexpectedCuts({
+        detectedCutsSec,
+        expectedCutsSec: expectedCutsInput,
+        toleranceSec: expectedCutToleranceSec,
+      });
+      unexpectedCutResult = {
+        detectedCutsSec,
+        unexpected: classified.unexpected,
+        matched: classified.matched,
+        toleranceSec: classified.toleranceSec,
+        skipped: false,
+        error: null,
+      };
+      for (const w of classified.warnings) {
+        addIssue(
+          w.code || 'UNEXPECTED_CUT',
+          'warning',
+          w.message,
+          {
+            ...(w.cutSec !== undefined ? { cutSec: w.cutSec } : {}),
+            ...(w.nearestExpectedSec !== undefined ? { nearestExpectedSec: w.nearestExpectedSec } : {}),
+            ...(w.nearestDeltaSec !== undefined ? { nearestDeltaSec: w.nearestDeltaSec } : {}),
+            ...(w.toleranceSec !== undefined ? { toleranceSec: w.toleranceSec } : {}),
+            ...(w.index !== undefined ? { index: w.index } : {}),
+            ...(w.raw !== undefined ? { raw: w.raw } : {}),
+            sceneCutThreshold,
+          },
+          { evidenceOnly: true, approved: false },
+        );
+      }
+    }
+  }
   if (safeOpts.dialogueVolume || safeOpts.scriptBaseline) {
     const dvInput = safeOpts.dialogueVolume || {};
     dialogueVolume = checkDialogueVolumeQc(
@@ -627,6 +738,11 @@ export async function runEpisodeQc(dataDir, projectId = 'default', opts = {}) {
       silenceSegments: silenceResult.segments,
       silenceDurationSec: silenceResult.totalDurationSec,
       silenceRatio: silenceResult.ratio,
+      detectedCutsSec: unexpectedCutResult.detectedCutsSec,
+      unexpectedCutsSec: unexpectedCutResult.unexpected,
+      matchedCuts: unexpectedCutResult.matched,
+      expectedCutToleranceSec: unexpectedCutResult.toleranceSec,
+      unexpectedCutCount: unexpectedCutResult.unexpected.length,
     },
     issues,
   };
@@ -882,6 +998,10 @@ export const EPISODE_QC_TOOL_SCHEMA = Object.freeze({
     silenceMinDurationSec: { type: 'number' },
     maxSilenceRatio: { type: 'number' },
     maxSilenceDurationSec: { type: 'number' },
+    checkUnexpectedCuts: { type: 'boolean' },
+    expectedCutsSec: { type: 'array', items: { type: 'number' } },
+    expectedCutToleranceSec: { type: 'number' },
+    sceneCutThreshold: { type: 'number' },
     timeoutMs: { type: 'number' },
   },
   required: ['filePath'],

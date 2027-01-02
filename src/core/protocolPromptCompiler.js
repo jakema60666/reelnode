@@ -10,6 +10,8 @@
  * - MiniMax H3: strict 3-key or 6-key layout, <d> lip-lock closing beat, fixed English
  *   vocabulary for task type / retention / camera movement.
  */
+import { buildSingleTakeGuard } from './continuityGuards.js';
+
 function clean(v) { return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim(); }
 function escapeRegExp(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 function namesOf(cut, opts) {
@@ -364,12 +366,36 @@ export function compileSeedance(cut = {}, opts = {}) {
   };
 }
 
+const SHEET_OR_STORYBOARD_MODES = new Set(['sheet', 'sketch', 'storyboard']);
+
+function resolveFlowMode(cut = {}, opts = {}) {
+  const segMode = clean(cut?.storyboardMode).toLowerCase();
+  const optMode = clean(opts?.storyboardMode).toLowerCase();
+  const projMode = clean(cut?.projectStoryboardMode || opts?.projectStoryboardMode).toLowerCase();
+  const resolvedStoryboardMode = segMode || optMode || projMode;
+  if (SHEET_OR_STORYBOARD_MODES.has(resolvedStoryboardMode)) return resolvedStoryboardMode;
+  const cutMode = clean(cut?.mode).toLowerCase();
+  if (SHEET_OR_STORYBOARD_MODES.has(cutMode)) return cutMode;
+  const optGenericMode = clean(opts?.mode).toLowerCase();
+  if (SHEET_OR_STORYBOARD_MODES.has(optGenericMode)) return optGenericMode;
+  if (cut?.isGridSheet === true || opts?.isGridSheet === true || cut?.storyboardSheet || opts?.storyboardSheet) {
+    return 'sheet';
+  }
+  return resolvedStoryboardMode;
+}
+
 export function compileFlow(cut = {}, opts = {}) {
   const dialogue = clean(cut.dialogue);
   const twin = (cut.characters?.length || 0) >= 2 ? ' 禁止双胞胎：同框人物外形着装必须不同。' : '';
+  const singleTakeText = buildSingleTakeGuard({
+    allowInternalCut: cut?.allowInternalCut,
+    mode: resolveFlowMode(cut, opts),
+    characters: namesOf(cut, opts),
+  });
+  const singleTake = singleTakeText ? ` ${singleTakeText}` : '';
   return {
     protocol: 'flow',
-    prompt: `${clean(cut.action || cut.visual)}${dialogue ? ` 对白：${dialogue}` : ''} 无字幕无水印。${twin}`.trim(),
+    prompt: `${clean(cut.action || cut.visual)}${dialogue ? ` 对白：${dialogue}` : ''} 无字幕无水印。${twin}${singleTake}`.trim(),
     validation: { ok: true, hits: [] },
   };
 }
