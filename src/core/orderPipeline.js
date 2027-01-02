@@ -4,7 +4,9 @@ import {
   checkWardrobeLock,
   checkFinalQc,
   dialogueTextOf,
+  checkPreGenerationGate,
 } from './dispatchGates.js';
+import { buildEscalationPlan, approveEscalationPlan } from './bridgeShotEscalation.js';
 
 function nowIso() {
   return new Date().toISOString();
@@ -60,7 +62,8 @@ export function validateStitchOutput(stitch) {
 
 // 聊天派活→ReelNode订单→门禁→外部agent任务单→回填→QC→拼接
 export function createOrder(pkg = {}) {
-  const gates = [checkVideoDispatch(pkg), checkWardrobeLock(pkg?.characters, pkg?.shots)];
+  const preGate = checkPreGenerationGate(pkg);
+  const gates = [checkVideoDispatch(pkg), checkWardrobeLock(pkg?.characters, pkg?.shots), preGate];
   const errors = gates.flatMap((g) => g.errors || []);
   const segments = Array.isArray(pkg?.segments) ? pkg.segments : [];
   const seenIds = new Set();
@@ -108,8 +111,50 @@ export function createOrder(pkg = {}) {
       createdAt: ts,
       updatedAt: ts,
       tasks,
+      preGeneration: {
+        genreProfile: preGate.genreProfile,
+        warnings: preGate.warnings,
+        causal: preGate.causal,
+        pronunciation: preGate.pronunciation,
+      },
     },
+    warnings: preGate.warnings,
   };
+}
+
+// 桥镜只提案不入队；用户批准后才插入待派发任务，下游标 stale 不自动重跑
+export function proposeBridgeTask(order, input = {}) {
+  if (!order || !Array.isArray(order.tasks)) return { ok: false, code: 'ORDER_INVALID', errors: ['订单无效'] };
+  let plan;
+  try {
+    plan = buildEscalationPlan({
+      ...input,
+      anchorId: input.anchorId || input.anchorShotId || input.segmentId,
+      existingIds: order.tasks.map((t) => t.segmentId || t.id),
+    });
+  } catch (e) { return { ok: false, code: e.code || 'BRIDGE_PROPOSAL_INVALID', errors: [e.message] }; }
+  plan = { ...plan, id: input.id || `bridge-${(order.bridgeProposals || []).length + 1}-${plan.anchorId}` };
+  order.bridgeProposals = [...(order.bridgeProposals || []), plan];
+  order.updatedAt = nowIso();
+  return { ok: true, order, proposal: plan };
+}
+export function applyApprovedBridgeProposal(order, proposalId, actor) {
+  const plan = (order?.bridgeProposals || []).find((p) => p.id === proposalId || p.planId === proposalId);
+  if (!plan) return { ok: false, code: 'PROPOSAL_NOT_FOUND', errors: ['桥镜提案不存在'] };
+  let approved;
+  try { approved = approveEscalationPlan(plan, actor); } catch (e) {
+    return { ok: false, code: e.code || 'APPROVER_NOT_USER', errors: [e.message] };
+  }
+  order.bridgeProposals = order.bridgeProposals.map((p) => (p === plan ? approved : p));
+  const childIds = approved.childIds || approved.bridgeShotIds || approved.allocatedIds || [];
+  const anchorIdx = order.tasks.findIndex((t) => (t.segmentId || t.id) === (approved.anchorShotId || approved.anchorId));
+  const insertAt = anchorIdx >= 0 ? anchorIdx + 1 : order.tasks.length;
+  const newTasks = childIds.map((id) => ({ type: 'video', engine: 'flow', segmentId: id, dialogue: [], status: 'pending', bridgeShot: true }));
+  order.tasks.splice(insertAt, 0, ...newTasks);
+  order.tasks.slice(insertAt + newTasks.length).forEach((t) => { t.stalePendingConfirmation = true; });
+  if (order.status === 'qc') order.status = 'running';
+  order.updatedAt = nowIso();
+  return { ok: true, order, proposal: approved };
 }
 
 export function planImages(pkg = {}, pools = []) {

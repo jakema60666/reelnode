@@ -9,6 +9,51 @@ import {
   resolveTailFrameAvailability,
 } from './tailFrameRelay.js';
 import { normalizeVoiceIdentity } from './voicePipeline.js';
+import { evaluateCausalGate } from './causalGate.js';
+import { resolveGenreQcProfile, buildGenreQcRubric } from './genreQcProfiles.js';
+import { scanPronunciationRisks } from './pronunciationScan.js';
+import { auditBlindStory } from './blindStoryStrip.js';
+
+// 生成前硬门禁：因果图谱（节拍/单集容量/伏笔断链）+题材质检+多音字预扫+盲审剥离。
+// 显式带因果/节拍数据时因果错误硬拦；旧订单无该数据只警告不误杀。只警告不自动批准。
+export function checkPreGenerationGate(pkg = {}) {
+  const segments = Array.isArray(pkg?.segments) ? pkg.segments : [];
+  const shots = Array.isArray(pkg?.shots) && pkg.shots.length
+    ? pkg.shots
+    : segments.flatMap((s) => (Array.isArray(s?.shots) ? s.shots : []));
+  const explicit = pkg?.causalGate === true || Boolean(pkg?.beatSheet || pkg?.storyPackage)
+    || shots.some((s) => s?.causal || s?.foreshadows || s?.paysOff || s?.phase || s?.beatPhase);
+  const causal = shots.length
+    ? evaluateCausalGate(
+      { shots, beatSheet: pkg?.beatSheet, format: pkg?.format, projectConfig: pkg?.causalConfig },
+      explicit ? {} : { requireBeatSheet: false },
+    )
+    : null;
+  const errors = explicit && causal ? causal.errors.map((e) => `[${e.code}] ${e.message}`) : [];
+  const lines = shots.map((s) => ({ id: s?.id, text: dialogueTextOf(s) })).filter((l) => l.text);
+  const pronunciation = scanPronunciationRisks(lines);
+  const pronFindings = pronunciation.findings || pronunciation.risks || [];
+  const text = lines.map((l) => l.text).join(' ');
+  const genre = resolveGenreQcProfile({ genre: pkg?.genre, text });
+  const blind = shots.length ? auditBlindStory({ shots, title: pkg?.title, genre: pkg?.genre }) : null;
+  const warnings = [
+    ...(causal ? causal.warnings.map((w) => `[${w.code}] ${w.message}`) : []),
+    ...(!explicit && causal ? causal.errors
+      .filter((e) => /FORESHADOW|ORPHAN|PROP|KNOWLEDGE/.test(e.code))
+      .map((e) => `[${e.code}] ${e.message}`) : []),
+    ...pronFindings.filter((f) => f.severity === 'high').map((f) => `多音字风险 ${f.lineId || ''} ${f.reason || f.word}`),
+  ];
+  return {
+    ok: errors.length === 0,
+    code: errors.length ? 'CAUSAL_GATE_BLOCKED' : null,
+    errors, warnings, explicit,
+    causal: causal ? { ok: causal.ok, metrics: causal.metrics, phases: causal.phases } : null,
+    genreProfile: genre?.profile?.id || genre?.id || null,
+    genreRubric: genre ? buildGenreQcRubric(genre) : null,
+    pronunciation: pronFindings,
+    blind: blind ? { ok: blind.ok, issues: blind.issues || blind.findings || [] } : null,
+  };
+}
 
 export function dialogueTextOf(shot = {}) {
   if (typeof shot?.dialogueVerbatim === 'string' && shot.dialogueVerbatim.trim()) {
