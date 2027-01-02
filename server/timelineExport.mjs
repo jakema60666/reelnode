@@ -46,6 +46,7 @@ import {
 } from '../src/core/smartRoughCut.js';
 import { synthesizeBgmPresetWav } from './smartRoughCutService.mjs';
 import { FLOW_CLIP_SEC } from '../src/core/segmentRules.js';
+import { planConstantGain, planJlCuts, planPerformancePauses } from '../src/core/editTiming.js';
 
 export { FLOW_CLIP_SEC };
 
@@ -516,7 +517,11 @@ function resolveRoughCutExportConfig(timelineInput, plan, opts = {}) {
     opts.loudnormEnabled !== undefined ||
     opts.fadeInSec !== undefined ||
     opts.fadeOutSec !== undefined ||
-    opts.bgmMode !== undefined
+    opts.bgmMode !== undefined ||
+    opts.audioMode !== undefined ||
+    opts.gainMode !== undefined ||
+    optRc?.audioMode !== undefined ||
+    optRc?.gainMode !== undefined
   );
 
   if (!hasRoughCutSignals) return { enabled: false };
@@ -556,6 +561,23 @@ function resolveRoughCutExportConfig(timelineInput, plan, opts = {}) {
   const loudnormI = round3(clamp(optRc?.loudnormI ?? opts.loudnormI ?? rcBgm?.loudnormI ?? -16, -30, -5));
   const loudnormTP = round3(clamp(optRc?.loudnormTP ?? opts.loudnormTP ?? rcBgm?.loudnormTP ?? -1.5, -9, 0));
   const loudnormLRA = round3(clamp(optRc?.loudnormLRA ?? opts.loudnormLRA ?? rcBgm?.loudnormLRA ?? 11, 1, 20));
+  const audioModeRaw = String(optRc?.audioMode ?? optRc?.gainMode ?? opts.audioMode ?? opts.gainMode ?? rcBgm?.audioMode ?? 'loudnorm').toLowerCase();
+  const audioMode = ['constant_gain', 'constantgain', 'constant-gain'].includes(audioModeRaw) ? 'constant_gain' : 'loudnorm';
+  let constantGain = null;
+  if (audioMode === 'constant_gain') {
+    constantGain = planConstantGain({
+      measuredI: optRc?.measuredI ?? opts.measuredI ?? rcBgm?.measuredI,
+      measuredTP: optRc?.measuredTP ?? opts.measuredTP ?? rcBgm?.measuredTP,
+      targetI: optRc?.targetI ?? opts.targetI ?? loudnormI,
+      targetTP: optRc?.targetTP ?? opts.targetTP ?? loudnormTP,
+      maxGainDb: optRc?.maxGainDb ?? opts.maxGainDb ?? 12,
+      peakExcessSec: optRc?.peakExcessSec ?? opts.peakExcessSec,
+      durationSec: totalDur,
+    });
+    if (!constantGain.ok) {
+      return { ok: false, status: 400, error: 'CONSTANT_GAIN_MEASUREMENT_MISSING', retryHint: '恒定增益模式必须提供实测 measuredI/measuredTP，不编造测量。', constantGain };
+    }
+  }
 
   return {
     ok: true,
@@ -570,7 +592,9 @@ function resolveRoughCutExportConfig(timelineInput, plan, opts = {}) {
     duckingDb,
     duckingLinear,
     duckingWindows,
-    loudnormEnabled,
+    loudnormEnabled: audioMode === 'constant_gain' ? false : loudnormEnabled,
+    audioMode,
+    constantGain,
     loudnormI,
     loudnormTP,
     loudnormLRA,
@@ -699,6 +723,18 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
           maxAtempo: slot.maxAtempo,
           minAtempo: slot.minAtempo,
           allowSlowdown: slot.allowSlowdown,
+          id: c.id || c.shotId || `clip_${idx + 1}`,
+          cutType: c.cutType ?? c.transitionIn,
+          transitionIn: c.transitionIn,
+          transitionOut: c.transitionOut ?? c.cutTypeAfter,
+          offsetSec: c.offsetSec ?? c.jlOffsetSec,
+          jCutSec: c.jCutSec, lCutSec: c.lCutSec,
+          audioStartOffsetSec: c.audioStartOffsetSec,
+          handleInSec: c.handleInSec, handleOutSec: c.handleOutSec,
+          dialogue: c.dialogue, text: c.text, action: c.action,
+          reaction: c.reaction, beatType: c.beatType, intensity: c.intensity,
+          plannedPauseAfterSec: c.plannedPauseAfterSec ?? c.pauseAfterSec,
+          tailAvailableSec: c.tailAvailableSec,
         };
       })
     : [{ path: 'placeholder.mp4', sourceInSec: 0, sourceOutSec: totalDur, durationSec: totalDur, hasAudio: false }];
@@ -753,6 +789,14 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
   const audioWarnings = [];
   let hasOverLimitAudio = false;
   const anyClipAudio = alignAudioSlots || clips.some((c) => c.hasAudio);
+  const jlPlan = planJlCuts(clips);
+  const pausePlan = planPerformancePauses(clips);
+  const jlActive = anyClipAudio && !alignAudioSlots && jlPlan.cuts.some((c) => c.appliedOffsetSec > 0);
+  const editEvidence = {
+    evidenceOnly: true, approved: false, autoApproved: false, requiresHumanReview: true,
+    performancePauses: pausePlan, jlCuts: jlPlan,
+    constantGain: rc.constantGain || null, audioMode: rc.audioMode || 'loudnorm',
+  };
 
   for (let i = 0; i < clips.length; i += 1) {
     const c = clips[i];
@@ -793,9 +837,10 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
           filterParts.push(aligned.filter.replace(/\[a\d+\]$/, ',aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a' + i + ']'));
         }
       } else if (c.hasAudio) {
+        const fade = jlActive ? `,afade=t=in:st=0:d=0.003,afade=t=out:st=${Math.max(0, c.durationSec - 0.003).toFixed(3)}:d=0.003` : '';
         filterParts.push(
           `[${i}:a]atrim=start=${c.sourceInSec}:end=${c.sourceOutSec},asetpts=PTS-STARTPTS,` +
-          `aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`
+          `aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo${fade}[a${i}]`
         );
       } else {
         filterParts.push(`anullsrc=r=44100:cl=stereo:d=${c.durationSec.toFixed(3)}[a${i}]`);
@@ -807,8 +852,23 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
   }
 
   const vCatLabel = subtitleMode === 'burn' ? '[vcat]' : '[vout]';
-  if (anyClipAudio) {
-    const aCatLabel = hasBgm || rc.loudnormEnabled ? '[acat]' : '[aout]';
+  const finalAudioFilter = rc.audioMode === 'constant_gain' && rc.constantGain
+    ? `volume=${rc.constantGain.gainDb}dB,alimiter=limit=${Math.pow(10, rc.constantGain.limiterCeilingDb / 20).toFixed(4)}`
+    : (rc.loudnormEnabled ? `loudnorm=I=${rc.loudnormI}:TP=${rc.loudnormTP}:LRA=${rc.loudnormLRA}` : null);
+  if (anyClipAudio && jlActive) {
+    // J/L: picture cuts stay, audio placed on a shared timeline with adelay+amix (true overlap).
+    filterParts.push(`${clips.map((c, i) => `[v${i}]`).join('')}concat=n=${clips.length}:v=1:a=0${vCatLabel}`);
+    let cursor = 0;
+    clips.forEach((c, i) => {
+      const offset = jlPlan.clips[i]?.audioStartOffsetSec || 0;
+      const delayMs = Math.max(0, Math.round((cursor + offset) * 1000));
+      filterParts.push(`[a${i}]adelay=${delayMs}:all=1,apad=whole_dur=${totalDur.toFixed(3)}[aj${i}]`);
+      cursor += c.durationSec;
+    });
+    const aCatLabel = hasBgm || finalAudioFilter ? '[acat]' : '[aout]';
+    filterParts.push(`${clips.map((c, i) => `[aj${i}]`).join('')}amix=inputs=${clips.length}:duration=first:dropout_transition=0:normalize=0${aCatLabel}`);
+  } else if (anyClipAudio) {
+    const aCatLabel = hasBgm || finalAudioFilter ? '[acat]' : '[aout]';
     filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=1${vCatLabel}${aCatLabel}`);
   } else {
     filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=0${vCatLabel}`);
@@ -847,24 +907,24 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
       filterParts.push(`${bgmChain.join(',')}[bgm_raw]`);
       filterParts.push(`[acat]asplit=2[voice_mix][voice_sc]`);
       filterParts.push(`[bgm_raw][voice_sc]sidechaincompress=threshold=0.05:ratio=6:attack=20:release=250[bgm_duck]`);
-      const mixOut = rc.loudnormEnabled ? '[amix]' : '[aout]';
+      const mixOut = finalAudioFilter ? '[amix]' : '[aout]';
       filterParts.push(`[voice_mix][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2${mixOut}`);
     } else if (anyClipAudio) {
       filterParts.push(`${bgmChain.join(',')}[bgm]`);
-      const mixOut = rc.loudnormEnabled ? '[amix]' : '[aout]';
+      const mixOut = finalAudioFilter ? '[amix]' : '[aout]';
       filterParts.push(`[acat][bgm]amix=inputs=2:duration=first:dropout_transition=2${mixOut}`);
     } else {
-      const outLabel = rc.loudnormEnabled ? '[amix]' : '[aout]';
+      const outLabel = finalAudioFilter ? '[amix]' : '[aout]';
       filterParts.push(`${bgmChain.join(',')}${outLabel}`);
     }
 
-    if (rc.loudnormEnabled) {
-      filterParts.push(`[amix]loudnorm=I=${rc.loudnormI}:TP=${rc.loudnormTP}:LRA=${rc.loudnormLRA}[aout]`);
+    if (finalAudioFilter) {
+      filterParts.push(`[amix]${finalAudioFilter}[aout]`);
     }
   } else if (anyClipAudio) {
     hasAudio = true;
-    if (rc.loudnormEnabled) {
-      filterParts.push(`[acat]loudnorm=I=${rc.loudnormI}:TP=${rc.loudnormTP}:LRA=${rc.loudnormLRA}[aout]`);
+    if (finalAudioFilter) {
+      filterParts.push(`[acat]${finalAudioFilter}[aout]`);
     }
   }
 
@@ -890,6 +950,7 @@ function buildRoughCutFfmpegArgs(plan, rc, { outputPath, srtPath, bgmPath, inclu
     subtitleMode,
     hasAudio,
     roughCutApplied: true,
+    editEvidence,
     ...(alignAudioSlots ? {
       audioSlotAlign: true,
       hasOverLimitAudio,
@@ -1080,6 +1141,7 @@ export function buildTimelineFfmpegCommand(timelineInput, opts = {}) {
       args: builtRc.args,
       command: `ffmpeg ${builtRc.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`,
       flowMaxSegmentSec: FLOW_CLIP_SEC,
+      editEvidence: builtRc.editEvidence,
       reusedExtractApprovedHelper: typeof extractApprovedActiveTakeClips === 'function',
       ...(alignAudioSlots ? {
         audioSlotAlign: true,

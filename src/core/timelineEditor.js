@@ -112,6 +112,12 @@ export function normalizeClip(raw = {}, index = 0) {
   if (raw.shotId !== undefined) clip.shotId = String(raw.shotId);
   if (raw.speaker !== undefined) clip.speaker = String(raw.speaker);
   if (raw.emotion !== undefined) clip.emotion = String(raw.emotion);
+  for (const k of ['cutType','transitionIn','transitionOut','cutTypeAfter','dialogue','action','reaction','beatType']) {
+    if (raw[k] !== undefined) clip[k] = String(raw[k]);
+  }
+  for (const k of ['offsetSec','jlOffsetSec','jCutSec','lCutSec','audioStartOffsetSec','handleInSec','handleOutSec','intensity','plannedPauseAfterSec','pauseAfterSec','tailAvailableSec']) {
+    if (raw[k] !== undefined && Number.isFinite(Number(raw[k]))) clip[k] = round3(Number(raw[k]));
+  }
   if (raw.sourceMaxDurationSec !== undefined && Number.isFinite(Number(raw.sourceMaxDurationSec))) {
     clip.sourceMaxDurationSec = round3(Math.max(sourceOutSec, Number(raw.sourceMaxDurationSec)));
   }
