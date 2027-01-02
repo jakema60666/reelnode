@@ -66,6 +66,7 @@ import {
   normalizePrevisPlan, framingReference, previsVideoReference,
   compileCompositionDeclaration, compilePrevisDeclaration,
 } from '../src/core/previsStage.js';
+import { validateVoiceDispatchInputs } from './voicePipeline.mjs';
 
 function loadStyleStateSafe(dataDir, projectId) {
   try {
@@ -1738,6 +1739,30 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     };
   }
 
+  // Validate referenceAudioUrls + ttsVoiceIds so voice bindings enter dispatch honestly.
+  const voiceCheck = validateVoiceDispatchInputs(payload, {
+    dataDir: opts.dataDir || null,
+    projectId: opts.projectId || null,
+    ffprobeBin: opts.ffprobeBin,
+    requireProbedAudio: opts.requireProbedAudio === true,
+    minDurationSec: opts.minVoiceDurationSec,
+    maxDurationSec: opts.maxVoiceDurationSec,
+    requireVoiceBinding: opts.requireVoiceBinding === true,
+  });
+  if (!voiceCheck.ok) {
+    return {
+      ok: false,
+      status: voiceCheck.status || 422,
+      error: voiceCheck.error,
+      code: voiceCheck.code,
+      message: voiceCheck.message,
+      ...(voiceCheck.details ? { details: voiceCheck.details } : {}),
+      finalPrompt,
+      rawPrompt,
+      sanitizeReport,
+    };
+  }
+
   return {
     ok: true,
     rawPrompt,
@@ -1749,6 +1774,15 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     referenceOrder: refValidation.referenceOrder,
     explicitReferenceOrder: refValidation.explicitReferenceOrder,
     slots: refValidation.slots,
+    referenceAudioUrls: voiceCheck.referenceAudioUrls,
+    ttsVoiceIds: voiceCheck.ttsVoiceIds,
+    voiceDispatch: voiceCheck.hasVoiceInputs
+      ? {
+          referenceAudioUrls: voiceCheck.referenceAudioUrls,
+          ttsVoiceIds: voiceCheck.ttsVoiceIds,
+          referenceAudioMeta: voiceCheck.referenceAudioMeta,
+        }
+      : null,
     inferredKind,
     lastFramePrompt: lastFramePrompt || null,
     image_prompt: imagePromptField || null,
@@ -1770,7 +1804,7 @@ export function prepareBridgeDispatchPrompt(payload = {}, resolvedProviderId = '
     stylePackId: styleMeta ? styleMeta.stylePackId : null,
     stylePackVersion: styleMeta ? styleMeta.stylePackVersion : null,
     negativePrompt: styleMeta ? styleMeta.negativePrompt : '',
-    warnings: [...contractMeta.warnings, ...styleWarnings, ...(blockingMeta ? blockingMeta.warnings : [])],
+    warnings: [...contractMeta.warnings, ...styleWarnings, ...(blockingMeta ? blockingMeta.warnings : []), ...voiceCheck.warnings],
   };
 }
 
@@ -1976,6 +2010,8 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
 
   const prepared = prepareBridgeDispatchPrompt(payload, resolved.providerId, ext, {
     ...opts,
+    dataDir,
+    projectId: dirs.projectId,
     styleState: opts.styleState || loadStyleStateSafe(dataDir, dirs.projectId) || {},
   });
   if (!prepared.ok) {
@@ -1989,6 +2025,9 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     references,
     referenceOrder,
     explicitReferenceOrder,
+    referenceAudioUrls = [],
+    ttsVoiceIds = [],
+    voiceDispatch = null,
     lastFramePrompt,
     image_prompt: imagePromptField,
     video_prompt: videoPromptField,
@@ -2008,6 +2047,13 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
   const allWarnings = Array.isArray(preparedWarnings) ? preparedWarnings : contractMeta.warnings;
 
   const params = buildBridgeDispatchParams({ ext, cameraSpecs, params: payload.params });
+  const hashParams = (referenceAudioUrls.length > 0 || ttsVoiceIds.length > 0)
+    ? {
+        ...params,
+        ...(referenceAudioUrls.length > 0 ? { referenceAudioUrls } : {}),
+        ...(ttsVoiceIds.length > 0 ? { ttsVoiceIds } : {}),
+      }
+    : params;
   const inputHash = payload.inputHash
     ? String(payload.inputHash).trim()
     : computeInputHash({
@@ -2017,7 +2063,7 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
         protocol: 'web_bridge',
         basisHash,
         references,
-        params,
+        params: hashParams,
         ...(explicitReferenceOrder || referenceOrder.length > 0 ? { referenceOrder } : {}),
       });
 
@@ -2075,6 +2121,9 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
       rawPrompt,
       finalPrompt,
       referenceOrder,
+      referenceAudioUrls,
+      ttsVoiceIds,
+      voiceDispatch,
       sanitizeReport,
       compiledProtocol,
       compiledValidation,
@@ -2137,6 +2186,9 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     rawPrompt,
     entityTags,
     referenceOrder,
+    ...(referenceAudioUrls.length > 0 ? { referenceAudioUrls } : {}),
+    ...(ttsVoiceIds.length > 0 ? { ttsVoiceIds } : {}),
+    ...(voiceDispatch ? { voiceDispatch } : {}),
     cameraSpecs,
     expectedFilename,
     ...(lastFramePrompt ? { lastFramePrompt } : {}),
@@ -2219,6 +2271,9 @@ export function dispatchBridgeJob(dataDir, projectId, payload = {}, env = proces
     rawPrompt,
     finalPrompt,
     referenceOrder,
+    referenceAudioUrls,
+    ttsVoiceIds,
+    voiceDispatch,
     sanitizeReport,
     compiledProtocol,
     compiledValidation,
@@ -2570,6 +2625,8 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         const ext = String(j.expectedExt || resolved.meta.defaultExt || 'png').replace(/^\./, '').toLowerCase();
         const prepared = prepareBridgeDispatchPrompt(j, resolved.providerId, ext, {
           humanConfirmationVerified: options.humanConfirmationVerified === true,
+          dataDir,
+          projectId,
           styleState: loadStyleStateSafe(dataDir, projectId) || {},
         });
         if (!prepared.ok) {
@@ -2586,6 +2643,15 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
           cameraSpecs: prepared.cameraSpecs,
           params: j.params,
         });
+        const batchRefAudios = Array.isArray(prepared.referenceAudioUrls) ? prepared.referenceAudioUrls : [];
+        const batchVoiceIds = Array.isArray(prepared.ttsVoiceIds) ? prepared.ttsVoiceIds : [];
+        const batchHashParams = (batchRefAudios.length > 0 || batchVoiceIds.length > 0)
+          ? {
+              ...batchParams,
+              ...(batchRefAudios.length > 0 ? { referenceAudioUrls: batchRefAudios } : {}),
+              ...(batchVoiceIds.length > 0 ? { ttsVoiceIds: batchVoiceIds } : {}),
+            }
+          : batchParams;
         const inputHash = j.inputHash
           ? String(j.inputHash).trim()
           : computeInputHash({
@@ -2595,7 +2661,7 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
               protocol: 'web_bridge',
               basisHash,
               references: prepared.references,
-              params: batchParams,
+              params: batchHashParams,
               ...(prepared.explicitReferenceOrder || prepared.referenceOrder.length > 0 ? { referenceOrder: prepared.referenceOrder } : {}),
             });
         computedTargets.push({
@@ -2688,6 +2754,8 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
         finalPrompt: res.finalPrompt,
         rawPrompt: res.rawPrompt,
         referenceOrder: res.referenceOrder,
+        referenceAudioUrls: res.referenceAudioUrls,
+        ttsVoiceIds: res.ttsVoiceIds,
         sanitizeReport: res.sanitizeReport,
         expectedFilename: res.expectedFilename || null,
         negativePromptApplied: res.negativePromptApplied,
@@ -2705,6 +2773,8 @@ export function dispatchBridgeBatch(dataDir, projectId, jobs = [], options = {},
       finalPrompt: res.finalPrompt,
       rawPrompt: res.rawPrompt,
       referenceOrder: res.referenceOrder,
+      referenceAudioUrls: res.referenceAudioUrls,
+      ttsVoiceIds: res.ttsVoiceIds,
       sanitizeReport: res.sanitizeReport,
       jobId: res.job.jobId,
       nodeId: res.job.nodeId,

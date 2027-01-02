@@ -81,6 +81,9 @@
     gltfLoader: null, gltfLoaderPromise: null, modelTokens: {}, objectUrls: {},
     dof: { enabled: false, focusDistanceM: 4, aperture: 2.8 },
     panoramaUrl: '', panoramaMesh: null, panoramaToken: 0, wallMesh: null,
+    projectRevision: null, projectRevisionId: null, serverProject: null,
+    conflict: false, conflictProjectId: null, saveChain: Promise.resolve(),
+    clientId: 'stage3d-' + Math.random().toString(36).slice(2, 10),
   };
 
   function esc(s) {
@@ -498,17 +501,145 @@
     if (yawEl) yawEl.value = found.item.modelYawDeg != null ? found.item.modelYawDeg : 0;
   }
 
-  function persistStageChange(edits, cameraEdit) {
+  function currentProjectId() {
+    if (typeof getCurrentProjectId === 'function') {
+      var id = getCurrentProjectId();
+      if (id) return String(id);
+    }
+    if (typeof state !== 'undefined' && state && state.projectId) {
+      return String(state.projectId).trim() || 'default';
+    }
+    return 'default';
+  }
+  function parseEtagRevision(etag) {
+    if (typeof etag !== 'string' || !etag.trim()) return null;
+    var m = /rev-(\d+)/i.exec(etag) || /(\d+)/.exec(etag);
+    return m ? Number(m[1]) : null;
+  }
+  function syncProjectRevision(projectId) {
+    var base = backendBase();
+    if (!base) return Promise.resolve(null);
+    var pid = encodeURIComponent(projectId || currentProjectId());
+    var rawPid = projectId || currentProjectId();
+    return fetch(base + '/api/projects/' + pid, { method: 'GET' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var etagRev = parseEtagRevision(r.headers && typeof r.headers.get === 'function' ? r.headers.get('etag') : null);
+      return r.json().then(function (proj) {
+        var rev = etagRev !== null ? etagRev : (Number.isFinite(Number(proj && proj.revision)) ? Number(proj.revision) : 0);
+        var cleanProj = proj && typeof proj === 'object' ? Object.assign({}, proj) : {};
+        delete cleanProj.expectedRevision;
+        S.serverProject = cleanProj;
+        S.projectRevision = rev;
+        S.projectRevisionId = rawPid;
+        S.conflict = false;
+        S.conflictProjectId = null;
+        return rev;
+      });
+    });
+  }
+  function canvasSnapshotPayload(projectId) {
+    var st = (typeof state !== 'undefined' && state && typeof state === 'object') ? state : {};
+    var baseProj = (S.serverProject && S.projectRevisionId === projectId && typeof S.serverProject === 'object')
+      ? Object.assign({}, S.serverProject)
+      : {};
+    delete baseProj.expectedRevision;
+    var payload = Object.assign(baseProj, {
+      id: projectId,
+      nodes: Array.isArray(st.nodes) ? st.nodes : (Array.isArray(baseProj.nodes) ? baseProj.nodes : []),
+      edges: Array.isArray(st.edges) ? st.edges : (Array.isArray(baseProj.edges) ? baseProj.edges : []),
+      groups: Array.isArray(st.groups) ? st.groups : (Array.isArray(baseProj.groups) ? baseProj.groups : []),
+      timelineOrder: Array.isArray(st.timelineOrder) ? st.timelineOrder : (Array.isArray(baseProj.timelineOrder) ? baseProj.timelineOrder : []),
+    });
+    if (st.viewport !== undefined) payload.viewport = st.viewport;
+    if (st.snapToGrid !== undefined) payload.snapToGrid = Boolean(st.snapToGrid);
+    if (Number.isFinite(Number(st.nextId))) payload.nextId = Number(st.nextId);
+    return payload;
+  }
+  function saveCanvasToServer() {
+    if (typeof saveLocal === 'function') {
+      try { saveLocal(); } catch (_e) { /* ignore localStorage errors */ }
+    }
+    var base = backendBase();
+    if (!base) return Promise.resolve(null);
+    var run = function () {
+      var projectId = currentProjectId();
+      var ensureRev = (S.projectRevision === null || S.projectRevisionId !== projectId)
+        ? syncProjectRevision(projectId)
+        : Promise.resolve(S.projectRevision);
+      return ensureRev.then(function () {
+        if (S.conflict && S.conflictProjectId === projectId) {
+          var cErr = new Error('画布版本冲突，请重新载入站位后再保存');
+          cErr.status = 409;
+          cErr.code = 'CANVAS_REVISION_CONFLICT';
+          throw cErr;
+        }
+        var expectedRev = Number.isInteger(S.projectRevision) ? S.projectRevision : 0;
+        var payload = canvasSnapshotPayload(projectId);
+        payload.expectedRevision = expectedRev;
+        return fetch(base + '/api/projects/' + encodeURIComponent(projectId), {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Client-Id': S.clientId,
+            'If-Match': '"rev-' + expectedRev + '"',
+          },
+          body: JSON.stringify(payload),
+        }).then(function (r) {
+          return r.json().then(function (j) {
+            if (r.status === 409) {
+              S.conflict = true;
+              S.conflictProjectId = projectId;
+              var conflictErr = new Error(
+                '画布版本冲突（本地 rev ' + expectedRev + '，服务端 rev '
+                + (j && j.currentRevision !== undefined ? j.currentRevision : '?')
+                + '），未覆盖外部修改，请重新载入站位'
+              );
+              conflictErr.status = 409;
+              conflictErr.code = 'CANVAS_REVISION_CONFLICT';
+              conflictErr.currentRevision = j && j.currentRevision;
+              throw conflictErr;
+            }
+            if (!r.ok || j.ok === false) {
+              throw new Error((j && (j.message || j.error)) || ('HTTP ' + r.status));
+            }
+            var etagRev = parseEtagRevision(r.headers && typeof r.headers.get === 'function' ? r.headers.get('etag') : null);
+            var nextRev = Number.isFinite(Number(j && j.revision)) ? Number(j.revision) : (etagRev !== null ? etagRev : expectedRev + 1);
+            S.projectRevision = nextRev;
+            S.projectRevisionId = projectId;
+            S.conflict = false;
+            S.conflictProjectId = null;
+            var savedProj = Object.assign({}, payload, { revision: nextRev });
+            delete savedProj.expectedRevision;
+            S.serverProject = savedProj;
+            return { ok: true, revision: nextRev, etag: (j && j.etag) || ('"rev-' + nextRev + '"') };
+          });
+        });
+      });
+    };
+    var nextPromise = S.saveChain.then(run, run);
+    S.saveChain = nextPromise.catch(function () { /* keep chain alive */ });
+    return nextPromise;
+  }
+
+  function persistStageChange(edits, cameraEdit, sceneEdit) {
     if (!S.blocking) return Promise.resolve(null);
     return postJson('/api/previs/stage3d', {
       blocking: S.blocking,
       edits: Array.isArray(edits) ? edits : [],
       cameraEdit: cameraEdit || null,
+      sceneEdit: sceneEdit && typeof sceneEdit === 'object' ? sceneEdit : null,
     }).then(function (data) {
       S.blocking = data.blocking;
       if (S.node && S.node.data) S.node.data.blocking = data.blocking;
       S.spec = data.stage3d;
-      return data;
+      return saveCanvasToServer().then(function (saved) {
+        if (saved) {
+          data.saved = true;
+          data.savedRevision = saved.revision;
+          data.etag = saved.etag;
+        }
+        return data;
+      });
     });
   }
 
@@ -798,6 +929,7 @@
       .then(function () { return postJson('/api/previs/stage3d', { blocking: blocking, durationSec: S.duration }); })
       .then(function (data) {
         S.blocking = blocking; S.node = node || null; S.spec = data.stage3d;
+        syncProjectRevision(currentProjectId()).catch(function () { /* optional until save */ });
         buildScene(S.spec);
         refreshActorSelect();
         setStatus('3D 台已载入：' + S.spec.actors.length + ' 人偶 / ' + S.spec.props.length + ' 锚物件。拖人偶回写站位表。');
@@ -822,11 +954,8 @@
   }
 
   function writebackEdits(edits) {
-    return postJson('/api/previs/stage3d', { blocking: S.blocking, edits: edits })
+    return persistStageChange(edits, null, null)
       .then(function (data) {
-        S.blocking = data.blocking;
-        if (S.node && S.node.data) S.node.data.blocking = data.blocking;
-        S.spec = data.stage3d;
         setStatus('站位已回写：' + edits.map(function (e) { return e.id + ' (' + e.x + ',' + e.z + ')'; }).join('；'));
         return data;
       });
@@ -1073,7 +1202,7 @@
       if (!S.blocking) return;
       if (!S.blocking.scene || typeof S.blocking.scene !== 'object') S.blocking.scene = {};
       S.blocking.scene.panoramaUrl = cleanUrl;
-      persistStageChange([], null)
+      persistStageChange([], null, { panoramaUrl: cleanUrl })
         .catch(function (err) { setStatus('全景已显示，但站位写回失败：' + err.message); });
     });
   });
@@ -1085,7 +1214,7 @@
     if (!S.blocking) return;
     if (!S.blocking.scene || typeof S.blocking.scene !== 'object') S.blocking.scene = {};
     S.blocking.scene.panoramaUrl = '';
-    persistStageChange([], null)
+    persistStageChange([], null, { panoramaUrl: '' })
       .catch(function (err) { setStatus('全景已清除，但写回失败：' + err.message); });
   });
   document.getElementById('stage3dWalkMode').addEventListener('click', function () {
@@ -1132,9 +1261,13 @@
     }).then(function (data) {
       S.blocking = data.blocking;
       if (S.node && S.node.data) S.node.data.blocking = data.blocking;
-      return loadStage(S.blocking, S.node).then(function () {
-        setStatus('队形「' + data.preset.name + '」' + data.count + ' 人已排布并回写站位表');
-      });
+      return saveCanvasToServer()
+        .then(function () {
+          return loadStage(S.blocking, S.node).then(function () {
+            setStatus('队形「' + data.preset.name + '」' + data.count + ' 人已排布并回写站位表');
+          });
+        })
+        .catch(function (err) { setStatus('队形已应用，但画布保存失败：' + err.message); });
     }).catch(function (err) { setStatus('队形失败：' + err.message); });
   });
   document.getElementById('stage3dVisionPrompt').addEventListener('click', function () {
@@ -1164,8 +1297,12 @@
         S.blocking = data.blocking;
         if (S.node && S.node.data) S.node.data.blocking = data.blocking;
         S.draft = null;
-        setStatus('草案已确认转正式站位表，可进生产门');
-        return loadStage(S.blocking, S.node);
+        return saveCanvasToServer()
+          .then(function () {
+            setStatus('草案已确认转正式站位表，可进生产门');
+            return loadStage(S.blocking, S.node);
+          })
+          .catch(function (err) { setStatus('草案已确认，但画布保存失败：' + err.message); });
       })
       .catch(function (err) { setStatus('确认失败：' + err.message); });
   });
@@ -1180,5 +1317,7 @@
       else if (found && S.blocking !== found.blocking) loadStage(found.blocking, found.node);
     }
   });
+  S.persistStageChange = persistStageChange;
+  S.syncProjectRevision = syncProjectRevision;
   window.__reelnodeStage3d = S;
 })();

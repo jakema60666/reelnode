@@ -207,6 +207,176 @@ export function validateVoiceSample(input = {}) {
 export const VOICE_STRIP_MAX_LABEL_WORDS = 8;
 export const VOICE_REFERENCE_MAX_BYTES = 20 * 1024 * 1024;
 export const VOICE_REFERENCE_FORMATS = Object.freeze(['mp3', 'wav', 'm4a', 'aac']);
+export const TTS_VOICE_ID_MAX_LEN = 200;
+
+const SAFE_TTS_VOICE_ID_RE = /^[A-Za-z0-9._:@/-]{1,200}$/;
+
+/**
+ * Normalizes reference audio URL list (accepts array, single string, or { url } items).
+ * Deduplicates while preserving insertion order and records malformed entries.
+ */
+export function normalizeReferenceAudioUrls(input, { fallbackUrls = [] } = {}) {
+  const valid = [];
+  const invalid = [];
+  const seen = new Set();
+
+  const pushOne = (item) => {
+    if (item === null || item === undefined || item === '') return;
+    if (typeof item === 'object') {
+      const candidate = cleanStr(item.url ?? item.voice_audio_url ?? item.voiceAudioUrl ?? item.voiceSampleUrl ?? item.path);
+      if (!candidate) {
+        invalid.push({ value: item, reason: 'EMPTY_URL_OBJECT' });
+        return;
+      }
+      if (/[\u0000-\u001f\u007f]/.test(candidate)) {
+        invalid.push({ value: candidate, reason: 'CONTROL_CHAR' });
+        return;
+      }
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        valid.push(candidate);
+      }
+      return;
+    }
+    if (typeof item !== 'string') {
+      invalid.push({ value: item, reason: 'NOT_A_STRING' });
+      return;
+    }
+    const s = item.trim();
+    if (!s) return;
+    if (/[\u0000-\u001f\u007f]/.test(s)) {
+      invalid.push({ value: s, reason: 'CONTROL_CHAR' });
+      return;
+    }
+    if (!seen.has(s)) {
+      seen.add(s);
+      valid.push(s);
+    }
+  };
+
+  if (input !== undefined && input !== null) {
+    if (Array.isArray(input)) {
+      for (const item of input) pushOne(item);
+    } else if (typeof input === 'string') {
+      pushOne(input);
+    } else {
+      invalid.push({ value: input, reason: 'EXPECTED_ARRAY_OR_STRING' });
+    }
+  }
+  for (const fb of fallbackUrls) pushOne(fb);
+
+  return { referenceAudioUrls: valid, invalidReferenceAudioUrls: invalid };
+}
+
+/**
+ * Normalizes TTS voice ID list (strings or { nodeId, title, voiceId, ttsVoiceId } objects).
+ * Deduplicates while preserving insertion order and records malformed entries.
+ */
+export function normalizeTtsVoiceIds(input, { fallbackIds = [] } = {}) {
+  const valid = [];
+  const invalid = [];
+  const seen = new Set();
+
+  const pushOne = (item) => {
+    if (item === null || item === undefined || item === '') return;
+    let voiceId = '';
+    let nodeId = '';
+    let title = '';
+    if (typeof item === 'string') {
+      voiceId = item.trim();
+      if (!voiceId) {
+        invalid.push({ value: item, reason: 'EMPTY_VOICE_ID' });
+        return;
+      }
+    } else if (typeof item === 'object' && !Array.isArray(item)) {
+      voiceId = firstNonEmpty(item.ttsVoiceId, item.voiceId, item.tts_voice_id, item.voice_id);
+      nodeId = cleanStr(item.nodeId ?? item.characterId ?? item.id ?? '');
+      title = cleanStr(item.title ?? item.name ?? '');
+      if (!voiceId) {
+        invalid.push({ value: item, reason: 'MISSING_VOICE_ID' });
+        return;
+      }
+    } else {
+      invalid.push({ value: item, reason: 'INVALID_VOICE_ID_TYPE' });
+      return;
+    }
+
+    if (voiceId.length > TTS_VOICE_ID_MAX_LEN || !SAFE_TTS_VOICE_ID_RE.test(voiceId)) {
+      invalid.push({ value: voiceId, reason: 'INVALID_VOICE_ID_FORMAT' });
+      return;
+    }
+
+    const dedupKey = `${nodeId}\0${voiceId}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    const entry = { voiceId, ttsVoiceId: voiceId };
+    if (nodeId) entry.nodeId = nodeId;
+    if (title) entry.title = title;
+    valid.push(entry);
+  };
+
+  if (input !== undefined && input !== null) {
+    if (Array.isArray(input)) {
+      for (const item of input) pushOne(item);
+    } else if (typeof input === 'string' || (typeof input === 'object' && !Array.isArray(input))) {
+      pushOne(input);
+    } else {
+      invalid.push({ value: input, reason: 'EXPECTED_ARRAY_OR_STRING' });
+    }
+  }
+  for (const fb of fallbackIds) pushOne(fb);
+
+  return { ttsVoiceIds: valid, invalidTtsVoiceIds: invalid };
+}
+
+/**
+ * Extracts and normalizes referenceAudioUrls + ttsVoiceIds from a dispatch payload.
+ */
+export function normalizeVoiceDispatchInputs(payload = {}) {
+  const src = payload && typeof payload === 'object' ? payload : {};
+  const rawAudio = src.referenceAudioUrls !== undefined
+    ? src.referenceAudioUrls
+    : src.reference_audio_urls;
+  const fallbackAudio = [
+    src.referenceAudioUrl,
+    src.voice_audio_url,
+    src.voiceAudioUrl,
+  ].filter((v) => v !== undefined && v !== null && String(v).trim() !== '');
+
+  const rawVoiceIds = src.ttsVoiceIds !== undefined
+    ? src.ttsVoiceIds
+    : src.tts_voice_ids;
+  const fallbackVoiceIds = [
+    src.ttsVoiceId,
+    src.tts_voice_id,
+    src.voiceId,
+    src.voice_id,
+  ].filter((v) => v !== undefined && v !== null && String(v).trim() !== '');
+
+  const audio = normalizeReferenceAudioUrls(rawAudio, { fallbackUrls: fallbackAudio });
+  const voices = normalizeTtsVoiceIds(rawVoiceIds, { fallbackIds: fallbackVoiceIds });
+
+  const explicitFieldPresent = (
+    rawAudio !== undefined
+    || rawVoiceIds !== undefined
+    || fallbackAudio.length > 0
+    || fallbackVoiceIds.length > 0
+  );
+
+  return {
+    referenceAudioUrls: audio.referenceAudioUrls,
+    invalidReferenceAudioUrls: audio.invalidReferenceAudioUrls,
+    ttsVoiceIds: voices.ttsVoiceIds,
+    invalidTtsVoiceIds: voices.invalidTtsVoiceIds,
+    hasVoiceInputs: (
+      explicitFieldPresent
+      || audio.referenceAudioUrls.length > 0
+      || voices.ttsVoiceIds.length > 0
+      || audio.invalidReferenceAudioUrls.length > 0
+      || voices.invalidTtsVoiceIds.length > 0
+    ),
+  };
+}
 
 function voiceDataOf(charOrNode = {}) {
   return charOrNode && charOrNode.data && typeof charOrNode.data === 'object'
@@ -799,6 +969,9 @@ export function buildVoiceDubbingQueueTask(shotInput = {}, characterInput = {}) 
       referenceAudioUrls: [char.voice_audio_url || shot.boundSampleUrl].filter(Boolean),
       voiceId: char.voiceId || '',
       ttsVoiceId: char.ttsVoiceId || char.voiceId || '',
+      ttsVoiceIds: (char.ttsVoiceId || char.voiceId)
+        ? [{ ...(char.characterId ? { nodeId: char.characterId } : {}), ...(char.name ? { title: char.name } : {}), voiceId: char.voiceId || char.ttsVoiceId, ttsVoiceId: char.ttsVoiceId || char.voiceId }]
+        : [],
       voiceDescription: char.voiceDescription || '',
       voiceDescriptionLabel: char.voiceDescriptionLabel || '',
       emotionMarkup: shot.emotionMarkup,

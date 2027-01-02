@@ -26,6 +26,20 @@ export const PREVIS_SCHEMA_VERSION = '1.0.0';
 export const PREVIS_DEFAULT_FPS = 12;
 export const PREVIS_MAX_DURATION_SEC = 30;
 export const PREVIS_MIN_DURATION_SEC = 1;
+export const PREVIS_DEFAULT_ASPECT_RATIO = '9:16';
+export const PREVIS_ASPECT_RATIOS = Object.freeze({
+  '9:16': Object.freeze({ w: 9, h: 16, ratio: 9 / 16 }),
+  '16:9': Object.freeze({ w: 16, h: 9, ratio: 16 / 9 }),
+  '1:1': Object.freeze({ w: 1, h: 1, ratio: 1 }),
+  '3:4': Object.freeze({ w: 3, h: 4, ratio: 3 / 4 }),
+  '4:3': Object.freeze({ w: 4, h: 3, ratio: 4 / 3 }),
+});
+export const PREVIS_SUPPORTED_ASPECT_RATIOS = Object.freeze(Object.keys(PREVIS_ASPECT_RATIOS));
+export const PREVIS_MIN_DIM = 180;
+export const PREVIS_MAX_DIM = 1920;
+const PREVIS_DEFAULT_PLAN_LONG_EDGE = 640;
+const PREVIS_DEFAULT_FRAMING_LONG_EDGE = 1280;
+const WINDOWS_RESERVED_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i;
 
 /** Mannequin colours, index-aligned with blocking-map dots. */
 export const PREVIS_COLORS = Object.freeze([
@@ -40,10 +54,184 @@ export const PREVIS_COLORS = Object.freeze([
 const cleanStr = (v) => (typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim());
 const num = (v, d = NaN) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+const evenClamp = (v, lo = PREVIS_MIN_DIM, hi = PREVIS_MAX_DIM) => clamp(even(v), lo, hi);
 const smooth = (t) => { const x = clamp(t, 0, 1); return x * x * (3 - 2 * x); };
 const lerp = (a, b, t) => a + (b - a) * t;
 const POSTURE_LABEL = { stand: '站立', sit: '坐', kneel: '跪', lie: '躺', crouch: '蹲' };
 const POSTURE_HEIGHT_M = { stand: 1.7, sit: 1.15, kneel: 1.0, lie: 0.45, crouch: 1.1 };
+
+function matchPresetAspect(ratio) {
+  if (!Number.isFinite(ratio) || ratio <= 0) return null;
+  for (const [label, spec] of Object.entries(PREVIS_ASPECT_RATIOS)) {
+    if (Math.abs(ratio / spec.ratio - 1) <= 0.02) return { aspectRatio: label, ...spec };
+  }
+  return null;
+}
+
+/**
+ * Normalize a previs aspectRatio string ('9:16' | '16:9' | '1:1' | '3:4' | '4:3').
+ * Empty/undefined falls back to PREVIS_DEFAULT_ASPECT_RATIO ('9:16').
+ */
+export function normalizePrevisAspectRatio(raw, fallback = PREVIS_DEFAULT_ASPECT_RATIO) {
+  const s = cleanStr(raw).replace(/：/g, ':');
+  if (!s) {
+    const fb = PREVIS_ASPECT_RATIOS[fallback] || PREVIS_ASPECT_RATIOS[PREVIS_DEFAULT_ASPECT_RATIO];
+    const label = PREVIS_ASPECT_RATIOS[fallback] ? fallback : PREVIS_DEFAULT_ASPECT_RATIO;
+    return { ok: true, aspectRatio: label, aspectW: fb.w, aspectH: fb.h, ratio: fb.ratio, explicit: false };
+  }
+  const spec = PREVIS_ASPECT_RATIOS[s];
+  if (!spec) {
+    return {
+      ok: false,
+      code: 'PREVIS_ASPECT_INVALID',
+      message: `预演画幅「${s}」不支持，须为 ${PREVIS_SUPPORTED_ASPECT_RATIOS.join(' / ')}`,
+    };
+  }
+  return { ok: true, aspectRatio: s, aspectW: spec.w, aspectH: spec.h, ratio: spec.ratio, explicit: true };
+}
+
+/**
+ * Resolve concrete even pixel dimensions and aspect metadata for previs rendering.
+ * Priority: explicit aspectRatio > explicit width+height > explicit aspectW+aspectH > default 9:16.
+ */
+export function resolvePrevisDimensions(aspectRatioRaw, opts = {}, { defaultLongEdge = PREVIS_DEFAULT_PLAN_LONG_EDGE } = {}) {
+  const hasExplicitAspect = aspectRatioRaw !== undefined && aspectRatioRaw !== null && cleanStr(aspectRatioRaw) !== '';
+  const hasW = opts.width !== undefined && opts.width !== null && opts.width !== '' && Number.isFinite(Number(opts.width)) && Number(opts.width) > 0;
+  const hasH = opts.height !== undefined && opts.height !== null && opts.height !== '' && Number.isFinite(Number(opts.height)) && Number(opts.height) > 0;
+  const hasAW = opts.aspectW !== undefined && opts.aspectW !== null && opts.aspectW !== '' && Number.isFinite(Number(opts.aspectW)) && Number(opts.aspectW) > 0;
+  const hasAH = opts.aspectH !== undefined && opts.aspectH !== null && opts.aspectH !== '' && Number.isFinite(Number(opts.aspectH)) && Number(opts.aspectH) > 0;
+
+  let aspect;
+  if (hasExplicitAspect) {
+    aspect = normalizePrevisAspectRatio(aspectRatioRaw);
+    if (!aspect.ok) return aspect;
+  } else if (hasW && hasH) {
+    const rw = evenClamp(Number(opts.width));
+    const rh = evenClamp(Number(opts.height));
+    const matched = matchPresetAspect(rw / rh);
+    aspect = matched
+      ? { ok: true, aspectRatio: matched.aspectRatio, aspectW: matched.w, aspectH: matched.h, ratio: matched.ratio, explicit: false }
+      : { ok: true, aspectRatio: `${rw}:${rh}`, aspectW: rw, aspectH: rh, ratio: rw / rh, explicit: false };
+    return { ok: true, width: rw, height: rh, ...aspect };
+  } else if (hasAW && hasAH) {
+    const aw = Number(opts.aspectW);
+    const ah = Number(opts.aspectH);
+    const matched = matchPresetAspect(aw / ah);
+    aspect = matched
+      ? { ok: true, aspectRatio: matched.aspectRatio, aspectW: matched.w, aspectH: matched.h, ratio: matched.ratio, explicit: false }
+      : { ok: true, aspectRatio: `${aw}:${ah}`, aspectW: aw, aspectH: ah, ratio: aw / ah, explicit: false };
+  } else {
+    aspect = normalizePrevisAspectRatio(undefined);
+  }
+
+  let width;
+  let height;
+  if (hasW && hasH) {
+    width = evenClamp(Number(opts.width));
+    height = evenClamp(Number(opts.height));
+  } else if (hasW) {
+    width = evenClamp(Number(opts.width));
+    height = evenClamp(width / aspect.ratio);
+  } else if (hasH) {
+    height = evenClamp(Number(opts.height));
+    width = evenClamp(height * aspect.ratio);
+  } else {
+    const longEdge = evenClamp(num(opts.longEdge, defaultLongEdge));
+    if (aspect.ratio >= 1) {
+      width = longEdge;
+      height = evenClamp(longEdge / aspect.ratio);
+    } else {
+      height = longEdge;
+      width = evenClamp(longEdge * aspect.ratio);
+    }
+  }
+  return { ok: true, width, height, ...aspect };
+}
+
+/**
+ * Pure path safety validation for previs media outputs/references (MP4 / PNG).
+ * Rejects control chars, URL-encoded traversal, '..' segments, prototype names,
+ * Windows reserved names, trailing dots, and unexpected extensions.
+ */
+export function validatePrevisVideoPath(rawPath, opts = {}) {
+  const expectedExt = cleanStr(opts.expectedExt ?? '.mp4').toLowerCase();
+  if (typeof rawPath !== 'string') {
+    return { ok: false, code: 'PREVIS_PATH_INVALID', error: '预演文件路径必须是字符串' };
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return { ok: false, code: 'PREVIS_PATH_INVALID', error: '预演文件路径不能为空' };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return { ok: false, code: 'PREVIS_PATH_INVALID', error: '预演文件路径包含非法控制字符' };
+  }
+  if (/%25/i.test(trimmed)) {
+    return { ok: false, code: 'PREVIS_PATH_TRAVERSAL', error: '禁止双重 URL 编码路径' };
+  }
+  let decoded = trimmed;
+  if (/%[0-9a-f]{2}/i.test(trimmed)) {
+    try { decoded = decodeURIComponent(trimmed); } catch {
+      return { ok: false, code: 'PREVIS_PATH_TRAVERSAL', error: '预演文件路径 URL 编码无效' };
+    }
+  }
+  if (/[\u0000-\u001f\u007f]/.test(decoded)) {
+    return { ok: false, code: 'PREVIS_PATH_INVALID', error: '解码后路径包含非法控制字符' };
+  }
+  if (/[/\\]$/.test(decoded)) {
+    return { ok: false, code: 'PREVIS_PATH_INVALID', error: '预演文件路径不能以路径分隔符结尾' };
+  }
+  const withoutDrive = decoded.replace(/^[a-zA-Z]:/, '');
+  const segments = withoutDrive.split(/[/\\]/).filter((s) => s.length > 0);
+  if (!segments.length) {
+    return { ok: false, code: 'PREVIS_PATH_INVALID', error: '预演文件路径不能为空' };
+  }
+  for (const seg of segments) {
+    if (seg === '..' || seg.includes('..') || seg === '.') {
+      return { ok: false, code: 'PREVIS_PATH_TRAVERSAL', error: `禁止路径穿越段：${seg}` };
+    }
+    if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') {
+      return { ok: false, code: 'PREVIS_PATH_INVALID', error: `禁止保留路径段：${seg}` };
+    }
+    if (seg.endsWith('.')) {
+      return { ok: false, code: 'PREVIS_PATH_INVALID', error: `禁止尾随句点路径段：${seg}` };
+    }
+    const baseName = seg.split('.')[0];
+    if (WINDOWS_RESERVED_RE.test(seg) || WINDOWS_RESERVED_RE.test(baseName)) {
+      return { ok: false, code: 'PREVIS_PATH_INVALID', error: `禁止 Windows 保留文件名：${seg}` };
+    }
+  }
+  const fileName = segments[segments.length - 1];
+  if (expectedExt && !fileName.toLowerCase().endsWith(expectedExt)) {
+    return { ok: false, code: 'PREVIS_PATH_EXT_INVALID', error: `预演文件扩展名须为 ${expectedExt}：${fileName}` };
+  }
+  return { ok: true, value: trimmed };
+}
+
+/** Build deterministic node auto-binding metadata for a previs artifact. */
+export function buildPrevisNodeBinding(rawTable, plan, opts = {}) {
+  const t = normalizeBlockingTable(rawTable);
+  const targetNodeId = cleanStr(opts.targetNodeId || opts.nodeId || rawTable?.targetNodeId || t.segmentId || t.sceneId);
+  const aspectRatio = cleanStr(plan?.aspectRatio || opts.aspectRatio) || PREVIS_DEFAULT_ASPECT_RATIO;
+  const field = cleanStr(opts.field) || 'previsVideo';
+  const referenceType = cleanStr(opts.referenceType) || 'previs_video';
+  const bound = Boolean(opts.path || opts.url);
+  return {
+    autoBind: opts.autoBind !== false,
+    targetNodeId: targetNodeId || null,
+    segmentId: t.segmentId || null,
+    sceneId: t.sceneId || null,
+    field,
+    referenceType,
+    slot: opts.attachmentIndex ? Number(opts.attachmentIndex) : null,
+    aspectRatio,
+    width: num(plan?.width, null),
+    height: num(plan?.height, null),
+    bound,
+    ...(opts.path ? { path: opts.path } : {}),
+    ...(opts.url ? { url: opts.url } : {}),
+  };
+}
 
 export function previsColor(index) {
   return PREVIS_COLORS[((index % PREVIS_COLORS.length) + PREVIS_COLORS.length) % PREVIS_COLORS.length];
@@ -52,7 +240,7 @@ export function previsColor(index) {
 /**
  * Validate + normalize previs options against a blocking table.
  * Returns { ok, errors, durationSec, fps, frameCount, width, height,
- *           cameraKeyframes, walkKeyframes }.
+ *           aspectRatio, aspectW, aspectH, cameraKeyframes, walkKeyframes, actionKeyframes }.
  * Walk keyframes derive from table.movements (from->to across the segment,
  * or explicit t0/t1 seconds when provided); extra opts.walkKeyframes
  * [{characterId|name, from, to, t0, t1}] merge in (sample / director edits).
@@ -65,8 +253,12 @@ export function normalizePrevisPlan(rawTable, opts = {}) {
     errors.push({ code: 'PREVIS_DURATION_INVALID', message: `预演时长 ${opts.durationSec} 非法，须 ${PREVIS_MIN_DURATION_SEC}-${PREVIS_MAX_DURATION_SEC} 秒` });
   }
   const fps = [12, 24].includes(Number(opts.fps)) ? Number(opts.fps) : PREVIS_DEFAULT_FPS;
-  const width = clamp(Math.round(num(opts.width, 360)) || 360, 180, 1080);
-  const height = clamp(Math.round(num(opts.height, Math.round(width * 16 / 9))) || 640, 320, 1920);
+  const dims = resolvePrevisDimensions(opts.aspectRatio, opts, { defaultLongEdge: PREVIS_DEFAULT_PLAN_LONG_EDGE });
+  if (!dims.ok) {
+    errors.push({ code: dims.code, message: dims.message });
+  }
+  const fallbackDims = dims.ok ? dims : resolvePrevisDimensions(PREVIS_DEFAULT_ASPECT_RATIO, {}, { defaultLongEdge: PREVIS_DEFAULT_PLAN_LONG_EDGE });
+  const { width, height, aspectRatio, aspectW, aspectH } = fallbackDims;
   const present = t.placements.filter((p) => p.present);
   if (!present.length) errors.push({ code: 'PREVIS_NO_CAST', message: '预演站位表无 present 人物' });
   for (const p of present) {
@@ -149,13 +341,14 @@ export function normalizePrevisPlan(rawTable, opts = {}) {
     schemaVersion: PREVIS_SCHEMA_VERSION,
     segmentId: t.segmentId, sceneId: t.sceneId,
     durationSec: dur, fps, frameCount: Math.max(1, Math.round(dur * fps)),
-    width, height, walkKeyframes, cameraKeyframes, actionKeyframes,
+    width, height, aspectRatio, aspectW, aspectH,
+    walkKeyframes, cameraKeyframes, actionKeyframes,
   };
 }
 
 function sampleCamera(table, plan, timeSec) {
   const base = { ...table.camera };
-  const keys = plan.cameraKeyframes;
+  const keys = Array.isArray(plan?.cameraKeyframes) ? plan.cameraKeyframes : [];
   if (!keys.length) return base;
   if (timeSec <= keys[0].t) return { ...base, ...keys[0] };
   const last = keys[keys.length - 1];
@@ -185,11 +378,12 @@ function sampleCamera(table, plan, timeSec) {
  */
 export function samplePrevisFrame(rawTable, plan, timeSec) {
   const t = normalizeBlockingTable(rawTable);
-  const time = clamp(num(timeSec, 0), 0, plan.durationSec);
+  const time = clamp(num(timeSec, 0), 0, num(plan?.durationSec, 8));
+  const walkKeys = Array.isArray(plan?.walkKeyframes) ? plan.walkKeyframes : [];
   const placements = t.placements.filter((p) => p.present).map((p, i) => {
     let { x, z, facingDeg } = p;
     let moving = false;
-    for (const w of plan.walkKeyframes) {
+    for (const w of walkKeys) {
       if (w.characterId !== p.characterId && w.name !== p.name) continue;
       if (time <= w.t0) { x = w.from.x; z = w.from.z; }
       else if (time >= w.t1) { x = w.to.x; z = w.to.z; }
@@ -227,7 +421,7 @@ export function samplePrevisFrame(rawTable, plan, timeSec) {
     }
     // gait: phase locked to travelled distance along walk keyframes
     let travelledM = 0;
-    for (const w of plan.walkKeyframes) {
+    for (const w of walkKeys) {
       if (w.characterId !== p.characterId && w.name !== p.name) continue;
       const total = Math.hypot(w.to.x - w.from.x, w.to.z - w.from.z);
       if (time >= w.t1) travelledM += total;
@@ -254,8 +448,13 @@ export function samplePrevisFrame(rawTable, plan, timeSec) {
  */
 export function compileComposition(rawTable, opts = {}) {
   const t = normalizeBlockingTable(rawTable);
-  const aspectW = num(opts.aspectW, 9); const aspectH = num(opts.aspectH, 16);
-  const aspect = aspectW / aspectH;
+  const dims = resolvePrevisDimensions(opts.aspectRatio, opts, { defaultLongEdge: PREVIS_DEFAULT_FRAMING_LONG_EDGE });
+  if (!dims.ok) {
+    const err = new Error(dims.message);
+    err.code = dims.code;
+    throw err;
+  }
+  const { aspectW, aspectH, ratio: aspect, aspectRatio } = dims;
   const cam = opts.camera ? { ...t.camera, ...opts.camera } : t.camera;
   const hFovRad = (cam.fovDeg * Math.PI) / 180;
   const vFovRad = 2 * Math.atan(Math.tan(hFovRad / 2) / aspect);
@@ -291,7 +490,12 @@ export function compileComposition(rawTable, opts = {}) {
   return {
     segmentId: t.segmentId, sceneId: t.sceneId,
     camera: { x: cam.x, z: cam.z, y: cam.y, yawDeg: cam.yawDeg, fovDeg: cam.fovDeg },
-    aspect: `${aspectW}:${aspectH}`, pitchDeg: round2(pitchRad * 180 / Math.PI), subjects,
+    aspect: `${aspectW}:${aspectH}`,
+    aspectRatio,
+    aspectW,
+    aspectH,
+    pitchDeg: round2(pitchRad * 180 / Math.PI),
+    subjects,
   };
 }
 
@@ -319,21 +523,36 @@ export function compileCompositionDeclaration(rawTable, opts = {}) {
   return lines.join('\n');
 }
 
-/** Camera-view framing image as SVG (9:16 default, mannequin capsules). */
+/** Camera-view framing image as SVG (supports 9:16/16:9/1:1/3:4/4:3, default 9:16). */
 export function buildFramingSvg(rawTable, opts = {}) {
   const t = normalizeBlockingTable(rawTable);
-  const W = Number(opts.width) || 720;
-  const H = Number(opts.height) || 1280;
-  const comp = compileComposition(t, opts);
+  const dims = resolvePrevisDimensions(opts.aspectRatio, opts, { defaultLongEdge: PREVIS_DEFAULT_FRAMING_LONG_EDGE });
+  if (!dims.ok) {
+    const err = new Error(dims.message);
+    err.code = dims.code;
+    throw err;
+  }
+  const W = dims.width;
+  const H = dims.height;
+  const aspect = W / H;
+  const comp = compileComposition(t, {
+    ...opts,
+    aspectRatio: dims.aspectRatio,
+    width: W,
+    height: H,
+  });
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const compForHorizon = compileComposition(t, opts);
-  const vFovHorizon = 2 * Math.atan(Math.tan((compForHorizon.camera.fovDeg * Math.PI) / 360) / (9 / 16));
-  const horizonY = round2(H * (0.5 - ((compForHorizon.pitchDeg || 0) * Math.PI / 180) / vFovHorizon));
+  const hFovRad = (comp.camera.fovDeg * Math.PI) / 180;
+  const vFovRad = 2 * Math.atan(Math.tan(hFovRad / 2) / aspect);
+  const pitchRad = ((comp.pitchDeg || 0) * Math.PI) / 180;
+  const horizonY = round2(H * (0.5 - pitchRad / vFovRad));
+  const horizonPct = round2(clamp((horizonY / H) * 100, 5, 95));
+  const horizonPctNext = round2(Math.min(100, horizonPct + 0.1));
   const parts = [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-aspect-ratio="${esc(dims.aspectRatio)}">`,
     `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">`
-      + '<stop offset="0" stop-color="#232b36"/><stop offset="0.52" stop-color="#39434f"/>'
-      + '<stop offset="0.521" stop-color="#2a2f36"/><stop offset="1" stop-color="#171b20"/></linearGradient></defs>',
+      + `<stop offset="0" stop-color="#232b36"/><stop offset="${horizonPct}%" stop-color="#39434f"/>`
+      + `<stop offset="${horizonPctNext}%" stop-color="#2a2f36"/><stop offset="1" stop-color="#171b20"/></linearGradient></defs>`,
     `<rect width="${W}" height="${H}" fill="url(#bg)"/>`,
     `<line x1="0" y1="${horizonY}" x2="${W}" y2="${horizonY}" stroke="#5b6a7a" stroke-width="2"/>`,
   ];
@@ -343,10 +562,6 @@ export function buildFramingSvg(rawTable, opts = {}) {
   }
   // anchors projected as labelled blocks (behind people: draw first)
   const cam = comp.camera;
-  const aspect = 9 / 16;
-  const hFovRad = (cam.fovDeg * Math.PI) / 180;
-  const vFovRad = 2 * Math.atan(Math.tan(hFovRad / 2) / aspect);
-  const pitchRad = ((comp.pitchDeg || 0) * Math.PI) / 180;
   const projectPct = (x, z, heightM) => {
     const { u, depth } = projectToCamera(cam, { x, z });
     if (depth <= 0.3) return null;
@@ -390,18 +605,28 @@ export function buildFramingSvg(rawTable, opts = {}) {
 
 export function framingReference(rawTable, opts = {}) {
   const t = normalizeBlockingTable(rawTable);
-  const svg = buildFramingSvg(t, opts);
-  const composition = compileComposition(t, opts);
+  const dims = resolvePrevisDimensions(opts.aspectRatio, opts, { defaultLongEdge: PREVIS_DEFAULT_FRAMING_LONG_EDGE });
+  if (!dims.ok) {
+    const err = new Error(dims.message);
+    err.code = dims.code;
+    throw err;
+  }
+  const mergedOpts = { ...opts, aspectRatio: dims.aspectRatio, width: dims.width, height: dims.height };
+  const svg = buildFramingSvg(t, mergedOpts);
+  const composition = compileComposition(t, mergedOpts);
   return {
     type: 'framing_shot',
     role: 'composition_reference',
     id: `framing_${t.segmentId || t.sceneId || 'segment'}`,
     name: `取景截图 ${t.segmentId || ''}`.trim(),
     mimeType: 'image/svg+xml',
+    aspectRatio: dims.aspectRatio,
+    width: dims.width,
+    height: dims.height,
     svg,
     dataUri: `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`,
     composition,
-    declaration: compileCompositionDeclaration(t, { ...opts, composition }),
+    declaration: compileCompositionDeclaration(t, { ...mergedOpts, composition }),
   };
 }
 
@@ -425,17 +650,45 @@ export function compilePrevisDeclaration(rawTable, plan, opts = {}) {
 
 export function previsVideoReference(rawTable, plan, opts = {}) {
   const t = normalizeBlockingTable(rawTable);
+  let safePath = '';
+  if (opts.path !== undefined && opts.path !== null && String(opts.path).trim() !== '') {
+    const pathCheck = validatePrevisVideoPath(String(opts.path), { expectedExt: '.mp4' });
+    if (!pathCheck.ok) {
+      const err = new Error(pathCheck.error);
+      err.code = pathCheck.code;
+      throw err;
+    }
+    safePath = pathCheck.value;
+  }
+  const aspectRatio = cleanStr(plan?.aspectRatio || opts.aspectRatio) || PREVIS_DEFAULT_ASPECT_RATIO;
+  const url = opts.url ? cleanStr(opts.url) : '';
+  const bound = Boolean(safePath || url);
+  const nodeBinding = buildPrevisNodeBinding(t, { ...plan, aspectRatio }, {
+    targetNodeId: opts.targetNodeId || opts.nodeId || rawTable?.targetNodeId,
+    autoBind: opts.autoBind,
+    field: opts.field || 'previsVideo',
+    referenceType: 'previs_video',
+    attachmentIndex: opts.attachmentIndex,
+    path: safePath || undefined,
+    url: url || undefined,
+  });
   return {
     type: 'previs_video',
     role: 'previs_reference',
     id: `previs_${t.segmentId || t.sceneId || 'segment'}`,
     name: `预演视频 ${t.segmentId || ''}`.trim(),
     mimeType: 'video/mp4',
-    ...(opts.path ? { path: opts.path } : {}),
-    ...(opts.url ? { url: opts.url } : {}),
+    ...(safePath ? { path: safePath } : {}),
+    ...(url ? { url } : {}),
+    aspectRatio,
+    width: num(plan?.width, null),
+    height: num(plan?.height, null),
     durationSec: plan.durationSec,
     fps: plan.fps,
     frameCount: plan.frameCount,
+    bound,
+    targetNodeId: nodeBinding.targetNodeId,
+    nodeBinding,
     declaration: compilePrevisDeclaration(t, plan, opts),
   };
 }
