@@ -27,6 +27,9 @@ import { checkDialogueTranscript } from './dialogueAsrCheck.js';
 import { buildFrustumBinding } from './frustumBinding.js';
 import { validateReferenceAudioHashes } from './referenceAudioHash.js';
 import { buildVlmEvidencePackage } from './vlmEvidence.js';
+import { checkScriptCoverage } from './scriptCoverageGate.js';
+import { validateSeamChain } from './seamContract.js';
+import { evaluateReviewCitationGate } from './reviewCitationGate.js';
 
 const FALLBACK_PREVIS_DECLARATION = [
   '【预演视频·走位运镜基准】',
@@ -442,6 +445,16 @@ export function createOrder(pkg = {}, opts = {}) {
     : (typeof pkg?.mode === 'string' && pkg.mode.trim() ? pkg.mode.trim() : 'standard');
   const isProduction = mode === 'production';
 
+  const scriptSource = pkg?.scriptSource ?? pkg?.script ?? (pkg?.scriptBeats ? { beats: pkg.scriptBeats, lines: pkg.scriptLines } : null);
+  const scriptCoverage = (scriptSource || pkg?.requireCoverage === true)
+    ? checkScriptCoverage(scriptSource, segments.flatMap(seg=>Array.isArray(seg?.shots)&&seg.shots.length?seg.shots:[seg]), { approvedTrims: pkg?.approvedTrims }) : null;
+  if (scriptCoverage && !scriptCoverage.ok) return { ok: false, code: 'SCRIPT_COVERAGE_INCOMPLETE', errors: scriptCoverage.issues.map(i=>i.code+': '+(i.message||'')), scriptCoverage };
+  const hasSeam = segments.some(seg=>seg && (seg.seamContract||seg.exitFrame||seg.entryFrame||seg.seamOut||seg.seamIn));
+  const seamContract = (hasSeam || pkg?.requireSeamContract === true) ? validateSeamChain(segments, { production: isProduction || pkg?.requireSeamContract===true }) : null;
+  if (seamContract && !seamContract.ok) return { ok: false, code: seamContract.errors?.[0]?.code || 'SEAM_CONTRACT_MISMATCH', errors: (seamContract.errors||[]).map(e=>e.code+': '+(e.field||'')), seamContract };
+  const reviewCitation = Array.isArray(pkg?.reviewConclusions) ? evaluateReviewCitationGate({ sourceText: pkg.sourceText, sources: pkg.sources, conclusions: pkg.reviewConclusions }) : null;
+  if (reviewCitation && pkg?.requireReviewCitation === true && !reviewCitation.ok) return { ok: false, code: 'REVIEW_CITATION_INVALID', errors: reviewCitation.dropped.map(d=>d.code), reviewCitation };
+
   const verifiedMetaMap = opts?.verifiedVoiceMetaByUrl && typeof opts.verifiedVoiceMetaByUrl === 'object'
     ? opts.verifiedVoiceMetaByUrl
     : {};
@@ -838,6 +851,7 @@ export function createOrder(pkg = {}, opts = {}) {
             },
           }
         : {}),
+      ...(scriptCoverage?{scriptCoverage}:{}), ...(seamContract?{seamContract}:{}), ...(reviewCitation?{reviewCitation}:{}),
       preGeneration: {
         genreProfile: preGate.genreProfile,
         warnings: preGate.warnings,
