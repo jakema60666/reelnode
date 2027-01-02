@@ -1,0 +1,368 @@
+/* ReelNode — Dual Player Compare (current vs previous cut), dark studio theme.
+   All presentation for canvas/mvp-dual-compare.js lives here; the module
+   emits no inline style attributes (CSP-safe). */
+
+.dc-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(4, 6, 10, 0.78);
+  box-sizing: border-box;
+}
+
+.dc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(1180px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 16px;
+  background: #10141b;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  color: #e6ecf5;
+  box-sizing: border-box;
+}
+
+.dc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dc-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.dc-evidence {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #f0c36d;
+}
+
+.dc-close {
+  appearance: none;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: #171d28;
+  color: #e6ecf5;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dc-close:hover {
+  background: #202836;
+}
+
+/* Side-by-side players */
+.dc-stage {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.dc-side {
+  min-width: 0;
+}
+
+.dc-side-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.dc-side-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dc-side-current .dc-side-label {
+  color: #8fb4ff;
+}
+
+.dc-side-previous .dc-side-label {
+  color: #c4b5fd;
+}
+
+.dc-side-state {
+  font-size: 11.5px;
+  color: #9aa4b2;
+}
+
+.dc-video-wrap {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #05070a;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.dc-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #05070a;
+}
+
+.dc-video-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: #9aa4b2;
+}
+
+/* Synced transport + listen-one-side switch */
+.dc-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dc-play,
+.dc-restart,
+.dc-listen-btn {
+  appearance: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: #171d28;
+  color: #e6ecf5;
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dc-play {
+  background: #5b7cfa;
+  border-color: #5b7cfa;
+  color: #ffffff;
+  font-weight: 600;
+  min-width: 68px;
+}
+
+.dc-play:hover {
+  background: #4c6ce8;
+}
+
+.dc-restart:hover,
+.dc-listen-btn:hover {
+  background: #202836;
+}
+
+.dc-seek {
+  flex: 1 1 180px;
+  min-width: 120px;
+  accent-color: #5b7cfa;
+  cursor: pointer;
+}
+
+.dc-time {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: #c9d4e3;
+  white-space: nowrap;
+}
+
+.dc-listen {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: #141820;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+}
+
+.dc-listen-btn {
+  border: 0;
+  background: transparent;
+  color: #9aa4b2;
+  height: 26px;
+}
+
+.dc-listen-btn.is-active {
+  background: #5b7cfa;
+  color: #ffffff;
+}
+
+/* Cut points + segment differences */
+.dc-lists {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 12px;
+  align-items: start;
+}
+
+.dc-list-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #c9d4e3;
+}
+
+.dc-cuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dc-cut {
+  appearance: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 999px;
+  background: #171d28;
+  color: #e6ecf5;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dc-cut:hover {
+  background: #202836;
+  border-color: rgba(143, 180, 255, 0.55);
+}
+
+.dc-cut-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #8fb4ff;
+}
+
+.dc-cut-label {
+  color: #c9d4e3;
+}
+
+.dc-segments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dc-segment {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 9px;
+  background: #141a24;
+  color: #e6ecf5;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.dc-segment:hover:not(:disabled) {
+  background: #1a2230;
+  border-color: rgba(143, 180, 255, 0.45);
+}
+
+.dc-segment-static {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.dc-segment-main,
+.dc-segment-meta {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.dc-segment-label {
+  font-weight: 600;
+}
+
+.dc-segment-range {
+  font-variant-numeric: tabular-nums;
+  color: #9aa4b2;
+}
+
+.dc-segment-meta {
+  color: #c9d4e3;
+  font-variant-numeric: tabular-nums;
+}
+
+.dc-segment-note {
+  color: #9aa4b2;
+}
+
+.dc-delta {
+  font-weight: 650;
+}
+
+.dc-delta-up {
+  color: #f0a35e;
+}
+
+.dc-delta-down {
+  color: #6fd3a7;
+}
+
+.dc-delta-same {
+  color: #9aa4b2;
+}
+
+.dc-empty {
+  margin: 0;
+  font-size: 12.5px;
+  color: #9aa4b2;
+}
+
+.dc-overlay button:focus-visible,
+.dc-overlay input:focus-visible {
+  outline: 2px solid #8fb4ff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  .dc-overlay {
+    padding: 10px;
+  }
+
+  .dc-panel {
+    max-height: calc(100vh - 20px);
+    padding: 12px;
+  }
+
+  .dc-stage,
+  .dc-lists {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-overlay * {
+    transition: none;
+  }
+}

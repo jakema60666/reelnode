@@ -10,6 +10,7 @@ import {
   proposeBridgeTask,
 } from '../../src/core/orderPipeline.js';
 import { runTriImageDiagnostics } from '../triImageDiagnostics.mjs';
+import { buildDualComparePlan, runCutPreview } from '../cutEvidence.mjs';
 import { checkFinalQc } from '../../src/core/dispatchGates.js';
 import { authorizeProjectWrite, normalizeRegistry } from '../../src/core/projectCenter.js';
 import {
@@ -492,7 +493,7 @@ export async function handleOrderRoutes(ctx) {
     }
 
 
-    if ((p === '/api/orders/diagnostics' || p === '/api/orders/bridge-proposal') && req.method === 'POST') {
+    if ((p === '/api/orders/diagnostics' || p === '/api/orders/bridge-proposal' || p === '/api/orders/cut-evidence') && req.method === 'POST') {
       const b = await readJsonBody(req);
       const { orderId, filePath } = resolveOrderFile(b?.orderId);
       const expectedRev = parseExpectedRevision(req, b);
@@ -515,7 +516,28 @@ export async function handleOrderRoutes(ctx) {
           return { status: 200, body: formatRevisionResponse({ ok: true, proposal: r.proposal, order }) };
         }
         const task = (order.tasks || []).find((x) => x.segmentId === b?.taskId || x.id === b?.taskId);
-        if (!task?.artifact) return { status: 422, body: { ok: false, code: 'TASK_ARTIFACT_MISSING', errors: ['任务无产物，三图诊断无从跑'] } };
+        if (!task?.artifact) return { status: 422, body: { ok: false, code: 'TASK_ARTIFACT_MISSING', errors: ['任务无产物，诊断无从跑'] } };
+        if (p === '/api/orders/cut-evidence') {
+          const pid = normalizeProjectId(order?.projectId) || 'default';
+          const artCheck = verifyExistingMediaFile(artifactRootFor(pid === 'default' ? null : pid), config.dataDir, task.artifact, {
+            label: '切点证据产物', codePrefix: 'ARTIFACT', requireVideo: true, ffprobeBin: b?.ffprobeBin,
+          });
+          if (!artCheck.ok) return { status: artCheck.status, body: { ok: false, code: artCheck.code, errors: artCheck.errors } };
+          const cuts = Array.isArray(b?.cuts) && b.cuts.length ? b.cuts : null;
+          if (!cuts) return { status: 400, body: { ok: false, code: 'NO_CUTS', errors: ['切点证据必须提供 cuts[]'] } };
+          const safeTask = String(task.segmentId || task.id || 'task').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60) || 'task';
+          const outputDir = path.resolve(config.dataDir, 'projects', pid, 'media', 'cut-evidence', safeTask);
+          const sym = checkSymlinkEscape(outputDir, path.resolve(config.dataDir, 'projects', pid, 'media'));
+          if (!sym.ok) return { status: 403, body: { ok: false, code: 'PATH_TRAVERSAL_BLOCKED', errors: ['输出目录越界'] } };
+          const preview = await runCutPreview({ videoPath: artCheck.meta.path, outputDir, cuts, fps: b?.fps, timeoutMs: b?.timeoutMs });
+          if (!preview.ok) return { status: preview.status || 503, body: preview };
+          const dualCompare = b?.previous ? buildDualComparePlan({ current: b.current || { durationSec: artCheck.meta.durationSec, segments: b.segments }, previous: b.previous, cuts }) : null;
+          task.cutEvidence = { preview, dualCompare, evidenceOnly: true, approved: false };
+          order.revision = (Number(order.revision) || 0) + 1;
+          writeJsonAtomicSync(filePath, order);
+          // 切点/双对比只取证绝不自动批准
+          return { status: 200, body: formatRevisionResponse({ ok: true, cutEvidence: task.cutEvidence, order }) };
+        }
         const diag = await runTriImageDiagnostics(config.dataDir, normalizeProjectId(order?.projectId) || 'default', {
           filePath: task.artifact, roi: b?.roi, timeoutMs: b?.timeoutMs,
         });
