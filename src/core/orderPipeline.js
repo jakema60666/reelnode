@@ -30,6 +30,10 @@ import { buildVlmEvidencePackage } from './vlmEvidence.js';
 import { checkScriptCoverage } from './scriptCoverageGate.js';
 import { validateSeamChain } from './seamContract.js';
 import { evaluateReviewCitationGate } from './reviewCitationGate.js';
+import { evaluateSpaceSyncGate } from './spaceSyncGate.js';
+import { evaluateQuotaAutoCheck } from './quotaAutoCheck.js';
+import { validateReferenceAudioTruth } from './referenceAudioTruth.js';
+import { evaluateVlmJudgeEvidence } from './vlmJudgeEvidence.js';
 
 const FALLBACK_PREVIS_DECLARATION = [
   '【预演视频·走位运镜基准】',
@@ -455,6 +459,17 @@ export function createOrder(pkg = {}, opts = {}) {
   const reviewCitation = Array.isArray(pkg?.reviewConclusions) ? evaluateReviewCitationGate({ sourceText: pkg.sourceText, sources: pkg.sources, conclusions: pkg.reviewConclusions }) : null;
   if (reviewCitation && pkg?.requireReviewCitation === true && !reviewCitation.ok) return { ok: false, code: 'REVIEW_CITATION_INVALID', errors: reviewCitation.dropped.map(d=>d.code), reviewCitation };
 
+  const hasSpaceData = (Array.isArray(pkg?.scenes)&&pkg.scenes.length)||segments.some(seg=>seg&&(seg.blocking||seg.coordinateSystem||seg.sceneId));
+  const spaceSync = (hasSpaceData||pkg?.requireSpaceSync===true) ? evaluateSpaceSyncGate({scenes:pkg?.scenes,segments},{production:isProduction&&pkg?.requireSpaceSync===true,require:pkg?.requireSpaceSync===true}) : null;
+  if (spaceSync && spaceSync.errors?.length) return { ok:false, code:'SPACE_SYNC_MISMATCH', errors:spaceSync.errors.map(e=>e.code+': '+(e.message||'')), spaceSync };
+  const quotaNeeds = Array.isArray(pkg?.quotaNeeds)?pkg.quotaNeeds:(Array.isArray(pkg?.images)&&pkg.images.length?[{kind:'image',units:pkg.images.length}]:segments.length?[{kind:'video',units:segments.length}]:[]);
+  const quotaCheck = (Array.isArray(pkg?.quotaPools)||pkg?.requireQuotaCheck===true) ? evaluateQuotaAutoCheck({pools:pkg?.quotaPools||[],needs:quotaNeeds},{require:pkg?.requireQuotaCheck===true,now:opts?.now}) : null;
+  if (quotaCheck && quotaCheck.errors?.length) return { ok:false, code:'QUOTA_AUTO_CHECK_BLOCKED', errors:quotaCheck.errors.map(e=>e.code+': '+(e.message||'')), quotaCheck };
+  const voiceTruthRefs = [...(Array.isArray(pkg?.referenceAudioMeta)?pkg.referenceAudioMeta:[]),...Object.entries(opts?.verifiedVoiceMetaByUrl||{}).map(([url,m])=>({url,...m}))];
+  const voiceTruth = (voiceTruthRefs.length||pkg?.requireVoiceTruth===true) ? validateReferenceAudioTruth({characters:Array.isArray(pkg?.characters)?pkg.characters:[],refs:voiceTruthRefs,production:isProduction||pkg?.requireVoiceTruth===true}) : null;
+  const voiceTruthHard=(voiceTruth?.errors||[]).filter(e=>/SHA|HASH|CONFLICT/.test(String(e.code))||pkg?.requireVoiceTruth===true);
+  if (voiceTruthHard.length) return { ok:false, code:'REFERENCE_AUDIO_HASH_INVALID', errors:voiceTruthHard.map(e=>e.code+': '+(e.message||'')), voiceTruth };
+
   const verifiedMetaMap = opts?.verifiedVoiceMetaByUrl && typeof opts.verifiedVoiceMetaByUrl === 'object'
     ? opts.verifiedVoiceMetaByUrl
     : {};
@@ -851,7 +866,7 @@ export function createOrder(pkg = {}, opts = {}) {
             },
           }
         : {}),
-      ...(scriptCoverage?{scriptCoverage}:{}), ...(seamContract?{seamContract}:{}), ...(reviewCitation?{reviewCitation}:{}),
+       ...(scriptCoverage?{scriptCoverage}:{}), ...(seamContract?{seamContract}:{}), ...(reviewCitation?{reviewCitation}:{}), ...(spaceSync?{spaceSync}:{}), ...(quotaCheck?{quotaCheck}:{}), ...(voiceTruth?{voiceTruth}:{}),
       preGeneration: {
         genreProfile: preGate.genreProfile,
         warnings: preGate.warnings,
@@ -1155,6 +1170,9 @@ export function finishOrder(order, qc = {}, stitch = null, opts = {}) {
     };
   }
 
+  const vlmJudge = (qc?.vlmJudge||qc?.judgeResult||qc?.requireVlmJudge===true) ? evaluateVlmJudgeEvidence({judgeResult:qc?.vlmJudge||qc?.judgeResult||null,diagnostics:vlmDiagnostics||vlmEvidence}) : null;
+  if (qc?.requireVlmJudge===true && (!vlmJudge||vlmJudge.verdict==='indeterminate')) return {ok:false,code:'VLM_JUDGE_EVIDENCE_INCOMPLETE',errors:['要求 VLM 裁判证据但引证/时间锚不完整，不假过'],vlmJudge};
+
   const s = validateStitchOutput(stitch);
   if (!s.ok) return { ok: false, code: s.code, errors: s.errors };
 
@@ -1213,6 +1231,7 @@ export function finishOrder(order, qc = {}, stitch = null, opts = {}) {
   };
   if (dialogueAsrCheck) order.dialogueAsrCheck = dialogueAsrCheck;
   if (vlmEvidence) order.vlmEvidence = vlmEvidence;
+  if (vlmJudge) order.vlmJudge = vlmJudge;
   if (resolvedVoiceQc) {
     order.voiceQc = resolvedVoiceQc;
   }
