@@ -9,7 +9,17 @@ import {
   finishOrder,
   proposeBridgeTask,
   findOrderTask,
+  collectOrderVoiceCandidateUrls,
+  extractTaskDialogueLines,
+  collectOrderVoiceArtifacts,
 } from '../../src/core/orderPipeline.js';
+import {
+  ALLOWED_TTS_ENGINES,
+  probeAudioDetailsSync,
+  resolveVoiceReferenceFile,
+  synthesizeVoiceTts,
+  verifyVoiceReferenceAudio,
+} from '../voicePipeline.mjs';
 import {
   compileSketchStoryboard,
   renderSketchStoryboardSvg,
@@ -57,6 +67,166 @@ function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
   hash.update(fs.readFileSync(filePath));
   return hash.digest('hex');
+}
+
+function sha256Text(text) {
+  return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
+}
+
+const VOICE_REF_URL_RE = /^\/api\/voice-pipeline\/reference-audio\/([^/]+)\/([^/]+)$/;
+
+function safeDecodeSeg(raw) {
+  try {
+    return decodeURIComponent(String(raw || ''));
+  } catch {
+    return null;
+  }
+}
+
+function verifyPersistedVoiceArtifacts(order, rootDir, dataDir, opts = {}) {
+  const artifacts = collectOrderVoiceArtifacts(order);
+  const allDialogueLines = [];
+  for (const task of Array.isArray(order?.tasks) ? order.tasks : []) {
+    if (!task || (task.type && task.type !== 'video')) continue;
+    const taskKey = task.id || task.segmentId || 'VIDEO';
+    for (const line of extractTaskDialogueLines(task)) {
+      allDialogueLines.push({
+        taskId: taskKey,
+        segmentId: task.segmentId || null,
+        shotId: line.shotId,
+        lineIndex: line.lineIndex,
+        text: line.text,
+        textSha256: sha256Text(line.text),
+      });
+    }
+  }
+  if (artifacts.length === 0) {
+    return {
+      ok: true,
+      voiceQc: null,
+      artifacts: [],
+      allDialogueLines,
+    };
+  }
+
+  const verifiedArtifacts = [];
+  const byTask = {};
+  const coveredHashes = new Set();
+  const coveredTexts = new Set();
+
+  for (const art of artifacts) {
+    const label = `语音产物(${art.id || art.shotId || 'UNKNOWN'})`;
+    let resolvedPath = null;
+    const urlStr = typeof art.voiceAudioUrl === 'string' ? art.voiceAudioUrl.trim() : '';
+    const routeMatch = VOICE_REF_URL_RE.exec(urlStr);
+    if (routeMatch) {
+      const refProj = safeDecodeSeg(routeMatch[1]);
+      const storedName = safeDecodeSeg(routeMatch[2]);
+      if (!refProj || !storedName) {
+        return { ok: false, status: 422, code: 'VOICE_ARTIFACT_INVALID', errors: [`${label} 引用地址非法`] };
+      }
+      const found = resolveVoiceReferenceFile(dataDir, refProj, storedName);
+      if (!found) {
+        return { ok: false, status: 422, code: 'VOICE_ARTIFACT_MISSING', errors: [`${label} 音频文件不存在或越界：${urlStr}`] };
+      }
+      resolvedPath = found.path;
+    } else if (art.audioPath && typeof art.audioPath === 'string') {
+      const check = resolveVerifiedFileTarget(dataDir, dataDir, art.audioPath, { label, codePrefix: 'VOICE_ARTIFACT' });
+      if (!check.ok) {
+        return { ok: false, status: check.status, code: check.code, errors: check.errors };
+      }
+      resolvedPath = check.realTarget;
+    } else {
+      return { ok: false, status: 422, code: 'VOICE_ARTIFACT_INVALID', errors: [`${label} 缺少有效音频路径`] };
+    }
+
+    let stat;
+    try {
+      stat = fs.statSync(resolvedPath);
+    } catch {
+      return { ok: false, status: 422, code: 'VOICE_ARTIFACT_MISSING', errors: [`${label} 文件不存在`] };
+    }
+    if (!stat.isFile() || stat.size <= 0) {
+      return { ok: false, status: 422, code: 'VOICE_ARTIFACT_INVALID', errors: [`${label} 文件无效或为空`] };
+    }
+
+    const actualSha = sha256File(resolvedPath);
+    if (art.sha256 && actualSha !== art.sha256) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'VOICE_ARTIFACT_HASH_MISMATCH',
+        errors: [`${label} 哈希校验失败（疑似篡改或损坏）`],
+      };
+    }
+
+    const probed = probeAudioDetailsSync(resolvedPath, { ffprobeBin: opts.ffprobeBin });
+    if (!probed.ok || !probed.hasAudio || !probed.durationSec || probed.durationSec <= 0) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'VOICE_ARTIFACT_INVALID',
+        errors: [`${label} ffprobe 校验失败（无有效音频流或时长<=0）：${probed.error || 'unknown'}`],
+      };
+    }
+
+    const tHash = art.textSha256 || (art.text ? sha256Text(art.text) : null);
+    if (tHash) coveredHashes.add(tHash);
+    if (typeof art.text === 'string' && art.text.trim()) coveredTexts.add(art.text.trim());
+
+    const entry = {
+      id: art.id || null,
+      taskId: art.taskId || null,
+      segmentId: art.segmentId || null,
+      shotId: art.shotId || null,
+      lineIndex: art.lineIndex ?? null,
+      text: art.text || '',
+      textSha256: tHash,
+      verbatim: true,
+      engine: art.engine || null,
+      voiceId: art.voiceId || '',
+      voiceAudioUrl: urlStr || null,
+      bytes: stat.size,
+      durationSec: probed.durationSec,
+      sampleRate: probed.sampleRate,
+      channels: probed.channels,
+      codec: probed.codec,
+      durationSource: 'ffprobe',
+      sha256: actualSha,
+      verified: true,
+    };
+    verifiedArtifacts.push(entry);
+
+    const tk = entry.taskId || entry.segmentId || 'VIDEO';
+    if (!byTask[tk]) byTask[tk] = { count: 0, totalDurationSec: 0, artifacts: [] };
+    byTask[tk].count += 1;
+    byTask[tk].totalDurationSec = Math.round((byTask[tk].totalDurationSec + entry.durationSec) * 1000) / 1000;
+    byTask[tk].artifacts.push(entry);
+  }
+
+  const uncoveredLines = allDialogueLines.filter(
+    (l) => !coveredHashes.has(l.textSha256) && !coveredTexts.has(l.text),
+  );
+  const totalDurationSec = Math.round(
+    verifiedArtifacts.reduce((sum, a) => sum + (Number.isFinite(a.durationSec) ? a.durationSec : 0), 0) * 1000,
+  ) / 1000;
+
+  return {
+    ok: true,
+    artifacts: verifiedArtifacts,
+    allDialogueLines,
+    voiceQc: {
+      verified: true,
+      artifactCount: verifiedArtifacts.length,
+      totalDialogueLines: allDialogueLines.length,
+      coveredDialogueLines: Math.max(0, allDialogueLines.length - uncoveredLines.length),
+      uncoveredLines,
+      totalDurationSec,
+      byTask,
+      artifacts: verifiedArtifacts,
+      verifiedAt: new Date().toISOString(),
+    },
+  };
 }
 
 function normalizeArtifactInput(raw) {
@@ -627,7 +797,27 @@ export async function handleOrderRoutes(ctx) {
       const b = await readJsonBody(req);
       const projectId = normalizeProjectId(b?.projectId);
       const actor = actorOf(b);
-      const r = createOrder(projectId ? { ...b, projectId } : b);
+      const candidateUrls = collectOrderVoiceCandidateUrls(b || {});
+      const verifiedVoiceMetaByUrl = {};
+      for (const refUrl of candidateUrls) {
+        if (/^https?:\/\//i.test(refUrl) || /^data:audio\//i.test(refUrl)) {
+          // Remote/inline URLs are not locally ground-truth verified; leave out of verifiedVoiceMetaByUrl
+          // so production gate requires a verified local ref or a valid voiceId.
+          continue;
+        }
+        const checked = verifyVoiceReferenceAudio(config.dataDir, projectId || 'default', refUrl);
+        if (!checked.ok) {
+          return send(checked.status || 422, {
+            ok: false,
+            code: checked.code || 'VOICE_REFERENCE_AUDIO_INVALID',
+            error: checked.message || checked.error,
+            errors: [checked.message || checked.error],
+            url: refUrl,
+          });
+        }
+        verifiedVoiceMetaByUrl[refUrl] = checked.verification;
+      }
+      const r = createOrder(projectId ? { ...b, projectId } : b, { verifiedVoiceMetaByUrl });
       if (!r.ok) return send(422, r);
       const { orderId, filePath } = resolveOrderFile(r.order.id);
       const outcome = await withOrderAndProjectLock(orderId, projectId, () => {
@@ -1059,6 +1249,260 @@ export async function handleOrderRoutes(ctx) {
       return send(outcome.status, outcome.body);
     }
 
+    if (p === '/api/orders/tts' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const { orderId, filePath } = resolveOrderFile(b?.orderId);
+      const reqProjectId = normalizeProjectId(b?.projectId);
+      const expectedRev = parseExpectedRevision(req, b);
+      const actor = actorOf(b);
+      const force = b?.force === true;
+      const requestedEngine = b?.engine !== undefined && b?.engine !== null && String(b.engine).trim() !== ''
+        ? String(b.engine).trim().toLowerCase()
+        : '';
+      if (requestedEngine && !ALLOWED_TTS_ENGINES.has(requestedEngine)) {
+        return send(400, {
+          ok: false,
+          code: 'TTS_ENGINE_INVALID',
+          error: `不支持的 TTS 引擎：${requestedEngine}`,
+        });
+      }
+      const overrideVoiceId = typeof b?.ttsVoiceId === 'string' && b.ttsVoiceId.trim()
+        ? b.ttsVoiceId.trim()
+        : (typeof b?.voiceId === 'string' && b.voiceId.trim() ? b.voiceId.trim() : '');
+      const rate = typeof b?.rate === 'string' ? b.rate.trim() : '';
+      const pitch = typeof b?.pitch === 'string' ? b.pitch.trim() : '';
+      const speed = b?.speed;
+
+      const outcome = await withProjectLock(lockDir, orderLockKey(orderId), async () => {
+        let order;
+        try {
+          order = readJsonStrictSync(filePath);
+        } catch (err) {
+          if (err.code === 'ENOENT') {
+            return { status: 404, body: { ok: false, code: 'ORDER_NOT_FOUND', error: 'order not found' } };
+          }
+          throw err;
+        }
+        const orderProjectId = normalizeProjectId(order?.projectId);
+        if (orderProjectId && reqProjectId && orderProjectId !== reqProjectId) {
+          return {
+            status: 403,
+            body: { ok: false, code: 'PROJECT_MISMATCH', error: '订单所属项目与请求 projectId 不一致' },
+          };
+        }
+        const effectiveProjectId = orderProjectId || reqProjectId;
+        const ttsProjectId = effectiveProjectId || 'default';
+
+        const runTts = async () => {
+          const denied = checkProjectMember(effectiveProjectId, actor, 'write');
+          if (denied) return denied;
+          const revConflict = assertExpectedRevision(order, expectedRev);
+          if (revConflict) return revConflict;
+          if (order.status === 'stitched') {
+            return {
+              status: 409,
+              body: { ok: false, code: 'ORDER_ALREADY_FINISHED', error: '订单已完成拼接，禁止继续合成语音' },
+            };
+          }
+
+          const reqTaskId = typeof b?.taskId === 'string' && b.taskId.trim() ? b.taskId.trim() : '';
+          const reqSegmentId = typeof b?.segmentId === 'string' && b.segmentId.trim() ? b.segmentId.trim() : '';
+          const allTasks = Array.isArray(order.tasks) ? order.tasks : [];
+          let targetTasks = [];
+          if (reqTaskId) {
+            const hit = findOrderTask(order, reqTaskId);
+            if (!hit || (hit.type && hit.type !== 'video')) {
+              return { status: 422, body: { ok: false, code: 'TASK_NOT_FOUND', errors: [`未找到视频任务：${reqTaskId}`] } };
+            }
+            targetTasks = [hit];
+          } else {
+            targetTasks = allTasks.filter((t) => {
+              if (!t || (t.type && t.type !== 'video')) return false;
+              if (reqSegmentId && t.segmentId !== reqSegmentId) return false;
+              return true;
+            });
+          }
+          if (!targetTasks.length) {
+            return { status: 422, body: { ok: false, code: 'TASK_NOT_FOUND', errors: ['未找到匹配的视频任务'] } };
+          }
+
+          const pendingWork = [];
+          const skipped = [];
+          for (const task of targetTasks) {
+            const taskKey = task.id || task.segmentId || 'VIDEO';
+            const lines = extractTaskDialogueLines(task);
+            const existingList = Array.isArray(task.voiceArtifacts) ? task.voiceArtifacts : [];
+            for (const line of lines) {
+              const textSha256 = sha256Text(line.text);
+              const lineVoiceId = overrideVoiceId
+                || line.voiceId
+                || task.voiceId
+                || (Array.isArray(task.ttsVoiceIds) && task.ttsVoiceIds[0]?.ttsVoiceId)
+                || '';
+              const artId = `${taskKey}:L${line.lineIndex + 1}`;
+              const existing = existingList.find((a) => (
+                a
+                && a.verified === true
+                && a.textSha256 === textSha256
+                && (!overrideVoiceId || a.voiceId === overrideVoiceId)
+              ));
+              if (!force && existing && existing.audioPath && fs.existsSync(existing.audioPath)) {
+                const actualSha = sha256File(existing.audioPath);
+                if (!existing.sha256 || actualSha === existing.sha256) {
+                  skipped.push({
+                    id: existing.id || artId,
+                    taskId: taskKey,
+                    segmentId: task.segmentId,
+                    shotId: line.shotId,
+                    reason: 'already_synthesized',
+                    voiceAudioUrl: existing.voiceAudioUrl,
+                  });
+                  continue;
+                }
+              }
+              const refUrls = line.referenceAudioUrls.length > 0
+                ? line.referenceAudioUrls
+                : (Array.isArray(task.referenceAudioUrls) ? task.referenceAudioUrls : []);
+              pendingWork.push({ task, taskKey, artId, line, textSha256, lineVoiceId, refUrls });
+            }
+          }
+
+          if (pendingWork.length === 0 && skipped.length === 0) {
+            return {
+              status: 422,
+              body: { ok: false, code: 'TTS_DIALOGUE_EMPTY', errors: ['目标任务无逐字台词可合成'] },
+            };
+          }
+
+          const synthesized = [];
+          const newByTask = new Map();
+          // Security: never allow HTTP body to override engine binary paths or HTTP endpoints (SSRF/exec guard).
+          const ttsOpts = {
+            ...(requestedEngine ? { engine: requestedEngine } : {}),
+          };
+
+          for (const item of pendingWork) {
+            const ttsRes = await synthesizeVoiceTts(
+              config.dataDir,
+              ttsProjectId,
+              {
+                text: item.line.text,
+                ttsVoiceId: item.lineVoiceId,
+                rate,
+                pitch,
+                speed,
+                referenceAudioUrls: item.refUrls,
+                shotId: item.line.shotId,
+                persist: true,
+              },
+              ttsOpts,
+            );
+            if (!ttsRes.ok) {
+              return {
+                status: ttsRes.status || 503,
+                body: {
+                  ok: false,
+                  code: ttsRes.code || 'TTS_ENGINE_UNAVAILABLE',
+                  error: ttsRes.message || ttsRes.error || 'TTS 合成失败',
+                  errors: [ttsRes.message || ttsRes.error || 'TTS 合成失败'],
+                  engine: ttsRes.engine ?? null,
+                  ...(Array.isArray(ttsRes.probed) ? { probed: ttsRes.probed } : {}),
+                },
+              };
+            }
+            const probed = probeAudioDetailsSync(ttsRes.audioPath);
+            if (!probed.ok || !probed.hasAudio || !probed.durationSec || probed.durationSec <= 0) {
+              return {
+                status: 500,
+                body: {
+                  ok: false,
+                  code: probed.error || 'TTS_AUDIO_PROBE_FAILED',
+                  error: `合成音频 ffprobe 校验失败（${probed.error || 'unknown'}）`,
+                  errors: [`合成音频 ffprobe 校验失败（${probed.error || 'unknown'}）`],
+                },
+              };
+            }
+            const actualSha = sha256File(ttsRes.audioPath);
+            if (ttsRes.sha256 && actualSha !== ttsRes.sha256) {
+              return {
+                status: 500,
+                body: {
+                  ok: false,
+                  code: 'TTS_AUDIO_HASH_MISMATCH',
+                  error: '合成音频哈希校验不一致',
+                  errors: ['合成音频哈希校验不一致'],
+                },
+              };
+            }
+            const stat = fs.statSync(ttsRes.audioPath);
+            const entry = {
+              id: item.artId,
+              taskId: item.taskKey,
+              segmentId: item.task.segmentId,
+              shotId: item.line.shotId,
+              lineIndex: item.line.lineIndex,
+              ...(item.line.speakerId ? { speakerId: item.line.speakerId } : {}),
+              text: item.line.text,
+              verbatim: true,
+              textSha256: item.textSha256,
+              engine: ttsRes.engine,
+              voiceId: ttsRes.voiceId || '',
+              voiceAudioUrl: ttsRes.voiceAudioUrl,
+              audioPath: ttsRes.audioPath,
+              filename: ttsRes.filename,
+              format: ttsRes.format,
+              bytes: stat.size,
+              durationSec: probed.durationSec,
+              sampleRate: probed.sampleRate,
+              channels: probed.channels,
+              codec: probed.codec,
+              durationSource: 'ffprobe',
+              sha256: actualSha,
+              verified: true,
+              verifiedAt: new Date().toISOString(),
+            };
+            synthesized.push(entry);
+            if (!newByTask.has(item.task)) newByTask.set(item.task, []);
+            newByTask.get(item.task).push(entry);
+          }
+
+          if (synthesized.length > 0) {
+            for (const [task, entries] of newByTask.entries()) {
+              const prev = Array.isArray(task.voiceArtifacts) ? [...task.voiceArtifacts] : [];
+              for (const entry of entries) {
+                const idx = prev.findIndex((a) => a && a.id === entry.id);
+                if (idx >= 0) prev[idx] = entry;
+                else prev.push(entry);
+              }
+              task.voiceArtifacts = prev;
+              task.updatedAt = new Date().toISOString();
+            }
+            order.voiceArtifacts = collectOrderVoiceArtifacts(order);
+            order.updatedAt = new Date().toISOString();
+            order.revision = (Number(order.revision) || 0) + 1;
+            writeJsonAtomicSync(filePath, order);
+          }
+
+          return {
+            status: 200,
+            body: formatRevisionResponse({
+              ok: true,
+              order,
+              synthesized,
+              skipped,
+              voiceArtifacts: collectOrderVoiceArtifacts(order),
+            }),
+          };
+        };
+
+        if (effectiveProjectId) {
+          return withProjectLock(lockDir, effectiveProjectId, runTts);
+        }
+        return runTts();
+      });
+      return send(outcome.status, outcome.body);
+    }
+
     if (p === '/api/orders/finish' && req.method === 'POST') {
       const b = await readJsonBody(req);
       const { orderId, filePath } = resolveOrderFile(b?.orderId);
@@ -1152,6 +1596,19 @@ export async function handleOrderRoutes(ctx) {
           }
 
           const rootDir = artifactRootFor(effectiveProjectId);
+          const voiceVerify = verifyPersistedVoiceArtifacts(order, rootDir, config.dataDir);
+          if (!voiceVerify.ok) {
+            return {
+              status: voiceVerify.status || 422,
+              body: {
+                ok: false,
+                code: voiceVerify.code,
+                error: voiceVerify.errors[0],
+                errors: voiceVerify.errors,
+              },
+            };
+          }
+
           const verifiedClips = [];
           for (const task of order.tasks) {
             const rawArt = normalizeArtifactInput(task.artifact);
@@ -1275,13 +1732,20 @@ export async function handleOrderRoutes(ctx) {
             }
           }
 
-          const r = finishOrder(order, b?.qc || {}, stitchMeta);
+          const r = finishOrder(order, b?.qc || {}, stitchMeta, {
+            ...(voiceVerify.voiceQc ? { voiceQc: voiceVerify.voiceQc } : {}),
+          });
           if (!r.ok) return { status: 422, body: r };
           order.revision = (Number(order.revision) || 0) + 1;
           writeJsonAtomicSync(filePath, order);
           return {
             status: 200,
-            body: formatRevisionResponse({ ...r, stitch: r.order.output, warnings: r.warnings || [] }),
+            body: formatRevisionResponse({
+              ...r,
+              stitch: r.order.output,
+              ...(r.voiceQc ? { voiceQc: r.voiceQc, voiceArtifacts: r.voiceQc.artifacts } : {}),
+              warnings: r.warnings || [],
+            }),
           };
         };
 

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -136,7 +136,13 @@ test('HTTP: reference audio upload/serve/unbind; production spec missing strip 4
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reelnode-r105-'));
   const { child, base } = await startServer(dataDir);
   try {
-    const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(64, 1)]);
+    const wavPath = path.join(dataDir, 'real-ref.wav');
+    execFileSync('ffmpeg', [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.6',
+      '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath,
+    ]);
+    const wav = fs.readFileSync(wavPath);
     const up = await fetch(`${base}/api/voice-pipeline/reference-audio`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ projectId: 'r105', filename: '宋知夏 参考.wav', contentBase64: wav.toString('base64') }),

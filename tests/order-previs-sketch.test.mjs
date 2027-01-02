@@ -266,6 +266,10 @@ test('core: production createOrder generates previs+sketch+video, typed refs, ha
   const prod = createOrder({
     id: 'prod-ok',
     production: true,
+    characters: [
+      { id: 'song', name: '宋知夏', voiceId: 'voice-song' },
+      { id: 'liu', name: '刘长贵', voiceId: 'voice-liu' },
+    ],
     segments: [{
       id: 'SEG1',
       seamMode: 'hardcut',
@@ -335,6 +339,7 @@ test('core: production createOrder generates previs+sketch+video, typed refs, ha
     id: 'prod-multipage',
     mode: 'production',
     previs: { durationSec: 2, fps: 12 },
+    voiceId: 'voice-song',
     segments: [{
       id: 'SEG1', seamMode: 'hardcut',
       blocking: makeBlockingTable('SEG1'),
@@ -358,6 +363,7 @@ test('core: exact task lookup, artifactMeta contract, dependency gate, and dispa
   const { order } = createOrder({
     id: 'prod-core-2',
     mode: 'production',
+    voiceId: 'voice-song',
     segments: [{
       id: 'SEG1',
       seamMode: 'hardcut',
@@ -468,6 +474,10 @@ test('HTTP integration: production render, real mp4/svg verification, finish exc
   const createRes = await srv.req('POST', '/api/orders', {
     id: 'ord-prod-http',
     mode: 'production',
+    characters: [
+      { id: 'song', name: '宋知夏', voiceId: 'voice-song' },
+      { id: 'liu', name: '刘长贵', voiceId: 'voice-liu' },
+    ],
     segments: [{
       id: 'SEG1',
       seamMode: 'hardcut',
@@ -572,6 +582,7 @@ test('HTTP integration: production render, real mp4/svg verification, finish exc
   const multiCreate = await srv.req('POST', '/api/orders', {
     id: 'ord-prod-multipage',
     mode: 'production',
+    voiceId: 'voice-song',
     segments: [{
       id: 'SEG9', seamMode: 'hardcut',
       blocking: makeBlockingTable('SEG9'),
