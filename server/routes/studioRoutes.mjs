@@ -10,6 +10,160 @@ import {
 } from '../../src/core/previsPresets.js';
 import { buildVisionPrompt, stageDraftFromVision, confirmStageDraft } from '../../src/core/stageDraftFromImage.js';
 import { blockingToStage3d, stageEditsToBlocking } from '../../src/core/stage3dScene.js';
+import { stageSceneToBlockingTable } from '../../src/core/blockingStage.js';
+
+const DEFAULT_CAMERA_Y = 1.6;
+const VALID_ANCHOR_SIDES = new Set(['left', 'right', 'front', 'back', 'on', 'beside']);
+
+function finiteOrUndef(v) {
+  if (v === undefined || v === null || v === '' || typeof v === 'boolean') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function positionComponent(item, axis, idx) {
+  const direct = finiteOrUndef(item?.[axis]);
+  if (direct !== undefined) return direct;
+  const pos = item?.position;
+  if (Array.isArray(pos)) return finiteOrUndef(pos[idx]);
+  if (pos && typeof pos === 'object') return finiteOrUndef(pos[axis]);
+  return undefined;
+}
+
+function normalizeStageBlockingInput(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  let source = raw;
+  if (Array.isArray(raw.entities) && !Array.isArray(raw.placements)) {
+    const entityPresent = new Map();
+    const entities = raw.entities.map((e) => {
+      if (!e || typeof e !== 'object') return e;
+      if (e.type === 'character' && e.id) {
+        const p = typeof e.present === 'boolean'
+          ? e.present
+          : !(e.hidden === true || e.visible === false);
+        entityPresent.set(String(e.id), p);
+      }
+      if (e.type === 'camera' && finiteOrUndef(e.y) === undefined) {
+        return { ...e, y: DEFAULT_CAMERA_Y };
+      }
+      return e;
+    });
+    const converted = stageSceneToBlockingTable({ ...raw, entities });
+    source = {
+      ...converted,
+      ...(raw.scene && typeof raw.scene === 'object' ? { scene: raw.scene } : {}),
+      coordinateSystem: {
+        ...converted.coordinateSystem,
+        entrances: Array.isArray(raw.coordinateSystem?.entrances)
+          ? raw.coordinateSystem.entrances
+          : (Array.isArray(raw.entrances) ? raw.entrances : converted.coordinateSystem.entrances),
+      },
+      placements: converted.placements.map((p) => ({
+        ...p,
+        present: entityPresent.has(p.characterId) ? entityPresent.get(p.characterId) : true,
+      })),
+    };
+  }
+
+  const rawCs = source.coordinateSystem && typeof source.coordinateSystem === 'object' ? source.coordinateSystem : {};
+  const rawAnchors = Array.isArray(rawCs.anchors)
+    ? rawCs.anchors
+    : (Array.isArray(source.anchors) ? source.anchors : []);
+  const anchors = rawAnchors.map((a, i) => {
+    const anc = a && typeof a === 'object' ? a : {};
+    const ax = positionComponent(anc, 'x', 0);
+    const az = positionComponent(anc, 'z', 2);
+    return {
+      ...anc,
+      id: typeof anc.id === 'string' && anc.id.trim() ? anc.id.trim() : `anchor_${i + 1}`,
+      name: typeof anc.name === 'string' && anc.name.trim() ? anc.name.trim() : `锚点${i + 1}`,
+      x: ax !== undefined ? ax : 0,
+      z: az !== undefined ? az : 0,
+      kind: typeof anc.kind === 'string' && anc.kind.trim() ? anc.kind.trim() : 'fixed',
+    };
+  });
+
+  const rawEntrances = Array.isArray(rawCs.entrances)
+    ? rawCs.entrances
+    : (Array.isArray(source.entrances) ? source.entrances : []);
+  const entrances = rawEntrances.map((e, i) => {
+    const ent = e && typeof e === 'object' ? e : {};
+    const ex = positionComponent(ent, 'x', 0);
+    const ez = positionComponent(ent, 'z', 2);
+    return {
+      ...ent,
+      id: typeof ent.id === 'string' && ent.id.trim() ? ent.id.trim() : `entrance_${i + 1}`,
+      name: typeof ent.name === 'string' && ent.name.trim() ? ent.name.trim() : `出入口${i + 1}`,
+      x: ex !== undefined ? ex : 0,
+      z: ez !== undefined ? ez : 0,
+    };
+  });
+
+  const rawCam = source.camera && typeof source.camera === 'object' ? source.camera : {};
+  const camX = positionComponent(rawCam, 'x', 0);
+  const camY = positionComponent(rawCam, 'y', 1);
+  const camZ = positionComponent(rawCam, 'z', 2);
+  const camera = {
+    ...rawCam,
+    x: camX !== undefined ? camX : 0,
+    y: camY !== undefined ? camY : DEFAULT_CAMERA_Y,
+    z: camZ !== undefined ? camZ : 6,
+  };
+
+  const placements = (Array.isArray(source.placements) ? source.placements : []).map((p) => {
+    const pl = p && typeof p === 'object' ? p : {};
+    const anchorFromAlias = typeof pl.anchor === 'string'
+      ? pl.anchor.trim()
+      : (pl.anchor && typeof pl.anchor === 'object' && typeof pl.anchor.id === 'string' ? pl.anchor.id.trim() : '');
+    const anchorId = typeof pl.anchorId === 'string' && pl.anchorId.trim()
+      ? pl.anchorId.trim()
+      : anchorFromAlias;
+    const rawSide = typeof pl.anchorSide === 'string' ? pl.anchorSide.trim() : '';
+    const anchorSide = VALID_ANCHOR_SIDES.has(rawSide)
+      ? rawSide
+      : (anchorId ? 'beside' : '');
+    const along = finiteOrUndef(pl.along);
+    const present = typeof pl.present === 'boolean'
+      ? pl.present
+      : !(pl.hidden === true || pl.visible === false);
+    const px = positionComponent(pl, 'x', 0);
+    const pz = positionComponent(pl, 'z', 2);
+    const out = {
+      ...pl,
+      anchorId,
+      anchorSide,
+      along: along !== undefined ? along : null,
+      present,
+    };
+    if (px !== undefined) out.x = px;
+    if (pz !== undefined) out.z = pz;
+    return out;
+  });
+
+  return {
+    ...source,
+    coordinateSystem: {
+      ...rawCs,
+      anchors,
+      entrances,
+    },
+    camera,
+    placements,
+  };
+}
+
+function sanitizeCameraEdit(rawEdit) {
+  if (!rawEdit || typeof rawEdit !== 'object' || Array.isArray(rawEdit)) return null;
+  const out = { ...rawEdit };
+  for (const key of ['x', 'y', 'z', 'yawDeg', 'fovDeg']) {
+    if (Object.prototype.hasOwnProperty.call(out, key)) {
+      const n = finiteOrUndef(out[key]);
+      if (n === undefined) delete out[key];
+      else out[key] = n;
+    }
+  }
+  return out;
+}
 import {
   listCanvasTemplates, saveCanvasTemplate, instantiateStoredTemplate,
 } from '../canvasTemplates.mjs';
@@ -149,11 +303,22 @@ export async function handleStudioRoutes(ctx) {
       if (!body.blocking || typeof body.blocking !== 'object') {
         return sendJson(res, 422, { ok: false, error: 'PREVIS_BLOCKING_REQUIRED', message: '3D 台需要站位表 blocking' });
       }
-      if (Array.isArray(body.edits) || body.cameraEdit) {
-        const blocking = stageEditsToBlocking(body.blocking, body.edits || [], body.cameraEdit || null);
+      const normalizedInput = normalizeStageBlockingInput(body.blocking);
+      const hasEdits = Array.isArray(body.edits)
+        || (body.cameraEdit && typeof body.cameraEdit === 'object')
+        || (body.sceneEdit && typeof body.sceneEdit === 'object');
+      if (hasEdits) {
+        const cameraEdit = sanitizeCameraEdit(body.cameraEdit);
+        const sceneEdit = body.sceneEdit && typeof body.sceneEdit === 'object' ? body.sceneEdit : null;
+        const blocking = stageEditsToBlocking(
+          normalizedInput,
+          Array.isArray(body.edits) ? body.edits : [],
+          cameraEdit,
+          sceneEdit,
+        );
         return sendJson(res, 200, { ok: true, blocking, stage3d: blockingToStage3d(blocking, body) });
       }
-      return sendJson(res, 200, { ok: true, stage3d: blockingToStage3d(body.blocking, body) });
+      return sendJson(res, 200, { ok: true, stage3d: blockingToStage3d(normalizedInput, body) });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }

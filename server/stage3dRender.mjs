@@ -17,6 +17,7 @@
  *   glow approximation instead.
  */
 import { normalizeDof, sampleStage3dAt } from '../src/core/stage3dScene.js';
+import { resolvePrevisDimensions } from '../src/core/previsStage.js';
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -187,10 +188,18 @@ function makeCanvas(width, height) {
   return { buf, width, height, set, rect, circle, ellipse, line, poly, blend, blendEllipse, blendRect };
 }
 
-/** Build a perspective projector for the stage camera (9:16 default). */
+/** Build a perspective projector for the stage camera (supports 9:16/16:9/1:1/3:4/4:3, default 9:16). */
 export function makeProjector(spec, width, height) {
+  const dims = resolvePrevisDimensions(spec?.aspectRatio, { width, height });
+  if (!dims.ok) {
+    const err = new Error(dims.message);
+    err.code = dims.code;
+    throw err;
+  }
+  const W = dims.width;
+  const H = dims.height;
   const cam = spec.camera;
-  const aspect = width / height;
+  const aspect = W / H;
   const hFov = (cam.fovDeg * Math.PI) / 180;
   const vFov = 2 * Math.atan(Math.tan(hFov / 2) / aspect);
   const yaw = (cam.yawDeg * Math.PI) / 180;
@@ -209,13 +218,13 @@ export function makeProjector(spec, width, height) {
     const u = dx * right.x + dz * right.z;
     if (depth <= 0.25) return null;
     return {
-      cx: (0.5 + Math.atan2(u, depth) / hFov) * width,
-      cy: (0.5 - (Math.atan2(y - cam.position.y, depth) + pitch) / vFov) * height,
+      cx: (0.5 + Math.atan2(u, depth) / hFov) * W,
+      cy: (0.5 - (Math.atan2(y - cam.position.y, depth) + pitch) / vFov) * H,
       depth,
-      scale: height / (2 * depth * Math.tan(vFov / 2)), // px per metre at depth
+      scale: H / (2 * depth * Math.tan(vFov / 2)), // px per metre at depth
     };
   };
-  return { project, pitch, vFov, horizonY: height * (0.5 - pitch / vFov) };
+  return { project, pitch, hFov, vFov, aspect, aspectRatio: dims.aspectRatio, horizonY: H * (0.5 - pitch / vFov) };
 }
 
 function drawBackground(cv, spec, horizonY) {
@@ -375,9 +384,22 @@ function drawActor(cv, project, actor, blur = 0) {
 
 /** Rasterize one 3D stage frame to an RGB buffer. */
 export function rasterizeStage3dFrame(rawTable, plan, timeSec) {
+  const dims = resolvePrevisDimensions(plan?.aspectRatio, {
+    width: plan?.width,
+    height: plan?.height,
+    aspectW: plan?.aspectW,
+    aspectH: plan?.aspectH,
+  });
+  if (!dims.ok) {
+    const err = new Error(dims.message);
+    err.code = dims.code;
+    throw err;
+  }
+  const W = dims.width;
+  const H = dims.height;
   const spec = sampleStage3dAt(rawTable, plan, timeSec);
+  spec.aspectRatio = dims.aspectRatio;
   const dof = normalizeDof(spec.camera?.dof);
-  const { width: W, height: H } = plan;
   const cv = makeCanvas(W, H);
   const { project, horizonY } = makeProjector(spec, W, H);
   drawBackground(cv, spec, horizonY);
